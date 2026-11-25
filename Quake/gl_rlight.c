@@ -281,6 +281,7 @@ extern cvar_t rt_cluster_incremental;
 extern cvar_t rt_cluster_sampling;
 extern cvar_t rt_cluster_assert;
 extern cvar_t rt_cluster_water_cross;
+extern cvar_t rt_light_grid;
 extern cvar_t rt_light_report_filter;
 
 
@@ -1369,6 +1370,28 @@ static double   rt_cluster_pipeline_start;
 static qboolean rt_cluster_publish_copy;
 static double   rt_cluster_publish_start;
 
+static void RT_BeginClusterLightUpload (uint32_t sliceCount)
+{
+	QrClusterLightSourcesUploadInfo info = {
+		.numLights = (uint32_t)rt_cluster_light_count,
+		.pLights = rt_cluster_sources,
+		.topUpReach = METRIC_TO_QUAKEUNIT (CVAR_TO_FLOAT (rt_light_reach_static)),
+		/* 1 in every run: the cvar is read-only (CVAR_ROM), and 0 - the legacy full
+		   recomposition - is engine-selectable only (Cvar_SetROM). */
+		.allowIncremental = CVAR_TO_BOOL (rt_cluster_incremental) ? 1 : 0,
+		.allowOverflow = CVAR_TO_BOOL (rt_cluster_sampling) ? 1 : 0,
+		.validate = CVAR_TO_BOOL (rt_cluster_assert) ? 1 : 0,
+		.allowGrid = CVAR_TO_BOOL (rt_light_grid) ? 1 : 0,
+	};
+
+	info.viewOrigin.data[0] = rt_cluster_vieworg[0];
+	info.viewOrigin.data[1] = rt_cluster_vieworg[1];
+	info.viewOrigin.data[2] = rt_cluster_vieworg[2];
+
+	QrResult r = qrBeginClusterLightSources (vulkan_globals.instance, &info, sliceCount);
+	QR_CHECK (r);
+}
+
 void RT_ClusterLightListsPrepare (uint32_t sliceCount)
 {
 	qmodel_t *wm = cl.worldmodel;
@@ -1498,19 +1521,7 @@ void RT_ClusterLightListsPrepare (uint32_t sliceCount)
 	if (prof_resolve != 0.0)
 		RT_Prof_End (RT_PROF_CLUSTERS_RESOLVE, prof_resolve);
 
-	const QrClusterLightSourcesUploadInfo info = {
-		.numLights = (uint32_t)rt_cluster_light_count,
-		.pLights = rt_cluster_sources,
-		.topUpReach = METRIC_TO_QUAKEUNIT (CVAR_TO_FLOAT (rt_light_reach_static)),
-		/* 1 in every run: the cvar is read-only (CVAR_ROM), and 0 - the legacy full
-		   recomposition - is engine-selectable only (Cvar_SetROM). */
-		.allowIncremental = CVAR_TO_BOOL (rt_cluster_incremental) ? 1 : 0,
-		.allowOverflow = CVAR_TO_BOOL (rt_cluster_sampling) ? 1 : 0,
-		.validate = CVAR_TO_BOOL (rt_cluster_assert) ? 1 : 0,
-	};
-
-	QrResult r = qrBeginClusterLightSources (vulkan_globals.instance, &info, sliceCount);
-	QR_CHECK (r);
+	RT_BeginClusterLightUpload (sliceCount);
 }
 
 void RT_ClusterLightListsSlice (uint32_t slice, uint32_t sliceCount)
@@ -1973,4 +1984,53 @@ void RT_ClusterLightReport_f (void)
 	if (shown < order_num)
 		RT_LightReportPrint ("... %i more matches (rt_light_report <line count>%s to print more)\n",
 			order_num - shown, filter[0] ? " <texture>" : "");
+}
+
+static void RT_LightGridDumpCell (uint32_t requestedCell)
+{
+	uint64_t uids[128];
+	uint32_t count = 0;
+
+	if (qrGetLightGridList (vulkan_globals.instance, requestedCell, uids,
+	                        (uint32_t)countof (uids), &count) != QR_SUCCESS)
+	{
+		Con_Printf ("  cell %u: the renderer did not return the list\n", requestedCell);
+		return;
+	}
+
+	Con_Printf ("  cell %u ids %u:", requestedCell, count);
+	for (uint32_t i = 0; i < count; i++)
+		Con_Printf (" %llu", (unsigned long long)uids[i]);
+	Con_Printf ("\n");
+}
+
+void RT_LightGridReport_f (void)
+{
+	QrLightGridStats st;
+	const int        requestedCell = (Cmd_Argc () > 1) ? atoi (Cmd_Argv (1)) : -1;
+
+	if (qrGetLightGridStats (vulkan_globals.instance, &st) != QR_SUCCESS)
+	{
+		Con_Printf ("rt_light_grid_report: the renderer did not return the grid\n");
+		return;
+	}
+
+	Con_Printf ("light grid: enabled %u, sources %u, cells %u (%u cascades), occupied %u, "
+	            "ids %u, cells_tail %u, tail_ids %u, dropped %u, candidates p50 %u p95 %u max %u, "
+	            "build %.2f ms\n",
+	            st.enabled, st.sources, st.cells, st.cascades, st.occupiedCells,
+	            st.fastEntries, st.cellsWithTail, st.tailEntries, st.tailDropped,
+	            st.candidateMedian, st.candidateP95, st.candidateMax, st.buildMs);
+	Con_Printf ("  cell sizes:");
+
+	for (uint32_t c = 0; c < st.cascades; c++)
+		Con_Printf (" %.2f", st.cellSize[c]);
+	Con_Printf ("\n");
+
+	for (uint32_t c = 0; c < st.cascades; c++)
+		Con_Printf ("  cascade %u origin %.2f %.2f %.2f\n", c,
+		            st.origin[c].data[0], st.origin[c].data[1], st.origin[c].data[2]);
+
+	if (requestedCell >= 0)
+		RT_LightGridDumpCell ((uint32_t)requestedCell);
 }

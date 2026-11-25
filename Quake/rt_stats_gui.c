@@ -185,6 +185,9 @@ static void RT_StatsOverlayRays (const rt_stats_snapshot_t *snap)
 	RT_StatsOverlayCountColor ("INDIRECT", snap->gpu.raysPerCategory[2], RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor ("SHADOW DIR", snap->gpu.raysPerCategory[3], RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor ("SHADOW IND", snap->gpu.raysPerCategory[4], RT_STATS_COLOR_WHITE);
+	RT_StatsOverlayCountColor ("CACHE HIT", snap->gpu.raysPerCategory[6], RT_STATS_COLOR_WHITE);
+	RT_StatsOverlayCountColor ("CACHE MISS", snap->gpu.raysPerCategory[7], RT_STATS_COLOR_WHITE);
+	RT_StatsOverlayCountColor ("CACHE ACT", snap->gpu.raysPerCategory[8], RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor ("CALLS", snap->gpu.apiCalls, RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor (" geometry", snap->gpu.apiCallsGeometry, RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor (" raster", snap->gpu.apiCallsRasterized, RT_STATS_COLOR_WHITE);

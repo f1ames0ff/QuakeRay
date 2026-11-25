@@ -462,6 +462,7 @@ void RT_ClusterLightReport_f (void);
 void RT_ClusterLists_f (void);
 void RT_ClusterLightDumpHeader (FILE *f);
 void RT_LightReport_f (void);
+void RT_LightGridReport_f (void);
 void RT_PrintEmissiveStats (void);
 void RT_LightReportDump_f (void);
 /* Places a spot dlight at the crosshair; the editor will create them itself later. */
