@@ -1170,8 +1170,6 @@ void R_DrawWorldTask (void *unused)
 	r = qrBeginStaticGeometries (vulkan_globals.instance);
 	QR_CHECK (r);
 
-	RT_UploadSunLight ();
-
 	cb_context_t *cbx = &vulkan_globals.secondary_cb_contexts[CBX_WORLD_0];
 	R_SetupContext (cbx);
 	Fog_EnableGFog (cbx);
@@ -1303,7 +1301,7 @@ static void R_DrawViewModelTask (void *unused)
 
 	R_SetupContext (&vulkan_globals.secondary_cb_contexts[CBX_VIEW_MODEL]);
 
-	qrFlushDeferredLightUploads (vulkan_globals.instance);
+	QR_CHECK (qrFlushDeferredLightUploads (vulkan_globals.instance));
 
 	prof_start = RT_Prof_Begin ();
 	// The editor draws the lights of the frame as wireframes, so their upload

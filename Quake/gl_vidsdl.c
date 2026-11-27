@@ -4162,7 +4162,6 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	else
 	{
 		VectorCopy (skyflatcolor, sky_base_color);
-		VectorScale (sky_base_color, skyBrightness, sky_base_color);
 	}
 
 	if (materials_only)
