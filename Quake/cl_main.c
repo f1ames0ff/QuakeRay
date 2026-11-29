@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
+#include "rt_light_volume_local.h"
 
 // we need to declare some mouse variables here, because the menu system
 // references them.
@@ -123,6 +124,7 @@ CL_ClearState
 void CL_ClearState (void)
 {
 	QR_Editor_OnNewMap ();
+	RT_LightVolumeLocalReset ();
 	if (!sv.active)
 		Host_ClearMemory ();
 
@@ -173,6 +175,7 @@ This is also called on Host_Error, so it shouldn't cause any errors
 void CL_Disconnect (void)
 {
 	QR_Editor_OnNewMap ();
+	RT_LightVolumeLocalReset ();
 	if (key_dest == key_message)
 		Key_EndChat (); // don't get stuck in chat mode
 

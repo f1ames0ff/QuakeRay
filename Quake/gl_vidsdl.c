@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cursor.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
 #include "qr_editor.h"
 #include "snd_eq.h"
 #include "photocam.h"
@@ -1864,15 +1865,6 @@ The GPU irradiance volumes support eight hand-placed local 10^3 volumes on top o
 cascades. Positions and bounds stay in Quake units; qr_spatial_adapter converts to meters.
 ================
 */
-typedef struct
-{
-	vec3_t origin;
-	float  bounds;
-} rt_light_volume_local_t;
-
-static rt_light_volume_local_t rt_light_volume_locals[QR_LIGHT_VOLUME_MAX_LOCAL];
-static int                     rt_light_volume_local_count;
-
 static void RT_LightVolumeLocalAdd_f (void)
 {
 	float bounds = 512.0f;
@@ -1880,46 +1872,48 @@ static void RT_LightVolumeLocalAdd_f (void)
 	if (Cmd_Argc () > 1)
 		bounds = (float)atof (Cmd_Argv (1));
 
-	if (!(bounds > 0.0f))
+	const int slot = RT_LightVolumeLocalAdd (r_origin, bounds);
+	if (slot == RT_LIGHT_VOLUME_LOCAL_ERR_BOUNDS)
 	{
 		Con_Printf ("rt_light_volume_local_add: bounds must be greater than 0\n");
 		return;
 	}
-
-	if (rt_light_volume_local_count >= QR_LIGHT_VOLUME_MAX_LOCAL)
+	if (slot == RT_LIGHT_VOLUME_LOCAL_ERR_FULL)
 	{
 		Con_Printf ("rt_light_volume_local_add: all %d slots are used; clear first\n",
 		            QR_LIGHT_VOLUME_MAX_LOCAL);
 		return;
 	}
+	if (slot < 0)
+	{
+		Con_Printf ("rt_light_volume_local_add: invalid origin\n");
+		return;
+	}
 
-	rt_light_volume_local_t *volume = &rt_light_volume_locals[rt_light_volume_local_count];
-	VectorCopy (r_origin, volume->origin);
-	volume->bounds = bounds;
-
+	const rt_light_volume_local_t *volume = RT_LightVolumeLocalGet (slot);
 	Con_Printf ("rt_light_volume_local: slot %d at %.1f %.1f %.1f, bounds %.1f\n",
-	            rt_light_volume_local_count,
+	            slot,
 	            volume->origin[0], volume->origin[1], volume->origin[2], volume->bounds);
-	rt_light_volume_local_count++;
 }
 
 static void RT_LightVolumeLocalClear_f (void)
 {
-	rt_light_volume_local_count = 0;
+	RT_LightVolumeLocalReset ();
 	Con_Printf ("rt_light_volume_local: cleared\n");
 }
 
 static void RT_LightVolumeLocalList_f (void)
 {
-	if (rt_light_volume_local_count == 0)
+	const int count = RT_LightVolumeLocalCount ();
+	if (count == 0)
 	{
 		Con_Printf ("rt_light_volume_local: no volumes\n");
 		return;
 	}
 
-	for (int i = 0; i < rt_light_volume_local_count; i++)
+	for (int i = 0; i < count; i++)
 	{
-		const rt_light_volume_local_t *volume = &rt_light_volume_locals[i];
+		const rt_light_volume_local_t *volume = RT_LightVolumeLocalGet (i);
 		Con_Printf ("  %d: %.1f %.1f %.1f bounds %.1f\n", i,
 		            volume->origin[0], volume->origin[1], volume->origin[2], volume->bounds);
 	}
@@ -3994,21 +3988,12 @@ GL_BuildEndRenderingSnapshot
 */
 static void RT_FillIdTech8Illumination (QrDrawFrameIlluminationParams *p)
 {
-	const uint32_t local_count = (uint32_t)CLAMP (0, rt_light_volume_local_count, QR_LIGHT_VOLUME_MAX_LOCAL);
-
 	p->idTech8Configured = QR_TRUE;
 	p->lightGridEnabled = CVAR_TO_BOOL (rt_light_grid) ? 1u : 0u;
 	p->lightVolumeEnabled = CVAR_TO_BOOL (rt_light_volume) ? 1u : 0u;
 	p->lightVolumeWeight = CLAMP (0.0f, CVAR_TO_FLOAT (rt_light_volume_weight), 1.0f);
 	p->lightVolumeRays = (uint32_t)CLAMP (16.0f, CVAR_TO_FLOAT (rt_light_volume_rays), 64.0f);
-	p->lightVolumeLocalCount = local_count;
-	for (uint32_t i = 0; i < local_count; i++)
-	{
-		p->lightVolumeLocal[i].origin.data[0] = rt_light_volume_locals[i].origin[0];
-		p->lightVolumeLocal[i].origin.data[1] = rt_light_volume_locals[i].origin[1];
-		p->lightVolumeLocal[i].origin.data[2] = rt_light_volume_locals[i].origin[2];
-		p->lightVolumeLocal[i].bounds = rt_light_volume_locals[i].bounds;
-	}
+	RT_LightVolumeLocalFill (p);
 	p->radianceCacheEnabled = CVAR_TO_BOOL (rt_radiance_cache) ? 1u : 0u;
 	p->radianceCacheCellSize = CLAMP (1.0f, CVAR_TO_FLOAT (rt_radiance_cache_cell), 256.0f);
 	p->radianceCacheLodDistance = CLAMP (64.0f, CVAR_TO_FLOAT (rt_radiance_cache_lod), 65536.0f);

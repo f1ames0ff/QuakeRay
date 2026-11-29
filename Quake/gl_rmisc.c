@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "observer.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
 #include <float.h>
 
 // johnfitz -- new cvars
@@ -399,6 +400,7 @@ void R_NewMap (void)
 	QR_Editor_OnNewMap ();
 	PhotoCam_OnNewMap ();
 	Observer_OnNewMap ();
+	RT_LightVolumeLocalReset ();
 
 	// Load per-map materials (if not already loaded during Mod_LoadBrushModel,
 	// e.g. on cached-model reloads), emitter overrides, and custom lights / fog /

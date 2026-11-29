@@ -403,6 +403,7 @@ set(CORE_SOURCES
     Quake/rt_dtal_groups.c
     Quake/rt_dtal_lod.c
     Quake/rt_light_admit.c
+    Quake/rt_light_volume_local.c
     Quake/rt_material.c
     Quake/rt_lights.c
     Quake/rt_pkz.c
@@ -708,6 +709,25 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME gui_draw_tests COMMAND gui_draw_tests)
     set_tests_properties(gui_draw_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(qr_spatial_adapter_tests
+        tests/qr_spatial_adapter_tests.cpp
+        Quake/qr_spatial_adapter.cpp
+        Quake/rt_light_volume_local.c
+    )
+    target_compile_features(qr_spatial_adapter_tests PRIVATE cxx_std_20)
+    target_include_directories(qr_spatial_adapter_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(qr_spatial_adapter_tests PRIVATE QR_STATIC)
+    if(MSVC)
+        target_compile_options(qr_spatial_adapter_tests PRIVATE /W4 /EHsc)
+    else()
+        target_compile_options(qr_spatial_adapter_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME qr_spatial_adapter_tests COMMAND qr_spatial_adapter_tests)
+    set_tests_properties(qr_spatial_adapter_tests PROPERTIES TIMEOUT 30)
 endif()
 
 # ============================================================================

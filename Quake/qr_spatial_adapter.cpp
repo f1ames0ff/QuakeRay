@@ -123,6 +123,7 @@ QrResult UploadClusterLightSources(QrInstance instance,
             QuakePointToMeters(source.origin);
             source.reach *= QR_QUAKE_UNIT_IN_METERS;
             source.radius *= QR_QUAKE_UNIT_IN_METERS;
+            source.power *= QR_QUAKE_UNIT_IN_METERS * QR_QUAKE_UNIT_IN_METERS;
         }
 
         converted.pLights = sources.data();
@@ -374,6 +375,7 @@ extern "C" QrResult QRCONV QR_QuakeUploadDtalGroups(QrInstance instance,
         QuakePointToMeters(group.boundsMax);
         group.area *= QR_QUAKE_UNIT_IN_METERS * QR_QUAKE_UNIT_IN_METERS;
         group.reach *= QR_QUAKE_UNIT_IN_METERS;
+        group.estimatedPower *= QR_QUAKE_UNIT_IN_METERS * QR_QUAKE_UNIT_IN_METERS;
         group.boundsRadius *= QR_QUAKE_UNIT_IN_METERS;
     }
 
@@ -534,6 +536,7 @@ extern "C" QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFr
     {
         sky = *drawInfo->pSkyParams;
         QuakePointToMeters(sky.skyViewerPosition);
+        sky.lightShaftsDensity *= kQuakeUnitsPerMeter;
 
         if (sky.skyType == QR_SKY_TYPE_PROCEDURAL)
         {
