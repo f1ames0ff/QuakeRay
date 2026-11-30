@@ -353,6 +353,33 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 	}
 }
 
+static void ResolveSparkRicochetDir (const float org[3], const float surfNormal[3], int surfaceHit, float outDir[3])
+{
+	vec3_t toOrg, viewDir;
+
+	CopyVec3 (surfNormal, outDir);
+	SubVec3 (org, r_origin, toOrg);
+	if (SafeNormalize3 (toOrg, viewDir, surfNormal) <= 1.0f)
+		return;
+
+	if (!surfaceHit)
+	{
+		outDir[0] = -viewDir[0];
+		outDir[1] = -viewDir[1];
+		outDir[2] = -viewDir[2];
+		return;
+	}
+
+	const float vDotN = DotProduct (viewDir, surfNormal);
+	if (vDotN < -0.05f)
+	{
+		vec3_t refl, blended;
+		ScaleAddVec3 (viewDir, -2.0f * vDotN, surfNormal, refl);
+		LerpVec3 (surfNormal, refl, 0.50f, blended);
+		SafeNormalize3 (blended, outDir, surfNormal);
+	}
+}
+
 static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount)
 {
 	vec3_t safeOrg, surfNormal;
@@ -360,7 +387,7 @@ static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount)
 	if (!R_GpuParticles_Enabled ())
 		return;
 
-	ResolveImpactSurface (org, 2.5f, safeOrg, surfNormal);
+	const int      surfaceHit = ResolveImpactSurface (org, 2.5f, safeOrg, surfNormal);
 	const uint32_t cluster = ResolveBurstCluster (safeOrg);
 
 	QrParticleBurstInfo chips = MakeBaseBurst (
@@ -390,13 +417,16 @@ static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount)
 	if (sparkCount == 0u)
 		return;
 
+	vec3_t sparkDir;
+	ResolveSparkRicochetDir (safeOrg, surfNormal, surfaceHit, sparkDir);
+
 	QrParticleBurstInfo sparks = MakeBaseBurst (
-		safeOrg, surfNormal, cluster, QR_GPU_PARTICLE_RENDER_SPARK,
+		safeOrg, sparkDir, cluster, QR_GPU_PARTICLE_RENDER_SPARK,
 		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_VECTOR_FIELDS_BIT |
 			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
-	sparks.coneHalfAngleRadians = 0.68f;
+	sparks.coneHalfAngleRadians = 0.28f;
 	sparks.count = sparkCount;
-	sparks.originJitterRadius = 1.5f;
+	sparks.originJitterRadius = 0.8f;
 	sparks.speedMin = 270.0f;
 	sparks.speedMax = 720.0f;
 	sparks.sizeStartMin = 0.525f;
@@ -492,8 +522,8 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 	slag.restitution = 0.35f;
 	slag.friction = 0.65f;
 	slag.emission = 76.0f;
-	SetFloat4 (&slag.colorStart, 1.0f, 0.34f, 0.02f, 1.0f);
-	SetFloat4 (&slag.colorEnd, 0.55f, 0.06f, 0.004f, 0.55f);
+	SetFloat4 (&slag.colorStart, 1.0f, 0.22f, 0.006f, 1.0f);
+	SetFloat4 (&slag.colorEnd, 0.55f, 0.045f, 0.002f, 0.55f);
 	EmitBurstSafe (&slag);
 }
 
@@ -585,8 +615,8 @@ void R_GpuParticles_Explosion (const float org[3])
 	const QrFloat4D sparkEnd = {{1.0f, 0.14f, 0.02f, 0.0f}};
 	const QrFloat4D flashStart = {{1.0f, 0.62f, 0.18f, 0.85f}};
 	const QrFloat4D flashEnd = {{0.90f, 0.12f, 0.01f, 0.0f}};
-	const QrFloat4D cinderStart = {{1.0f, 0.52f, 0.12f, 1.0f}};
-	const QrFloat4D cinderEnd = {{0.25f, 0.05f, 0.01f, 0.55f}};
+	const QrFloat4D cinderStart = {{1.0f, 0.22f, 0.006f, 1.0f}};
+	const QrFloat4D cinderEnd = {{0.55f, 0.045f, 0.002f, 0.55f}};
 
 	if (!R_GpuParticles_Enabled ())
 		return;
