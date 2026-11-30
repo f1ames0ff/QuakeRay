@@ -585,8 +585,8 @@ static void EmitExplosionLayers (const float safeOrg[3], const float dir[3], flo
 	sparks.sizeStartMax = 1.60f;
 	sparks.sizeEndScale = 0.15f;
 	sparks.velocityStretch = 0.022f;
-	sparks.lifetimeMin = 0.85f;
-	sparks.lifetimeMax = 2.10f;
+	sparks.lifetimeMin = 0.28f;
+	sparks.lifetimeMax = 0.70f;
 	sparks.gravityScale = 1.15f;
 	sparks.drag = 0.65f;
 	sparks.restitution = 0.58f;
@@ -607,8 +607,8 @@ static void EmitExplosionLayers (const float safeOrg[3], const float dir[3], flo
 	flash.sizeStartMin = 14.0f;
 	flash.sizeStartMax = 28.0f;
 	flash.sizeEndScale = 1.65f;
-	flash.lifetimeMin = 0.22f;
-	flash.lifetimeMax = 0.52f;
+	flash.lifetimeMin = 0.08f;
+	flash.lifetimeMax = 0.17f;
 	flash.gravityScale = -0.25f;
 	flash.drag = 2.4f;
 	flash.restitution = 0.20f;
@@ -634,8 +634,8 @@ static void EmitExplosionCinders (const float safeOrg[3], const float dir[3], fl
 	cinders.sizeStartMin = 0.90f;
 	cinders.sizeStartMax = 1.70f;
 	cinders.sizeEndScale = 0.45f;
-	cinders.lifetimeMin = 2.2f;
-	cinders.lifetimeMax = 4.5f;
+	cinders.lifetimeMin = 0.73f;
+	cinders.lifetimeMax = 1.50f;
 	cinders.gravityScale = 1.25f;
 	cinders.drag = 0.45f;
 	cinders.restitution = 0.40f;
@@ -655,7 +655,7 @@ void R_GpuParticles_Explosion (const float org[3])
 	const QrFloat4D flashStart = {{1.0f, 0.62f, 0.18f, 0.85f}};
 	const QrFloat4D flashEnd = {{0.90f, 0.12f, 0.01f, 0.0f}};
 	const QrFloat4D cinderStart = {{1.0f, 0.22f, 0.006f, 1.0f}};
-	const QrFloat4D cinderEnd = {{0.55f, 0.045f, 0.002f, 0.55f}};
+	const QrFloat4D cinderEnd = {{0.15f, 0.010f, 0.0005f, 0.52f}};
 
 	if (!R_GpuParticles_Enabled ())
 		return;
