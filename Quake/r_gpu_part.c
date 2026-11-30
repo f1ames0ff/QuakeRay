@@ -269,8 +269,8 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 	primary.sizeStartMin = 0.90f;
 	primary.sizeStartMax = 1.80f;
 	primary.sizeEndScale = 0.55f;
-	primary.lifetimeMin = 4.5f;
-	primary.lifetimeMax = 8.0f;
+	primary.lifetimeMin = 13.5f;
+	primary.lifetimeMax = 24.0f;
 	primary.gravityScale = 1.15f;
 	primary.drag = 0.40f;
 	primary.restitution = 0.22f;
@@ -288,8 +288,8 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 	fine.sizeStartMin = 0.56f;
 	fine.sizeStartMax = 1.04f;
 	fine.sizeEndScale = 0.55f;
-	fine.lifetimeMin = 3.0f;
-	fine.lifetimeMax = 5.5f;
+	fine.lifetimeMin = 9.0f;
+	fine.lifetimeMax = 16.5f;
 	fine.drag = 0.55f;
 	fine.restitution = 0.18f;
 	fine.friction = 0.82f;
@@ -339,8 +339,8 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 		burst.sizeStartMin = 0.80f;
 		burst.sizeStartMax = 1.60f;
 		burst.sizeEndScale = 0.55f;
-		burst.lifetimeMin = 4.0f;
-		burst.lifetimeMax = 7.5f;
+		burst.lifetimeMin = 12.0f;
+		burst.lifetimeMax = 22.5f;
 		burst.gravityScale = 1.15f;
 		burst.drag = 0.35f;
 		burst.restitution = 0.20f;
