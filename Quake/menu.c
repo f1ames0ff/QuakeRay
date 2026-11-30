@@ -2966,7 +2966,7 @@ static void M_EffectsOptions_Draw (cb_context_t *cbx)
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * EFFECTS_OPT_LOCAL_EXPOSURE, "Local exposure");
 	M_EffectsOptions_DrawSlider (cbx, EFFECTS_OPT_LOCAL_EXPOSURE, &rt_local_exposure, 1.0f);
 
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * EFFECTS_OPT_LENS_FLARE, "Lens flare");
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * EFFECTS_OPT_LENS_FLARE, "Sun lens flare");
 	M_EffectsOptions_DrawSlider (cbx, EFFECTS_OPT_LENS_FLARE, &rt_lens_flare_intensity, 0.50f);
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * EFFECTS_OPT_DISTORTION, "Distortion");

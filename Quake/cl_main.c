@@ -66,6 +66,9 @@ entity_t **cl_visedicts;
 extern cvar_t r_lerpmodels, r_lerpmove; // johnfitz
 extern float  host_netinterval;         // Spike
 extern cvar_t rt_muzzleoffs_x, rt_muzzleoffs_y, rt_muzzleoffs_z;
+extern qboolean rt_lavaeffects;
+extern float    rt_viewmodel_depth_near;
+extern float    rt_viewmodel_depth_far;
 
 qboolean needs_relink;
 
@@ -114,6 +117,14 @@ void CL_FreeState (void)
 	memset (&cl, 0, sizeof (cl));
 }
 
+static void CL_ResetRtViewState (void)
+{
+	V_ResetRtEffects ();
+	rt_lavaeffects = false;
+	rt_viewmodel_depth_near = 0.0f;
+	rt_viewmodel_depth_far = 0.0f;
+}
+
 /*
 =====================
 CL_ClearState
@@ -141,17 +152,7 @@ void CL_ClearState (void)
 	memset (cl_temp_entities, 0, sizeof (cl_temp_entities));
 	memset (cl_beams, 0, sizeof (cl_beams));
 
-	rt_ef_damage_pulse = 0;
-	rt_ef_damage_peak = 0;
-	rt_ef_damage_elapsed = 0;
-	rt_ef_lowhealth_pulse = 0;
-	rt_ef_liquid_pulse = 0;
-	rt_ef_pickup_pulse = 0;
-	rt_ef_suit_pulse = 0;
-	rt_waterdrops_wetness = 0.0f;
-	rt_waterdrops_elapsed = 0.0f;
-	rt_waterdrops_is_slime = false;
-	rt_waterdrops_prev_media = 0;
+	CL_ResetRtViewState ();
 
 	// johnfitz -- cl_entities is now dynamically allocated
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
@@ -214,17 +215,7 @@ void CL_Disconnect (void)
 	cl.worldmodel = NULL;
 	cl.sendprespawn = false;
 
-	rt_ef_damage_pulse = 0;
-	rt_ef_damage_peak = 0;
-	rt_ef_damage_elapsed = 0;
-	rt_ef_lowhealth_pulse = 0;
-	rt_ef_liquid_pulse = 0;
-	rt_ef_pickup_pulse = 0;
-	rt_ef_suit_pulse = 0;
-	rt_waterdrops_wetness = 0.0f;
-	rt_waterdrops_elapsed = 0.0f;
-	rt_waterdrops_is_slime = false;
-	rt_waterdrops_prev_media = 0;
+	CL_ResetRtViewState ();
 }
 
 void CL_Disconnect_f (void)

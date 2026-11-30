@@ -4418,6 +4418,16 @@ static void GL_ResolveColorTintEffect (QrPostEffectColorTint *tint_effect)
 		.intensity = 10.0f,
 		.color = {1.0f, 0.1f, 0.0f},
 	};
+	static qmodel_t *prev_tint_world = NULL;
+	static double    prev_tint_cl_time = 0.0;
+	const double     cl_time_sec = (double)cl.time;
+	if (prev_tint_world != cl.worldmodel || cl_time_sec + 0.1 < prev_tint_cl_time)
+	{
+		*tint_effect = (QrPostEffectColorTint){0};
+	}
+	prev_tint_world = cl.worldmodel;
+	prev_tint_cl_time = cl_time_sec;
+
 	tint_effect->isActive = false;
 	if (cl.stats[STAT_HEALTH] > 0)
 	{
