@@ -25,6 +25,7 @@ extern cvar_t new_particles;
 extern cvar_t r_particles;
 
 static const float kPiF = 3.14159265358979323846f;
+static uint32_t    s_impactSparkAccum = 5u;
 
 static void CopyVec3 (const float src[3], float dst[3])
 {
@@ -228,6 +229,7 @@ int R_GpuParticles_Enabled (void)
 
 void R_GpuParticles_Clear (void)
 {
+	s_impactSparkAccum = 5u;
 	if (vulkan_globals.instance != NULL)
 		qrResetGpuParticles (vulkan_globals.instance);
 }
@@ -351,8 +353,7 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 	}
 }
 
-static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount, uint32_t sparkCount,
-                                   float sparkSpeedMin, float sparkSpeedMax, float sparkEmission)
+static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount)
 {
 	vec3_t safeOrg, surfNormal;
 
@@ -383,27 +384,34 @@ static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount, uint3
 	SetFloat4 (&chips.colorEnd, 0.42f, 0.39f, 0.34f, 0.55f);
 	EmitBurstSafe (&chips);
 
+	s_impactSparkAccum += chipCount;
+	const uint32_t sparkCount = s_impactSparkAccum / 10u;
+	s_impactSparkAccum %= 10u;
+	if (sparkCount == 0u)
+		return;
+
 	QrParticleBurstInfo sparks = MakeBaseBurst (
 		safeOrg, surfNormal, cluster, QR_GPU_PARTICLE_RENDER_SPARK,
-		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
-	sparks.coneHalfAngleRadians = 0.55f;
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_VECTOR_FIELDS_BIT |
+			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
+	sparks.coneHalfAngleRadians = 0.68f;
 	sparks.count = sparkCount;
-	sparks.originJitterRadius = 1.0f;
-	sparks.speedMin = sparkSpeedMin;
-	sparks.speedMax = sparkSpeedMax;
-	sparks.sizeStartMin = 0.28f;
-	sparks.sizeStartMax = 0.55f;
-	sparks.sizeEndScale = 0.12f;
-	sparks.velocityStretch = 0.014f;
-	sparks.lifetimeMin = 0.14f;
-	sparks.lifetimeMax = 0.36f;
-	sparks.gravityScale = 1.20f;
-	sparks.drag = 0.45f;
-	sparks.restitution = 0.68f;
-	sparks.friction = 0.18f;
-	sparks.emission = sparkEmission;
-	SetFloat4 (&sparks.colorStart, 1.0f, 0.88f, 0.55f, 1.0f);
-	SetFloat4 (&sparks.colorEnd, 1.0f, 0.28f, 0.04f, 0.0f);
+	sparks.originJitterRadius = 1.5f;
+	sparks.speedMin = 270.0f;
+	sparks.speedMax = 720.0f;
+	sparks.sizeStartMin = 0.525f;
+	sparks.sizeStartMax = 1.20f;
+	sparks.sizeEndScale = 0.15f;
+	sparks.velocityStretch = 0.022f;
+	sparks.lifetimeMin = 0.64f;
+	sparks.lifetimeMax = 1.58f;
+	sparks.gravityScale = 1.15f;
+	sparks.drag = 0.65f;
+	sparks.restitution = 0.58f;
+	sparks.friction = 0.25f;
+	sparks.emission = 34.0f;
+	SetFloat4 (&sparks.colorStart, 1.0f, 0.78f, 0.30f, 1.0f);
+	SetFloat4 (&sparks.colorEnd, 1.0f, 0.14f, 0.02f, 0.0f);
 	EmitBurstSafe (&sparks);
 }
 
@@ -418,14 +426,13 @@ void R_ParticleGunshot (const float org[3], int count)
 	}
 
 	const uint32_t pelletScale = (uint32_t)CLAMP (1, (count + 10) / 20, 8);
-	EmitImpactDebrisBurst (org, 4u * pelletScale, 2u * pelletScale, 200.0f, 440.0f, 44.0f);
+	EmitImpactDebrisBurst (org, 4u * pelletScale);
 }
 
 void R_GpuParticles_SpikeImpact (const float org[3], int superSpike)
 {
-	const uint32_t chipCount = superSpike ? 8u : 5u;
-	const uint32_t sparkCount = superSpike ? 10u : 6u;
-	EmitImpactDebrisBurst (org, chipCount, sparkCount, 240.0f, 520.0f, 52.0f);
+	const uint32_t chipCount = superSpike ? 10u : 5u;
+	EmitImpactDebrisBurst (org, chipCount);
 }
 
 void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalHint[3])
@@ -484,7 +491,7 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 	slag.drag = 0.45f;
 	slag.restitution = 0.35f;
 	slag.friction = 0.65f;
-	slag.emission = 24.0f;
+	slag.emission = 76.0f;
 	SetFloat4 (&slag.colorStart, 1.0f, 0.34f, 0.02f, 1.0f);
 	SetFloat4 (&slag.colorEnd, 0.55f, 0.06f, 0.004f, 0.55f);
 	EmitBurstSafe (&slag);
@@ -564,7 +571,7 @@ static void EmitExplosionCinders (const float safeOrg[3], const float dir[3], fl
 	cinders.drag = 0.45f;
 	cinders.restitution = 0.40f;
 	cinders.friction = 0.65f;
-	cinders.emission = 24.0f;
+	cinders.emission = 76.0f;
 	cinders.colorStart = *cinderStart;
 	cinders.colorEnd = *cinderEnd;
 	EmitBurstSafe (&cinders);
