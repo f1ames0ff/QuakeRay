@@ -432,7 +432,7 @@ static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount)
 	sparks.sizeStartMin = 0.525f;
 	sparks.sizeStartMax = 1.20f;
 	sparks.sizeEndScale = 0.15f;
-	sparks.velocityStretch = 0.022f;
+	sparks.velocityStretch = 0.011f;
 	sparks.lifetimeMin = 0.64f;
 	sparks.lifetimeMax = 1.58f;
 	sparks.gravityScale = 1.15f;
