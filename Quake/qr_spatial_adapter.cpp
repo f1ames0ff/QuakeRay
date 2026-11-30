@@ -537,6 +537,29 @@ extern "C" QrResult QRCONV QR_QuakeSetFogVolumes(QrInstance instance, uint32_t c
     return qrSetFogVolumes(instance, convertedCount, converted.data());
 }
 
+extern "C" QrResult QRCONV QR_QuakeUploadDistortions(QrInstance instance, uint32_t count,
+                                                     const QrDistortionPrimitive *primitives)
+{
+    if (primitives == nullptr || count == 0)
+    {
+        return qrUploadDistortions(instance, count, primitives);
+    }
+
+    const uint32_t maxPrimitives = static_cast<uint32_t>(QR_MAX_DISTORTION_PRIMITIVES);
+    const uint32_t convertedCount = (count < maxPrimitives) ? count : maxPrimitives;
+    std::vector<QrDistortionPrimitive> &converted = ThreadScratch<QrDistortionPrimitive>();
+    converted.assign(primitives, primitives + convertedCount);
+
+    for (QrDistortionPrimitive &primitive : converted)
+    {
+        QuakePointToMeters(primitive.position);
+        primitive.radius *= QR_QUAKE_UNIT_IN_METERS;
+        primitive.height *= QR_QUAKE_UNIT_IN_METERS;
+    }
+
+    return qrUploadDistortions(instance, convertedCount, converted.data());
+}
+
 extern "C" QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFrameInfo *drawInfo)
 {
     if (drawInfo == nullptr)

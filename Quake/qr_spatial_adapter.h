@@ -59,6 +59,8 @@ QrResult QRCONV QR_QuakeBeginClusterLightSources(QrInstance instance,
                                                  uint32_t sliceCount);
 QrResult QRCONV QR_QuakeUploadWorldLights(QrInstance instance, const QrWorldLightsUploadInfo *uploadInfo);
 QrResult QRCONV QR_QuakeSetFogVolumes(QrInstance instance, uint32_t count, const QrFogVolume *volumes);
+QrResult QRCONV QR_QuakeUploadDistortions(QrInstance instance, uint32_t count,
+                                           const QrDistortionPrimitive *primitives);
 QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFrameInfo *drawInfo);
 
 #ifdef __cplusplus
@@ -85,6 +87,7 @@ QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFrameInfo *dr
 #define qrBeginClusterLightSources QR_QuakeBeginClusterLightSources
 #define qrUploadWorldLights QR_QuakeUploadWorldLights
 #define qrSetFogVolumes QR_QuakeSetFogVolumes
+#define qrUploadDistortions QR_QuakeUploadDistortions
 #define qrDrawFrame QR_QuakeDrawFrame
 #endif
 

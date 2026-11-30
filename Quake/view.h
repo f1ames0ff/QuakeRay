@@ -35,7 +35,13 @@ extern float rt_ef_lowhealth_pulse;
 extern float rt_ef_liquid_pulse;
 extern float rt_ef_pickup_pulse;
 extern float rt_ef_suit_pulse;
+extern float    rt_waterdrops_wetness;
+extern float    rt_waterdrops_elapsed;
+extern qboolean rt_waterdrops_is_slime;
+extern int      rt_waterdrops_prev_media;
 
+void  RT_TriggerWaterDrops (qboolean is_slime);
+void  V_ResetRtEffects (void);
 void  V_Init (void);
 void  V_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame_task, task_handle_t draw_done_task);
 void  V_CalcBlend (void);

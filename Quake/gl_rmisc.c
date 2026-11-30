@@ -29,6 +29,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "observer.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_distortions.h"
+#include "rt_weapon_fx.h"
 #include <float.h>
 
 // johnfitz -- new cvars
@@ -234,6 +236,7 @@ void R_Init (void)
 
 	R_InitParticles ();
 	R_SmokeInit ();
+	RT_WeaponFX_Init ();
 
 	Sky_Init (); // johnfitz
 	Fog_Init (); // johnfitz
@@ -399,6 +402,7 @@ void R_NewMap (void)
 	QR_Editor_OnNewMap ();
 	PhotoCam_OnNewMap ();
 	Observer_OnNewMap ();
+	RT_Distortion_Clear ();
 
 	// Load per-map materials (if not already loaded during Mod_LoadBrushModel,
 	// e.g. on cached-model reloads), emitter overrides, and custom lights / fog /
@@ -425,6 +429,7 @@ void R_NewMap (void)
 	r_viewleaf = NULL;
 	R_ClearParticles ();
 	R_SmokeClear ();
+	RT_WeaponFX_Clear ();
 #ifdef PSET_SCRIPT
 	PScript_ClearParticles ();
 #endif

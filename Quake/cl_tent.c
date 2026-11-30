@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // cl_tent.c -- client side temporary entities
 
 #include "quakedef.h"
+#include "rt_distortions.h"
 
 int      num_temp_entities;
 entity_t cl_temp_entities[MAX_TEMP_ENTITIES];
@@ -177,6 +178,7 @@ static void CL_SpawnTEntExplosion (vec3_t pos)
 {
 	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_EXPLOSION"))
 		R_ParticleExplosion (pos);
+	RT_Distortion_SpawnShockwave (pos, 210.0f, 0.54f, 1.85f);
 	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
 }
 
@@ -184,6 +186,7 @@ static void CL_SpawnTEntTarExplosion (vec3_t pos)
 {
 	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_TAREXPLOSION"))
 		R_BlobExplosion (pos);
+	RT_Distortion_SpawnShockwave (pos, 238.0f, 0.62f, 1.85f);
 	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
 }
 
@@ -194,6 +197,7 @@ static void CL_SpawnTEntColorExplosion (vec3_t pos, int colorStart, int colorLen
 	if (CVAR_TO_BOOL (new_particles) ||
 	    PScript_RunParticleEffectTypeString (pos, NULL, 1, va ("TE_EXPLOSION2_%i_%i", colorStart, colorLength)))
 		R_ParticleExplosion2 (pos, colorStart, colorLength);
+	RT_Distortion_SpawnShockwave (pos, 210.0f, 0.54f, 1.85f);
 	dl = CL_AllocDlight (0);
 	VectorCopy (pos, dl->origin);
 	dl->radius = 350;
@@ -294,6 +298,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_LAVASPLASH"))
 			R_LavaSplash (pos);
+		RT_Distortion_SpawnShockwave (pos, 182.0f, 0.55f, 1.00f);
 		break;
 
 	case TE_TELEPORT:
@@ -302,6 +307,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_TELEPORT"))
 			R_TeleportSplash (pos);
+		RT_Distortion_SpawnVortex (pos, 84.0f, 0.80f, 1.45f);
 		break;
 
 	case TE_EXPLOSION2: // color mapped explosion
