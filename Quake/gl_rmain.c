@@ -764,7 +764,7 @@ static void R_UpdateLiquidPulse (int contents, qboolean forced)
 	                                ? 1.0f
 	                                : 0.0f;
 	const float liquid_rate = (liquid_target > rt_ef_liquid_pulse) ? 0.15f : 0.25f;
-	rt_ef_liquid_pulse += (liquid_target - rt_ef_liquid_pulse) * CLAMP (0.0f, host_frametime / liquid_rate, 1.0f);
+	rt_ef_liquid_pulse += (liquid_target - rt_ef_liquid_pulse) * (float)CLAMP (0.0, host_frametime / (double)liquid_rate, 1.0);
 }
 
 static int R_ResolveWaterDropsMedia (int contents, qboolean forced)

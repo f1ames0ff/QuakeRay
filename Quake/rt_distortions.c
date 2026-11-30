@@ -199,12 +199,12 @@ static void RT_TestVortex_f (void)
 
 void RT_Distortion_Init (void)
 {
-	static qboolean registered = false;
-	if (registered)
+	static qboolean is_registered = false;
+	if (is_registered)
 	{
 		return;
 	}
-	registered = true;
+	is_registered = true;
 	Cmd_AddCommand ("rt_test_shockwave", RT_TestShockwave_f);
 	Cmd_AddCommand ("rt_test_vortex", RT_TestVortex_f);
 }
@@ -408,8 +408,9 @@ static void RT_Distortion_ResolveRocketForward (const rt_tracked_rocket_t *track
 		}
 	}
 
-	vec3_t right, up;
-	AngleVectors (ent_angles, out_fwd, right, up);
+	vec3_t angles_copy, right, up;
+	VectorCopy (ent_angles, angles_copy);
+	AngleVectors (angles_copy, out_fwd, right, up);
 }
 
 static void RT_Distortion_UpdateRocketWakeTrail (rt_tracked_rocket_t *track,
@@ -427,9 +428,11 @@ static void RT_Distortion_UpdateRocketWakeTrail (rt_tracked_rocket_t *track,
 	{
 		if (!frozen)
 		{
-			vec3_t p1, p2;
-			VectorMA (nozzle, -26.0f, fwd, p1);
-			VectorMA (nozzle, -52.0f, fwd, p2);
+			vec3_t nozzle_copy, fwd_copy, p1, p2;
+			VectorCopy (nozzle, nozzle_copy);
+			VectorCopy (fwd, fwd_copy);
+			VectorMA (nozzle_copy, -26.0f, fwd_copy, p1);
+			VectorMA (nozzle_copy, -52.0f, fwd_copy, p2);
 			RT_Distortion_SpawnRocketWake (p1, now - 0.03, 0.55);
 			RT_Distortion_SpawnRocketWake (p2, now - 0.06, 0.55);
 		}

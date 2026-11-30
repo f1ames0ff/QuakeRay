@@ -409,10 +409,10 @@ static void RT_WeaponFX_TestHeat_f (void)
 
 void RT_WeaponFX_Init (void)
 {
-	static qboolean registered = false;
-	if (registered)
+	static qboolean is_registered = false;
+	if (is_registered)
 		return;
-	registered = true;
+	is_registered = true;
 
 	Cvar_RegisterVariable (&rt_weapon_heat);
 	Cmd_AddCommand ("rt_test_weapon_heat", RT_WeaponFX_TestHeat_f);
@@ -499,8 +499,8 @@ static void RT_WeaponFX_CoolAllWeapons (double dt)
 
 static qboolean RT_WeaponFX_CanEmitBarrelSmoke (int active_kind)
 {
-	if (active_kind == RT_WFX_NONE || !CVAR_TO_BOOL (r_smoke) || cl.inwater || chase_active.value ||
-	    QR_Editor_Active () || PhotoCam_Active () || Observer_Active () || !r_drawviewmodel.value ||
+	if (active_kind == RT_WFX_NONE || !CVAR_TO_BOOL (r_smoke) || cl.inwater || chase_active.value != 0.0f ||
+	    QR_Editor_Active () || PhotoCam_Active () || Observer_Active () || r_drawviewmodel.value == 0.0f ||
 	    !rt_wfx_muzzle_valid || rt_wfx_muzzle_count <= 0 || rt_wfx_muzzle_model != cl.viewent.model)
 	{
 		return false;

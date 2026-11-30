@@ -515,7 +515,7 @@ void V_CalcBlend (void)
 static void V_StepPulse (float *value, float target, float up_time, float down_time)
 {
 	const float rate = (target > *value) ? up_time : down_time;
-	*value += (target - *value) * CLAMP (0.0f, host_frametime / rate, 1.0f);
+	*value += (target - *value) * (float)CLAMP (0.0, host_frametime / (double)rate, 1.0);
 	if (target <= 0.0f && *value < 1e-4f)
 		*value = 0.0f;
 }
@@ -545,13 +545,13 @@ static void V_UpdateRtEffectPulses (void)
 			rt_ef_damage_elapsed = 0.0f;
 		}
 
-		rt_ef_damage_elapsed += host_frametime;
+		rt_ef_damage_elapsed += (float)host_frametime;
 	}
 
 	const float lowhealth_target = (cl.stats[STAT_HEALTH] > 0 && cl.stats[STAT_HEALTH] < 25) ? 0.5f : 0.0f;
 	V_StepPulse (&rt_ef_lowhealth_pulse, lowhealth_target, 0.4f, 0.8f);
 
-	rt_ef_pickup_pulse -= host_frametime * 2.1f;
+	rt_ef_pickup_pulse -= (float)(host_frametime * 2.1);
 	if (rt_ef_pickup_pulse <= 0)
 		rt_ef_pickup_pulse = 0;
 
