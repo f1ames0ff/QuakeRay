@@ -424,6 +424,12 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_radiance_cache_cell, "10") \
 	CVAR_DEF_T (rt_radiance_cache_lod, "1024") \
 	CVAR_DEF_T (rt_restir_gi, "0") \
+	CVAR_DEF_T (rt_final_gather, "0") \
+	CVAR_DEF_T (rt_final_gather_quality, "0") \
+	CVAR_DEF_T (rt_ssdo, "0") \
+	CVAR_DEF_T (rt_ssdo_strength, "1.0") \
+	CVAR_DEF_T (rt_ssdo_radius, "18.0") \
+	CVAR_DEF_T (rt_async_compute, "0") \
 	CVAR_DEF_T (rt_transparency_froxel, "0") \
 	CVAR_DEF_T (rt_transparency_froxel_quality, "1") \
 	CVAR_DEF_T (rt_transparency_froxel_blend, "1") \
@@ -1410,6 +1416,12 @@ static void RT_Bench_ReportIdTech8Settings (FILE *f)
 	RT_Bench_Setting (f, "rt_radiance_cache_cell");
 	RT_Bench_Setting (f, "rt_radiance_cache_lod");
 	RT_Bench_Setting (f, "rt_restir_gi");
+	RT_Bench_Setting (f, "rt_final_gather");
+	RT_Bench_Setting (f, "rt_final_gather_quality");
+	RT_Bench_Setting (f, "rt_ssdo");
+	RT_Bench_Setting (f, "rt_ssdo_strength");
+	RT_Bench_Setting (f, "rt_ssdo_radius");
+	RT_Bench_Setting (f, "rt_async_compute");
 	RT_Bench_Setting (f, "rt_transparency_froxel");
 	RT_Bench_Setting (f, "rt_transparency_froxel_quality");
 	RT_Bench_Setting (f, "rt_transparency_froxel_blend");
@@ -4000,6 +4012,12 @@ static void RT_FillIdTech8Illumination (QrDrawFrameIlluminationParams *p)
 	p->radianceCacheAge = CLAMP (0.0f, CVAR_TO_FLOAT (rt_radiance_cache_age), 600.0f);
 	p->radianceCacheSplitEnabled = CVAR_TO_BOOL (rt_radiance_cache_split) ? 1u : 0u;
 	p->restirGiEnabled = CVAR_TO_BOOL (rt_restir_gi) ? 1u : 0u;
+	p->finalGatherEnabled = CVAR_TO_BOOL (rt_final_gather) ? 1u : 0u;
+	p->finalGatherQuality = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_final_gather_quality), 1);
+	p->ssdoEnabled = CVAR_TO_BOOL (rt_ssdo) ? 1u : 0u;
+	p->ssdoStrength = CLAMP (0.0f, CVAR_TO_FLOAT (rt_ssdo_strength), 4.0f);
+	p->ssdoRadius = CLAMP (0.0f, CVAR_TO_FLOAT (rt_ssdo_radius), 128.0f);
+	p->asyncComputeEnabled = CVAR_TO_BOOL (rt_async_compute) ? 1u : 0u;
 	p->transparencyFroxelEnabled = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_transparency_froxel), 2);
 	p->transparencyFroxelQuality = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_transparency_froxel_quality), 2);
 	p->transparencyFroxelBlend = CLAMP (0.0f, CVAR_TO_FLOAT (rt_transparency_froxel_blend), 1.0f);

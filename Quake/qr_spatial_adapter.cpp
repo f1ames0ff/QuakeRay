@@ -492,6 +492,7 @@ extern "C" QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFr
         illumination.sunBounceRange *= QR_QUAKE_UNIT_IN_METERS;
         illumination.radianceCacheCellSize *= QR_QUAKE_UNIT_IN_METERS;
         illumination.radianceCacheLodDistance *= QR_QUAKE_UNIT_IN_METERS;
+        illumination.ssdoRadius *= QR_QUAKE_UNIT_IN_METERS;
         const uint32_t localCount = illumination.lightVolumeLocalCount < QR_LIGHT_VOLUME_MAX_LOCAL
                                         ? illumination.lightVolumeLocalCount
                                         : QR_LIGHT_VOLUME_MAX_LOCAL;

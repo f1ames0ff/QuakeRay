@@ -347,6 +347,12 @@ void TestDrawFrameIdTech8IlluminationConversion()
     illum.lightVolumeLocal[0].bounds = 512.0f;
     illum.lightVolumeLocal[1].origin = { { -40.0f, 120.0f, 240.0f } };
     illum.lightVolumeLocal[1].bounds = 256.0f;
+    illum.finalGatherEnabled = 1u;
+    illum.finalGatherQuality = 1u;
+    illum.ssdoEnabled = 1u;
+    illum.ssdoStrength = 1.5f;
+    illum.ssdoRadius = 18.0f;
+    illum.asyncComputeEnabled = 1u;
 
     QrDrawFrameSkyParams sky = {};
     sky.skyViewerPosition = { { 80.0f, -40.0f, 120.0f } };
@@ -387,6 +393,11 @@ void TestDrawFrameIdTech8IlluminationConversion()
     CHECK(ApproxEqual(out.lightVolumeLocal[1].origin.data[2], 240.0f * kUnit) &&
               ApproxEqual(out.lightVolumeLocal[1].bounds, 256.0f * kUnit),
           "lightVolumeLocal[1] mismatch");
+    CHECK(out.finalGatherEnabled == 1u && out.finalGatherQuality == 1u &&
+              out.ssdoEnabled == 1u && ApproxEqual(out.ssdoStrength, 1.5f) &&
+              ApproxEqual(out.ssdoRadius, 18.0f * kUnit) && out.asyncComputeEnabled == 1u,
+          "Wave 2 illumination params & ssdoRadius meter conversion mismatch");
+    CHECK(QR_LIGHT_VOLUME_MAX_LOCAL == 100u, "Wave 2 local light volume budget must be 100");
 }
 
 void TestLightVolumeLocalResetAndBoundsValidation()
