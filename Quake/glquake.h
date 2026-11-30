@@ -495,6 +495,7 @@ void RT_UploadAllWorldModelLights (void);
 
 void RT_ParseTeleports (void);
 void RT_UploadAllTeleports (void);
+int  RT_GetFlameElightOrigins (vec3_t *out_origins, uint8_t *out_large, int max_count);
 
 #define DRAW_GL_POLY_TYPE_SKY 1
 #define DRAW_GL_POLY_TYPE_SHOWTRI 2

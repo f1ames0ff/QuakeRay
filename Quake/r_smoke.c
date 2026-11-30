@@ -19,10 +19,15 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "gl_heap.h"
+#include "qr_editor.h"
+#include "photocam.h"
+#include "observer.h"
 
 extern cvar_t r_smoke;
+extern cvar_t rt_viewm_scale;
 
-#define SMOKE_MAXPUFFS  1024
+#define SMOKE_MAXPUFFS        1024
+#define BARREL_SMOKE_MAXPUFFS 64
 
 typedef struct smokePuff_s
 {
@@ -44,10 +49,33 @@ typedef struct smokePuff_s
 	byte        color[3];
 } smokePuff_t;
 
-static smokePuff_t smoke_puffs[SMOKE_MAXPUFFS];
-static int         smoke_count;
+typedef struct barrelSmokeWisp_s
+{
+	vec3_t org;
+	vec3_t vel;
 
-static smokePuff_t *smoke_sorted[SMOKE_MAXPUFFS];
+	int cluster;
+
+	float age;
+	float lifetime;
+
+	float size;
+	float growth;
+
+	float seed;
+	float alpha;
+	float density;
+
+	byte color[3];
+} barrelSmokeWisp_t;
+
+static smokePuff_t       smoke_puffs[SMOKE_MAXPUFFS];
+static int               smoke_count;
+static int               smoke_sorted[SMOKE_MAXPUFFS];
+
+static barrelSmokeWisp_t barrel_smoke_puffs[BARREL_SMOKE_MAXPUFFS];
+static int               barrel_smoke_count;
+static int               barrel_smoke_sorted[BARREL_SMOKE_MAXPUFFS];
 
 cvar_t r_smoke         = {"r_smoke", "1", CVAR_ARCHIVE};
 cvar_t r_smoke_max     = {"r_smoke_max", "1024", CVAR_ARCHIVE};
@@ -152,6 +180,52 @@ static void R_SmokeSpawn (const vec3_t org, const vec3_t vel, float sizeScale, f
 	p->color[2] = (byte)CLAMP (0, color[2] * 255.0f, 255);
 }
 
+void R_SmokeSpawnBarrelWisp (const vec3_t org, const vec3_t vel, float size, float growth, float lifetime, float alpha)
+{
+	int index;
+
+	if (!CVAR_TO_BOOL (r_smoke) || lifetime <= 0.0f || alpha <= 0.0f)
+		return;
+
+	if (barrel_smoke_count < BARREL_SMOKE_MAXPUFFS)
+	{
+		index = barrel_smoke_count++;
+	}
+	else
+	{
+		index = 0;
+		float best_progress = -1.0f;
+		for (int i = 0; i < barrel_smoke_count; i++)
+		{
+			const float progress = barrel_smoke_puffs[i].age / q_max (barrel_smoke_puffs[i].lifetime, 1e-4f);
+			if (progress > best_progress)
+			{
+				best_progress = progress;
+				index = i;
+			}
+		}
+	}
+
+	int cluster = RT_ParticleClusterAt (org);
+	if (cluster <= 0)
+		cluster = RT_ParticleClusterAt (r_origin);
+
+	barrelSmokeWisp_t *p = &barrel_smoke_puffs[index];
+	VectorCopy (org, p->org);
+	VectorCopy (vel, p->vel);
+	p->cluster  = cluster;
+	p->age      = 0.0f;
+	p->lifetime = lifetime;
+	p->size     = q_max (0.15f, size);
+	p->growth   = q_max (0.0f, growth);
+	p->seed     = SmokeRandom ();
+	p->alpha    = CLAMP (0.0f, alpha, 1.0f);
+	p->density  = 1.35f;
+	p->color[0] = 178;
+	p->color[1] = 182;
+	p->color[2] = 190;
+}
+
 void R_SmokeInit (void)
 {
 	Cvar_RegisterVariable (&r_smoke);
@@ -178,11 +252,13 @@ void R_SmokeInit (void)
 	Cmd_AddCommand ("smoke_puff", R_SmokePuff_f);
 
 	smoke_count = 0;
+	barrel_smoke_count = 0;
 }
 
 void R_SmokeClear (void)
 {
 	smoke_count = 0;
+	barrel_smoke_count = 0;
 }
 
 float R_SmokeTrailScale (const char *modelName, int trailType)
@@ -256,6 +332,7 @@ void R_SmokeUpdate (void)
 	if (!CVAR_TO_BOOL (r_smoke))
 	{
 		smoke_count = 0;
+		barrel_smoke_count = 0;
 		rt_particles_smoke = 0;
 		return;
 	}
@@ -283,13 +360,63 @@ void R_SmokeUpdate (void)
 		i++;
 	}
 
-	rt_particles_smoke = smoke_count;
+	const qboolean frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
+	const float    dt_b = frozen ? 0.0f : CLAMP (0.0f, dt, 0.1f);
+	if (dt_b > 0.0f && barrel_smoke_count > 0)
+	{
+		const float damp_b = q_max (0.0f, 1.0f - 1.35f * dt_b);
+		const float vm_scale = CVAR_TO_FLOAT (rt_viewm_scale) > 0.0f ? CVAR_TO_FLOAT (rt_viewm_scale) : 1.0f;
+
+		for (i = 0; i < barrel_smoke_count;)
+		{
+			barrelSmokeWisp_t *p = &barrel_smoke_puffs[i];
+			p->age += dt_b;
+			if (p->age >= p->lifetime)
+			{
+				barrel_smoke_puffs[i] = barrel_smoke_puffs[--barrel_smoke_count];
+				continue;
+			}
+
+			VectorScale (p->vel, damp_b, p->vel);
+			p->vel[2] += 4.5f * vm_scale * dt_b;
+
+			const float phase = p->seed * 6.2831853f + p->age * 3.8f;
+			p->vel[0] += sinf (phase) * 0.9f * vm_scale * dt_b;
+			p->vel[1] += cosf (phase * 0.83f) * 0.9f * vm_scale * dt_b;
+
+			VectorMA (p->org, dt_b, p->vel, p->org);
+			p->size = q_max (0.15f, p->size + p->growth * dt_b);
+
+			i++;
+		}
+	}
+
+	rt_particles_smoke = smoke_count + barrel_smoke_count;
 }
 
 static int R_SmokeSortCompare (const void *a, const void *b)
 {
-	const smokePuff_t *pa = *(const smokePuff_t **)a;
-	const smokePuff_t *pb = *(const smokePuff_t **)b;
+	const smokePuff_t *pa = &smoke_puffs[*(const int *)a];
+	const smokePuff_t *pb = &smoke_puffs[*(const int *)b];
+
+	const float da = (pa->org[0] - r_origin[0]) * (pa->org[0] - r_origin[0]) +
+	                 (pa->org[1] - r_origin[1]) * (pa->org[1] - r_origin[1]) +
+	                 (pa->org[2] - r_origin[2]) * (pa->org[2] - r_origin[2]);
+	const float db = (pb->org[0] - r_origin[0]) * (pb->org[0] - r_origin[0]) +
+	                 (pb->org[1] - r_origin[1]) * (pb->org[1] - r_origin[1]) +
+	                 (pb->org[2] - r_origin[2]) * (pb->org[2] - r_origin[2]);
+
+	if (da > db)
+		return -1;
+	if (da < db)
+		return 1;
+	return 0;
+}
+
+static int R_BarrelSmokeSortCompare (const void *a, const void *b)
+{
+	const barrelSmokeWisp_t *pa = &barrel_smoke_puffs[*(const int *)a];
+	const barrelSmokeWisp_t *pb = &barrel_smoke_puffs[*(const int *)b];
 
 	const float da = (pa->org[0] - r_origin[0]) * (pa->org[0] - r_origin[0]) +
 	                 (pa->org[1] - r_origin[1]) * (pa->org[1] - r_origin[1]) +
@@ -318,71 +445,141 @@ void R_DrawSmoke (cb_context_t *cbx)
 	if (!CVAR_TO_BOOL (r_smoke))
 		return;
 
-	if (smoke_count <= 0)
+	if (smoke_count <= 0 && barrel_smoke_count <= 0)
 		return;
 
 	R_BeginDebugUtilsLabel (cbx, "Smoke");
 
-	for (i = 0; i < smoke_count; i++)
-		smoke_sorted[i] = &smoke_puffs[i];
-
-	qsort (smoke_sorted, smoke_count, sizeof (smoke_sorted[0]), R_SmokeSortCompare);
-
-	QrVertex *vertices = RT_AllocScratchMemoryNulled (smoke_count * 6 * sizeof (QrVertex));
-
-	v = 0;
-	for (i = 0; i < smoke_count; i++)
+	if (smoke_count > 0)
 	{
-		const smokePuff_t *p = smoke_sorted[i];
-		const float age01 = CLAMP (0.0f, (float)(cl.time - p->birth) / p->lifetime, 1.0f);
-		const uint32_t packed = RT_PackColorToUint32 (p->color[0], p->color[1], p->color[2], 255);
+		for (i = 0; i < smoke_count; i++)
+			smoke_sorted[i] = i;
 
-		for (int c = 0; c < 6; c++, v++)
+		qsort (smoke_sorted, smoke_count, sizeof (smoke_sorted[0]), R_SmokeSortCompare);
+
+		QrVertex *vertices = RT_AllocScratchMemoryNulled (smoke_count * 6 * sizeof (QrVertex));
+
+		v = 0;
+		for (i = 0; i < smoke_count; i++)
 		{
-			QrVertex *vert = &vertices[v];
+			const smokePuff_t *p = &smoke_puffs[smoke_sorted[i]];
+			const float age01 = CLAMP (0.0f, (float)(cl.time - p->birth) / p->lifetime, 1.0f);
+			const uint32_t packed = RT_PackColorToUint32 (p->color[0], p->color[1], p->color[2], 255);
 
-			VectorCopy (p->org, vert->position);
-			vert->packedColor = packed;
+			for (int c = 0; c < 6; c++, v++)
+			{
+				QrVertex *vert = &vertices[v];
 
-			vert->texCoord[0] = smoke_corners[c][0];
-			vert->texCoord[1] = smoke_corners[c][1];
+				VectorCopy (p->org, vert->position);
+				vert->packedColor = packed;
 
-			vert->normal[0] = age01;
-			vert->normal[1] = p->size;
-			vert->normal[2] = p->seed;
+				vert->texCoord[0] = smoke_corners[c][0];
+				vert->texCoord[1] = smoke_corners[c][1];
 
-			vert->texCoordLayer1[0] = p->alpha;
-			vert->texCoordLayer1[1] = p->density;
+				vert->normal[0] = age01;
+				vert->normal[1] = p->size;
+				vert->normal[2] = p->seed;
 
-			vert->cluster = (uint32_t)p->cluster;
+				vert->texCoordLayer1[0] = p->alpha;
+				vert->texCoordLayer1[1] = p->density;
+
+				vert->cluster = (uint32_t)p->cluster;
+			}
 		}
+
+		QrRasterizedGeometryUploadInfo info = {
+			.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
+			.vertexCount = smoke_count * 6,
+			.pVertices = vertices,
+			.indexCount = 0,
+			.pIndices = NULL,
+			.transform = RT_TRANSFORM_IDENTITY,
+			.color = RT_COLOR_WHITE,
+			.material = QR_NO_MATERIAL,
+			.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_BLEND_ENABLE |
+			                 QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
+			                 QR_RASTERIZED_GEOMETRY_STATE_SMOKE,
+			.blendFuncSrc = QR_BLEND_FACTOR_ONE,
+			.blendFuncDst = QR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+			.smokeNoise = {{ r_smoke_shape.value, r_smoke_medium.value,
+			                 r_smoke_detail.value, r_smoke_wind.value }},
+			.smokeLook  = {{ r_smoke_displace.value, r_smoke_breakup.value,
+			                 r_smoke_edge_power.value, r_smoke_edge_gain.value }},
+		};
+
+		rt_particle_upload_bytes += (uint64_t)(smoke_count * 6) * sizeof (QrVertex);
+		double prof_upload = RT_Prof_Begin ();
+		QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
+		RT_Prof_End (RT_PROF_PARTICLES_UPLOAD, prof_upload);
+		QR_CHECK (r);
 	}
 
-	QrRasterizedGeometryUploadInfo info = {
-		.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
-		.vertexCount = smoke_count * 6,
-		.pVertices = vertices,
-		.indexCount = 0,
-		.pIndices = NULL,
-		.transform = RT_TRANSFORM_IDENTITY,
-		.color = RT_COLOR_WHITE,
-		.material = QR_NO_MATERIAL,
-		.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_BLEND_ENABLE |
-		                 QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
-		                 QR_RASTERIZED_GEOMETRY_STATE_SMOKE,
-		.blendFuncSrc = QR_BLEND_FACTOR_ONE,
-		.blendFuncDst = QR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
-		.smokeNoise = {{ r_smoke_shape.value, r_smoke_medium.value,
-		                 r_smoke_detail.value, r_smoke_wind.value }},
-		.smokeLook  = {{ r_smoke_displace.value, r_smoke_breakup.value,
-		                 r_smoke_edge_power.value, r_smoke_edge_gain.value }},
-	};
+	if (barrel_smoke_count > 0)
+	{
+		for (i = 0; i < barrel_smoke_count; i++)
+			barrel_smoke_sorted[i] = i;
 
-	rt_particle_upload_bytes += (uint64_t)(smoke_count * 6) * sizeof (QrVertex);
-	double prof_upload = RT_Prof_Begin ();
-	QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
-	RT_Prof_End (RT_PROF_PARTICLES_UPLOAD, prof_upload);
-	QR_CHECK (r);
+		qsort (barrel_smoke_sorted, barrel_smoke_count, sizeof (barrel_smoke_sorted[0]), R_BarrelSmokeSortCompare);
+
+		QrVertex *vertices = RT_AllocScratchMemoryNulled (barrel_smoke_count * 6 * sizeof (QrVertex));
+
+		v = 0;
+		for (i = 0; i < barrel_smoke_count; i++)
+		{
+			const barrelSmokeWisp_t *p = &barrel_smoke_puffs[barrel_smoke_sorted[i]];
+			const float              age01 = CLAMP (0.0f, p->age / p->lifetime, 1.0f);
+			const float              fade_in = CLAMP (0.0f, p->age / 0.12f, 1.0f);
+			const uint32_t           packed = RT_PackColorToUint32 (p->color[0], p->color[1], p->color[2], 255);
+
+			for (int c = 0; c < 6; c++, v++)
+			{
+				QrVertex *vert = &vertices[v];
+
+				VectorCopy (p->org, vert->position);
+				vert->packedColor = packed;
+
+				vert->texCoord[0] = smoke_corners[c][0];
+				vert->texCoord[1] = smoke_corners[c][1];
+
+				vert->normal[0] = age01;
+				vert->normal[1] = p->size;
+				vert->normal[2] = p->seed;
+
+				vert->texCoordLayer1[0] = p->alpha * fade_in;
+				vert->texCoordLayer1[1] = p->density;
+
+				vert->cluster = (uint32_t)p->cluster;
+			}
+		}
+
+		const float vm_scale = CVAR_TO_FLOAT (rt_viewm_scale) > 0.0f ? CVAR_TO_FLOAT (rt_viewm_scale) : 1.0f;
+		const float freq_scale = 0.32f / CLAMP (0.1f, vm_scale, 2.0f);
+
+		QrRasterizedGeometryUploadInfo info = {
+			.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
+			.vertexCount = barrel_smoke_count * 6,
+			.pVertices = vertices,
+			.indexCount = 0,
+			.pIndices = NULL,
+			.transform = RT_TRANSFORM_IDENTITY,
+			.color = RT_COLOR_WHITE,
+			.material = QR_NO_MATERIAL,
+			.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_BLEND_ENABLE |
+			                 QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
+			                 QR_RASTERIZED_GEOMETRY_STATE_SMOKE,
+			.blendFuncSrc = QR_BLEND_FACTOR_ONE,
+			.blendFuncDst = QR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+			.smokeNoise = {{ 0.35f * freq_scale, 0.75f * freq_scale,
+			                 1.50f * freq_scale, 6.0f }},
+			.smokeLook  = {{ 0.38f, 0.32f, 1.65f, 1.0f }},
+		};
+
+		rt_particle_upload_bytes += (uint64_t)(barrel_smoke_count * 6) * sizeof (QrVertex);
+		double prof_upload = RT_Prof_Begin ();
+		QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
+		RT_Prof_End (RT_PROF_PARTICLES_UPLOAD, prof_upload);
+		QR_CHECK (r);
+	}
 
 	R_EndDebugUtilsLabel (cbx);
 }
