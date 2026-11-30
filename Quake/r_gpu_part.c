@@ -266,17 +266,17 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 	primary.originJitterRadius = 3.5f;
 	primary.speedMin = 75.0f;
 	primary.speedMax = 225.0f;
-	primary.sizeStartMin = 1.8f;
-	primary.sizeStartMax = 3.6f;
-	primary.sizeEndScale = 0.25f;
+	primary.sizeStartMin = 0.90f;
+	primary.sizeStartMax = 1.80f;
+	primary.sizeEndScale = 0.55f;
 	primary.lifetimeMin = 4.5f;
 	primary.lifetimeMax = 8.0f;
 	primary.gravityScale = 1.15f;
 	primary.drag = 0.40f;
 	primary.restitution = 0.22f;
 	primary.friction = 0.78f;
-	SetFloat4 (&primary.colorStart, 0.62f, 0.024f, 0.018f, 1.0f);
-	SetFloat4 (&primary.colorEnd, 0.34f, 0.012f, 0.010f, 0.55f);
+	SetFloat4 (&primary.colorStart, 0.38f, 0.004f, 0.009f, 1.0f);
+	SetFloat4 (&primary.colorEnd, 0.16f, 0.002f, 0.004f, 0.55f);
 	EmitBurstSafe (&primary);
 
 	fine = primary;
@@ -285,16 +285,16 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 	fine.originJitterRadius = 2.5f;
 	fine.speedMin = 120.0f;
 	fine.speedMax = 290.0f;
-	fine.sizeStartMin = 1.1f;
-	fine.sizeStartMax = 2.1f;
-	fine.sizeEndScale = 0.22f;
+	fine.sizeStartMin = 0.56f;
+	fine.sizeStartMax = 1.04f;
+	fine.sizeEndScale = 0.55f;
 	fine.lifetimeMin = 3.0f;
 	fine.lifetimeMax = 5.5f;
 	fine.drag = 0.55f;
 	fine.restitution = 0.18f;
 	fine.friction = 0.82f;
-	SetFloat4 (&fine.colorStart, 0.46f, 0.015f, 0.012f, 1.0f);
-	SetFloat4 (&fine.colorEnd, 0.24f, 0.008f, 0.008f, 0.55f);
+	SetFloat4 (&fine.colorStart, 0.28f, 0.003f, 0.007f, 1.0f);
+	SetFloat4 (&fine.colorEnd, 0.12f, 0.001f, 0.003f, 0.55f);
 	EmitBurstSafe (&fine);
 
 	if (color == 225)
@@ -336,17 +336,17 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 		burst.originJitterRadius = heavy ? 3.5f : 2.5f;
 		burst.speedMin = 35.0f;
 		burst.speedMax = 135.0f;
-		burst.sizeStartMin = 1.6f;
-		burst.sizeStartMax = 3.2f;
-		burst.sizeEndScale = 0.25f;
+		burst.sizeStartMin = 0.80f;
+		burst.sizeStartMax = 1.60f;
+		burst.sizeEndScale = 0.55f;
 		burst.lifetimeMin = 4.0f;
 		burst.lifetimeMax = 7.5f;
 		burst.gravityScale = 1.15f;
 		burst.drag = 0.35f;
 		burst.restitution = 0.20f;
 		burst.friction = 0.82f;
-		SetFloat4 (&burst.colorStart, 0.56f, 0.020f, 0.015f, 1.0f);
-		SetFloat4 (&burst.colorEnd, 0.30f, 0.010f, 0.008f, 0.55f);
+		SetFloat4 (&burst.colorStart, 0.34f, 0.004f, 0.008f, 1.0f);
+		SetFloat4 (&burst.colorEnd, 0.14f, 0.002f, 0.004f, 0.55f);
 		EmitBurstSafe (&burst);
 	}
 }
@@ -370,9 +370,9 @@ static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount, uint3
 	chips.originJitterRadius = 1.5f;
 	chips.speedMin = 85.0f;
 	chips.speedMax = 235.0f;
-	chips.sizeStartMin = 1.5f;
-	chips.sizeStartMax = 2.8f;
-	chips.sizeEndScale = 0.25f;
+	chips.sizeStartMin = 0.76f;
+	chips.sizeStartMax = 1.40f;
+	chips.sizeEndScale = 0.50f;
 	chips.lifetimeMin = 3.5f;
 	chips.lifetimeMax = 6.5f;
 	chips.gravityScale = 1.18f;
@@ -391,12 +391,12 @@ static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount, uint3
 	sparks.originJitterRadius = 1.0f;
 	sparks.speedMin = sparkSpeedMin;
 	sparks.speedMax = sparkSpeedMax;
-	sparks.sizeStartMin = 1.1f;
-	sparks.sizeStartMax = 2.0f;
+	sparks.sizeStartMin = 0.28f;
+	sparks.sizeStartMax = 0.55f;
 	sparks.sizeEndScale = 0.12f;
-	sparks.velocityStretch = 0.032f;
-	sparks.lifetimeMin = 0.20f;
-	sparks.lifetimeMax = 0.52f;
+	sparks.velocityStretch = 0.014f;
+	sparks.lifetimeMin = 0.14f;
+	sparks.lifetimeMax = 0.36f;
 	sparks.gravityScale = 1.20f;
 	sparks.drag = 0.45f;
 	sparks.restitution = 0.68f;
@@ -418,13 +418,13 @@ void R_ParticleGunshot (const float org[3], int count)
 	}
 
 	const uint32_t pelletScale = (uint32_t)CLAMP (1, (count + 10) / 20, 8);
-	EmitImpactDebrisBurst (org, 4u * pelletScale, 1u * pelletScale, 200.0f, 440.0f, 22.0f);
+	EmitImpactDebrisBurst (org, 4u * pelletScale, 2u * pelletScale, 200.0f, 440.0f, 22.0f);
 }
 
 void R_GpuParticles_SpikeImpact (const float org[3], int superSpike)
 {
 	const uint32_t chipCount = superSpike ? 8u : 5u;
-	const uint32_t sparkCount = superSpike ? 5u : 3u;
+	const uint32_t sparkCount = superSpike ? 10u : 6u;
 	EmitImpactDebrisBurst (org, chipCount, sparkCount, 240.0f, 520.0f, 26.0f);
 }
 
@@ -448,16 +448,16 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 		safeOrg, surfNormal, cluster, QR_GPU_PARTICLE_RENDER_SPARK,
 		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
 	sparks.coneHalfAngleRadians = 0.85f;
-	sparks.count = 14u;
+	sparks.count = 28u;
 	sparks.originJitterRadius = 2.5f;
-	sparks.speedMin = 200.0f;
-	sparks.speedMax = 520.0f;
-	sparks.sizeStartMin = 1.2f;
-	sparks.sizeStartMax = 2.4f;
+	sparks.speedMin = 150.0f;
+	sparks.speedMax = 360.0f;
+	sparks.sizeStartMin = 0.45f;
+	sparks.sizeStartMax = 0.90f;
 	sparks.sizeEndScale = 0.14f;
-	sparks.velocityStretch = 0.028f;
-	sparks.lifetimeMin = 0.25f;
-	sparks.lifetimeMax = 0.65f;
+	sparks.velocityStretch = 0.014f;
+	sparks.lifetimeMin = 0.16f;
+	sparks.lifetimeMax = 0.40f;
 	sparks.gravityScale = 1.10f;
 	sparks.drag = 0.55f;
 	sparks.restitution = 0.68f;
@@ -475,9 +475,9 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 	slag.originJitterRadius = 2.0f;
 	slag.speedMin = 70.0f;
 	slag.speedMax = 200.0f;
-	slag.sizeStartMin = 1.3f;
-	slag.sizeStartMax = 2.3f;
-	slag.sizeEndScale = 0.25f;
+	slag.sizeStartMin = 0.84f;
+	slag.sizeStartMax = 1.52f;
+	slag.sizeEndScale = 0.45f;
 	slag.lifetimeMin = 1.4f;
 	slag.lifetimeMax = 2.8f;
 	slag.gravityScale = 1.20f;
@@ -501,12 +501,12 @@ static void EmitExplosionLayers (const float safeOrg[3], const float dir[3], flo
 		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_VECTOR_FIELDS_BIT |
 			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
 	sparks.coneHalfAngleRadians = cone;
-	sparks.count = 140u;
+	sparks.count = 280u;
 	sparks.originJitterRadius = 6.0f;
 	sparks.speedMin = 360.0f;
 	sparks.speedMax = 960.0f;
-	sparks.sizeStartMin = 1.8f;
-	sparks.sizeStartMax = 4.0f;
+	sparks.sizeStartMin = 0.70f;
+	sparks.sizeStartMax = 1.60f;
 	sparks.sizeEndScale = 0.15f;
 	sparks.velocityStretch = 0.022f;
 	sparks.lifetimeMin = 0.85f;
@@ -555,9 +555,9 @@ static void EmitExplosionCinders (const float safeOrg[3], const float dir[3], fl
 	cinders.originJitterRadius = 5.0f;
 	cinders.speedMin = 90.0f;
 	cinders.speedMax = 280.0f;
-	cinders.sizeStartMin = 1.8f;
-	cinders.sizeStartMax = 3.4f;
-	cinders.sizeEndScale = 0.25f;
+	cinders.sizeStartMin = 0.90f;
+	cinders.sizeStartMax = 1.70f;
+	cinders.sizeEndScale = 0.45f;
 	cinders.lifetimeMin = 2.2f;
 	cinders.lifetimeMax = 4.5f;
 	cinders.gravityScale = 1.25f;
