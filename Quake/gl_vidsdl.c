@@ -428,25 +428,25 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_q2_lightstats, "1") \
 	CVAR_DEF_T (rt_reflrefr_earlyout, "1") \
 	CVAR_DEF_T (rt_nee_samples, "2") \
-	CVAR_DEF_T (rt_restir, "0") \
+	CVAR_DEF_T (rt_restir, "1") \
 	CVAR_DEF_T (rt_restir_candidates, "8") \
 	CVAR_DEF_T (rt_light_grid, "1") \
-	CVAR_DEF_T (rt_light_volume, "0") \
+	CVAR_DEF_T (rt_light_volume, "1") \
 	CVAR_DEF_T (rt_light_volume_weight, "0.25") \
 	CVAR_DEF_T (rt_light_volume_rays, "16") \
-	CVAR_DEF_T (rt_radiance_cache, "0") \
+	CVAR_DEF_T (rt_radiance_cache, "1") \
 	CVAR_DEF_T (rt_radiance_cache_age, "30") \
-	CVAR_DEF_T (rt_radiance_cache_split, "0") \
+	CVAR_DEF_T (rt_radiance_cache_split, "1") \
 	CVAR_DEF_T (rt_radiance_cache_cell, "10") \
 	CVAR_DEF_T (rt_radiance_cache_lod, "1024") \
 	CVAR_DEF_T (rt_restir_gi, "0") \
-	CVAR_DEF_T (rt_final_gather, "0") \
+	CVAR_DEF_T (rt_final_gather, "1") \
 	CVAR_DEF_T (rt_final_gather_quality, "0") \
-	CVAR_DEF_T (rt_ssdo, "0") \
+	CVAR_DEF_T (rt_ssdo, "1") \
 	CVAR_DEF_T (rt_ssdo_strength, "1.0") \
 	CVAR_DEF_T (rt_ssdo_radius, "18.0") \
-	CVAR_DEF_T (rt_async_compute, "0") \
-	CVAR_DEF_T (rt_transparency_froxel, "0") \
+	CVAR_DEF_T (rt_async_compute, "1") \
+	CVAR_DEF_T (rt_transparency_froxel, "1") \
 	CVAR_DEF_T (rt_transparency_froxel_quality, "1") \
 	CVAR_DEF_T (rt_transparency_froxel_blend, "1") \
 	CVAR_DEF_T (rt_stats_panels, "0") \
