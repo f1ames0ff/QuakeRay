@@ -210,6 +210,7 @@ atomic_uint32_t rt_end_task_running;
 	   whose alpha comparison has its sign inverted and which reads no other state. */ \
 	CVAR_DEF_T (rt_world_batch_merge, "1") \
 	CVAR_DEF_T (rt_brush_persistent, "1") \
+	CVAR_DEF_T (rt_alias_persistent, "1") \
 	/* 0 keeps the positional reuse test (the current list must be a prefix of the create-time
 	   shape with the identity fields equal); 1, the default, compares the primitive counts
 	   rank-wise instead - a superset of the positional test that also ignores the list order,
@@ -252,6 +253,21 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_sky_sun_pitch, "140") \
 	CVAR_DEF_T (rt_sky_sun_yaw, "120") \
 	CVAR_DEF_T (rt_sky_sun_preset, "0") \
+	CVAR_DEF_T (rt_sky_time_enable, "0") \
+	CVAR_DEF_T (rt_sky_time, "14.0") \
+	CVAR_DEF_T (rt_sky_time_speed, "0.0") \
+	CVAR_DEF_T (rt_sky_latitude, "35.0") \
+	CVAR_DEF_T (rt_sky_azimuth, "0.0") \
+	CVAR_DEF_T (rt_sky_atmosphere_density, "1.0") \
+	CVAR_DEF_T (rt_sky_mie, "1.0") \
+	CVAR_DEF_T (rt_sky_ozone, "1.0") \
+	CVAR_DEF_T (rt_sky_stars_enable, "1") \
+	CVAR_DEF_T (rt_sky_stars_density, "1.0") \
+	CVAR_DEF_T (rt_sky_stars, "1.0") \
+	CVAR_DEF_T (rt_sky_moon, "1.0") \
+	CVAR_DEF_T (rt_sky_moon_color, "190 210 255") \
+	CVAR_DEF_T (rt_sky_moon_size, "1.0") \
+	CVAR_DEF_T (rt_sky_moon_phase, "0.85") \
 	CVAR_DEF_T (rt_flashlight, "0") \
 	CVAR_DEF_T (rt_dlightspot_intensity, "1") \
 	\
@@ -280,9 +296,9 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_sky_clouds_thickness, "90000") \
 	\
 	CVAR_DEF_T (rt_brush_metal, "0.0") \
-	CVAR_DEF_T (rt_brush_rough, "1.0") \
+	CVAR_DEF_T (rt_brush_rough, "0.8") \
 	CVAR_DEF_T (rt_model_metal, "0.0") \
-	CVAR_DEF_T (rt_model_rough, "1.0") \
+	CVAR_DEF_T (rt_model_rough, "0.8") \
     \
 	CVAR_DEF_T (rt_normalmap_stren, "1") \
 	CVAR_DEF_T (rt_emis_mapboost, "30") \
@@ -382,7 +398,7 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_tonemap_desat, "0.0") \
 	CVAR_DEF_T (rt_tonemap_chroma, "0.8") \
 	CVAR_DEF_T (rt_contrast, "0.9") \
-	CVAR_DEF_T (rt_tonemap, "1") \
+	CVAR_DEF_T (rt_tonemap, "4") \
 	\
 	CVAR_DEF_T (rt_ef_crt, "0") \
 	CVAR_DEF_T (rt_vignette, "0.5") \
@@ -1618,6 +1634,7 @@ qboolean RT_Bench_Report (const char *demo)
 	RT_Bench_Setting (f, "rt_truelight");
 	RT_Bench_Setting (f, "rt_world_batch_merge");
 	RT_Bench_Setting (f, "rt_brush_persistent");
+	RT_Bench_Setting (f, "rt_alias_persistent");
 	RT_Bench_Setting (f, "rt_dyn_blas_sorted");
 	RT_Bench_Setting (f, "rt_dyn_blas_update");
 	RT_Bench_Setting (f, "rt_dyn_blas_headroom");
@@ -3212,6 +3229,7 @@ typedef enum
 	RT_COLOR_SKY,
 	RT_COLOR_SUN,
 	RT_COLOR_CLOUDS,
+	RT_COLOR_MOON,
 	RT_COLOR_LIGHT,
 	RT_COLOR_GLOBALLIGHT,
 	RT_COLOR_WATER,
@@ -3222,8 +3240,9 @@ typedef enum
 
 static rt_color_t rt_colors[RT_COLOR_COUNT] = {
 	[RT_COLOR_SKY]         = {.cvar = &rt_sky_color,        .fallback = {0.0f, 169 / 255.0f, 1.0f},       .dirty = true},
-	[RT_COLOR_SUN]         = {.cvar = &rt_sky_sun_color,        .fallback = {1.0f, 238 / 255.0f, 191 / 255.0f}, .dirty = true},
+	[RT_COLOR_SUN]         = {.cvar = &rt_sky_sun_color,    .fallback = {1.0f, 238 / 255.0f, 191 / 255.0f}, .dirty = true},
 	[RT_COLOR_CLOUDS]      = {.cvar = &rt_sky_clouds_color, .fallback = {1.0f, 1.0f, 1.0f},                .dirty = true},
+	[RT_COLOR_MOON]        = {.cvar = &rt_sky_moon_color,   .fallback = {190 / 255.0f, 210 / 255.0f, 1.0f}, .dirty = true},
 	[RT_COLOR_LIGHT]       = {.cvar = &rt_light_color,      .fallback = {1.0f, 1.0f, 1.0f},                .dirty = true},
 	[RT_COLOR_GLOBALLIGHT] = {.cvar = &rt_globallight,      .fallback = {1.0f, 1.0f, 1.0f},                .dirty = true},
 	[RT_COLOR_WATER]       = {.cvar = &rt_water_color,      .fallback = {171 / 255.0f, 193 / 255.0f, 210 / 255.0f}, .dirty = true},
@@ -3390,6 +3409,144 @@ void RT_ApplyPendingSunEditor (void)
 void RT_GetSkyCloudsColor (float color[3])
 {
 	RT_ColorGet (&rt_colors[RT_COLOR_CLOUDS], color);
+}
+
+void RT_GetMoonColor (float color[3])
+{
+	RT_ColorGet (&rt_colors[RT_COLOR_MOON], color);
+}
+
+static void RT_CelestialArcDir (float hour_angle, float lat_rad, float cos_az, float sin_az, vec3_t out_vec)
+{
+	const float local_east = -sinf (hour_angle);
+	const float local_north = -cosf (hour_angle) * sinf (lat_rad);
+	const float local_up = cosf (hour_angle) * cosf (lat_rad);
+
+	out_vec[0] = local_east * cos_az - local_north * sin_az;
+	out_vec[1] = local_east * sin_az + local_north * cos_az;
+	out_vec[2] = local_up;
+}
+
+void RT_ComputeCelestialFrame (double time_sec, vec3_t sun_dir, vec3_t moon_dir, float *celestial_rot_rad)
+{
+	static const double k_pi = 3.14159265358979323846;
+
+	if (!CVAR_TO_BOOL (rt_sky_time_enable))
+	{
+		vec3_t angles = {CVAR_TO_FLOAT (rt_sky_sun_pitch), CVAR_TO_FLOAT (rt_sky_sun_yaw), 0.0f};
+		vec3_t forward, right, up;
+		AngleVectors (angles, forward, right, up);
+		VectorScale (forward, -1.0f, sun_dir);
+
+		moon_dir[0] = -sun_dir[0] + 0.15f;
+		moon_dir[1] = -sun_dir[1] - 0.10f;
+		moon_dir[2] = -sun_dir[2];
+		VectorNormalize (moon_dir);
+
+		if (celestial_rot_rad)
+			*celestial_rot_rad = 0.0f;
+		return;
+	}
+
+	double hours = (double)CVAR_TO_FLOAT (rt_sky_time) +
+	               time_sec * ((double)q_max (0.0f, CVAR_TO_FLOAT (rt_sky_time_speed)) / 60.0);
+	hours = fmod (hours, 24.0);
+	if (hours < 0.0)
+		hours += 24.0;
+
+	const float hour_angle = (float)((hours - 12.0) * (k_pi / 12.0));
+	const float lat_deg = CLAMP (-80.0f, CVAR_TO_FLOAT (rt_sky_latitude), 80.0f);
+	const float az_rad = (float)(CVAR_TO_FLOAT (rt_sky_azimuth) * M_PI_DIV_180);
+	const float cos_az = cosf (az_rad);
+	const float sin_az = sinf (az_rad);
+
+	RT_CelestialArcDir (hour_angle, (float)(lat_deg * M_PI_DIV_180), cos_az, sin_az, sun_dir);
+	const float moon_lat_deg = CLAMP (-70.0f, lat_deg + (lat_deg >= 0.0f ? 15.0f : -15.0f), 70.0f);
+	RT_CelestialArcDir (hour_angle + (float)k_pi + 0.30f, (float)(moon_lat_deg * M_PI_DIV_180),
+	                    cos_az, sin_az, moon_dir);
+
+	if (celestial_rot_rad)
+		*celestial_rot_rad = hour_angle;
+}
+
+void RT_EvalSunGroundTransmittance (const vec3_t sun_dir, vec3_t out_trans)
+{
+	const float z = sun_dir[2];
+	const float h_lin = CLAMP (0.0f, (z + 0.024f) / 0.039f, 1.0f);
+	const float smooth_horizon = h_lin * h_lin * (3.0f - 2.0f * h_lin);
+
+	if (smooth_horizon <= 0.0f)
+	{
+		out_trans[0] = out_trans[1] = out_trans[2] = 0.0f;
+		return;
+	}
+
+	const float density = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_atmosphere_density), 4.0f);
+	if (density <= 1e-5f)
+	{
+		out_trans[0] = out_trans[1] = out_trans[2] = smooth_horizon;
+		return;
+	}
+
+	const float mie = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_mie), 4.0f);
+	const float ozone = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_ozone), 4.0f);
+	vec3_t sky_color;
+	RT_GetSkyColor (sky_color);
+
+	const float sky_peak = q_max (q_max (sky_color[0], sky_color[1]), sky_color[2]);
+	const vec3_t sky_norm = {
+		sky_peak > 1e-5f ? sky_color[0] / sky_peak : 0.0f,
+		sky_peak > 1e-5f ? sky_color[1] / sky_peak : 0.663f,
+		sky_peak > 1e-5f ? sky_color[2] / sky_peak : 1.0f,
+	};
+
+	const float earth_ext[3] = {5.8e-6f, 12.2e-6f, 30.0e-6f};
+	const float ozone_ext[3] = {0.65e-6f * ozone * density, 1.88e-6f * ozone * density, 0.085e-6f * ozone * density};
+	const float mie_ext = 4.7e-6f * mie * density;
+	float ray_ext[3];
+	for (int c = 0; c < 3; c++)
+	{
+		const float custom = q_max (sky_norm[c], 0.08f) * 26.0e-6f;
+		ray_ext[c] = (earth_ext[c] + (custom - earth_ext[c]) * 0.22f) * density;
+	}
+
+	const float planet_r = 6360000.0f;
+	const float top_r = 6440000.0f;
+	const float ro_z = planet_r + 10.0f;
+	const float rd_z = q_max (z, 0.022f);
+	const float rd_h = sqrtf (q_max (0.0f, 1.0f - rd_z * rd_z));
+	const float b = ro_z * rd_z;
+	const float c_term = ro_z * ro_z - top_r * top_r;
+	const float ray_len = q_max (0.0f, -b + sqrtf (q_max (0.0f, b * b - c_term)));
+
+	float od_r = 0.0f, od_m = 0.0f, od_o = 0.0f;
+	const float step_len = ray_len * 0.25f;
+	for (int i = 0; i < 4; i++)
+	{
+		const float dist = ((float)i + 0.5f) * step_len;
+		const float px = rd_h * dist;
+		const float pz = ro_z + rd_z * dist;
+		const float h = q_max (sqrtf (px * px + pz * pz) - planet_r, 0.0f);
+		od_r += expf (-h / 8000.0f) * step_len;
+		od_m += expf (-h / 1200.0f) * step_len;
+		od_o += q_max (0.0f, 1.0f - fabsf (h - 25000.0f) / 15000.0f) * step_len;
+	}
+
+	float direct_t[3];
+	for (int ch = 0; ch < 3; ch++)
+	{
+		const float tau = ray_ext[ch] * od_r + mie_ext * od_m + ozone_ext[ch] * od_o;
+		direct_t[ch] = expf (-tau);
+	}
+	const float peak_t = q_max (q_max (direct_t[0], direct_t[1]), direct_t[2]);
+	const float grazing_t = q_min (q_max (q_max (z, 0.0f) / 0.18f, 0.0f), 1.0f);
+	const float grazing = 1.0f - grazing_t * grazing_t * (3.0f - 2.0f * grazing_t);
+	const float floor_val = peak_t * 0.36f;
+	for (int ch = 0; ch < 3; ch++)
+	{
+		const float ms = q_max (direct_t[ch], floor_val);
+		out_trans[ch] = smooth_horizon * (direct_t[ch] + (ms - direct_t[ch]) * (grazing * 0.42f));
+	}
 }
 
 void RT_GetLightColor (float color[3])
@@ -3603,6 +3760,24 @@ static void GL_InitInstance (void)
 	}
 }
 
+static atomic_uint32_t vid_vsync_fallback_pending;
+static void VID_SubmitPendingScreenshot (void);
+static void VID_PollAsyncScreenshot (void);
+static void VID_CleanupReadbackBuffer (void);
+
+static QrResult VID_StartFrameWithFallback (QrStartFrameInfo *info)
+{
+	QrResult r = qrStartFrame (vulkan_globals.instance, info);
+	if (r == QR_FEATURE_UNAVAILABLE && info->presentMode != QR_PRESENT_MODE_VSYNC)
+	{
+		Atomic_StoreUInt32 (&vid_vsync_fallback_pending, 1);
+		info->presentMode = QR_PRESENT_MODE_VSYNC;
+		info->maxFrameLatency = 1;
+		r = qrStartFrame (vulkan_globals.instance, info);
+	}
+	return r;
+}
+
 /*
 =================
 GL_BeginRenderingTask
@@ -3619,7 +3794,7 @@ void GL_BeginRenderingTask (void *unused)
 	};
 
 	const double prof_begin = RT_Prof_Begin ();
-	QrResult r = qrStartFrame (vulkan_globals.instance, &info);
+	QrResult r = VID_StartFrameWithFallback (&info);
 	RT_Prof_End (RT_PROF_BEGIN, prof_begin);
 	QR_CHECK (r);
 
@@ -3663,6 +3838,15 @@ void GL_SynchronizeEndRenderingTask (void)
 		Task_Join (prev_acquire_rendering_task, SDL_MUTEX_MAXWAIT);
 		prev_acquire_rendering_task = INVALID_TASK_HANDLE;
 	}
+
+	if (Atomic_LoadUInt32 (&vid_vsync_fallback_pending))
+	{
+		Atomic_StoreUInt32 (&vid_vsync_fallback_pending, 0);
+		Con_Warning ("Present mode unavailable; falling back to VSync\n");
+		Cvar_SetValueQuick (&vid_vsync, (float)VID_VSYNC_ON);
+	}
+
+	VID_PollAsyncScreenshot ();
 }
 
 /*
@@ -3948,8 +4132,10 @@ static void ResolutionToQray (QrDrawFrameRenderResolutionParams *dst, const QrEx
 		float scale = (float)CVAR_TO_INT32 (rt_renderscale) / 100.0f;
 		scale = CLAMP (scale, 0.2f, 1.0f);
 
-		dst->customRenderSize.width = (uint32_t)(scale * winsize.width);
-		dst->customRenderSize.height = (uint32_t)(scale * winsize.height);
+		const uint32_t scaled_w = (uint32_t)(scale * (float)winsize.width);
+		const uint32_t scaled_h = (uint32_t)(scale * (float)winsize.height);
+		dst->customRenderSize.width = q_max (2u, scaled_w & ~1u);
+		dst->customRenderSize.height = q_max (2u, scaled_h);
 		dst->pPixelizedRenderSize = NULL;
 
 		return;
@@ -3993,11 +4179,128 @@ static void GL_ApplyLightShaftVolumetricOverrides (QrDrawFrameVolumetricParams *
 		!CVAR_TO_BOOL (rt_light_shafts);
 }
 
+static void GL_PopulatePhysicalSkyParams (QrDrawFrameSkyParams *sky_params,
+                                          qboolean              materials_only,
+                                          const vec3_t          celestial_sun_dir,
+                                          const vec3_t          celestial_moon_dir,
+                                          const vec3_t          sun_tint,
+                                          float                 celestial_rot_rad)
+{
+	sky_params->skyCloudsQuality = (uint32_t)CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_clouds_quality), (float)QR_SKY_CLOUDS_MAX_QUALITY);
+
+	float *c = &sky_params->skyCubemapRotationTransform.matrix[0][0];
+	// the cloud settings ride in the otherwise unused rotation matrix of this
+	// sky type (keeps the public QrDrawFrameSkyParams layout unchanged)
+	RT_GetSkyCloudsColor (c);
+	c[3] = CVAR_TO_FLOAT (rt_sky_clouds_coverage);
+	c[4] = CVAR_TO_FLOAT (rt_sky_clouds_density);
+	c[5] = CVAR_TO_FLOAT (rt_sky_clouds_speed);
+	c[6] = CVAR_TO_BOOL (rt_sky_clouds) ? 1.0f : 0.0f;
+	c[7] = CVAR_TO_FLOAT (rt_sky_clouds_height);
+	c[8] = CVAR_TO_FLOAT (rt_sky_clouds_thickness);
+
+	vec3_t moon_color;
+	RT_GetMoonColor (moon_color);
+	const float moon_gain = q_max (0.0f, CVAR_TO_FLOAT (rt_sky_moon));
+	VectorScale (moon_color, moon_gain, moon_color);
+
+	const float sun_gain = CVAR_TO_FLOAT (rt_sky_sun);
+	const qboolean time_sun = CVAR_TO_BOOL (rt_sky_time_enable);
+	sky_params->proceduralAtmosphereConfigured = !materials_only;
+	sky_params->proceduralSunEnabled =
+		(sun_gain > 0.001f || time_sun || CVAR_TO_FLOAT (rt_sky_sun_disc) > 0.0f) ? 1 : 0;
+	RT_VEC3_SET (sky_params->proceduralSunDirection.data, celestial_sun_dir[0], celestial_sun_dir[1], celestial_sun_dir[2]);
+	RT_VEC3_SET (sky_params->proceduralSunTint.data, sun_tint[0], sun_tint[1], sun_tint[2]);
+	sky_params->proceduralSunStrength = (sun_gain > 0.001f) ? sun_gain : 1.0f;
+	RT_VEC3_SET (sky_params->proceduralMoonDirection.data, celestial_moon_dir[0], celestial_moon_dir[1], celestial_moon_dir[2]);
+	RT_VEC3_SET (sky_params->proceduralMoonColor.data, moon_color[0], moon_color[1], moon_color[2]);
+	sky_params->proceduralMoonSize = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_moon_size), 10.0f);
+	sky_params->proceduralMoonPhase = CVAR_TO_FLOAT (rt_sky_moon_phase);
+	sky_params->proceduralStarsEnabled = CVAR_TO_BOOL (rt_sky_stars_enable) ? 1 : 0;
+	sky_params->proceduralStarDensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_stars_density), 4.0f);
+	sky_params->proceduralStarIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_stars), 5.0f);
+	sky_params->celestialRotationRadians = celestial_rot_rad;
+	sky_params->atmosphereDensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_atmosphere_density), 4.0f);
+	sky_params->atmosphereMie = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_mie), 4.0f);
+	sky_params->atmosphereOzone = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_ozone), 4.0f);
+}
+
+static void GL_ResolveVolumetricSkySource (qboolean     usePhysicalSky,
+                                           const vec3_t celestial_sun_dir,
+                                           const vec3_t celestial_moon_dir,
+                                           vec3_t       volume_light_color,
+                                           QrFloat3D   *volume_light_dir)
+{
+	const qboolean time_sun_active = usePhysicalSky && CVAR_TO_BOOL (rt_sky_time_enable);
+	const qboolean light_active =
+		(CVAR_TO_BOOL (rt_physical_sun) || time_sun_active) &&
+		(CVAR_TO_FLOAT (rt_sky_sun) > 0.001f || time_sun_active);
+
+	if (!light_active)
+	{
+		vec3_t volume_light_angles;
+		RT_VEC3_SET (volume_light_angles, CVAR_TO_FLOAT (rt_sky_sun_pitch), CVAR_TO_FLOAT (rt_sky_sun_yaw), 0);
+		volume_light_color[0] = volume_light_color[1] = volume_light_color[2] = 0.0f;
+		*volume_light_dir = RT_AnglesToDir (volume_light_angles);
+		return;
+	}
+
+	if (!CVAR_TO_BOOL (rt_sky_time_enable))
+	{
+		vec3_t volume_light_angles;
+		RT_VEC3_SET (volume_light_angles, CVAR_TO_FLOAT (rt_sky_sun_pitch), CVAR_TO_FLOAT (rt_sky_sun_yaw), 0);
+		RT_GetSunColor (volume_light_color);
+		*volume_light_dir = RT_AnglesToDir (volume_light_angles);
+		return;
+	}
+
+	vec3_t trans;
+	RT_EvalSunGroundTransmittance (celestial_sun_dir, trans);
+	if (trans[0] + trans[1] + trans[2] > 1e-4f)
+	{
+		RT_GetSunColor (volume_light_color);
+		volume_light_color[0] *= trans[0];
+		volume_light_color[1] *= trans[1];
+		volume_light_color[2] *= trans[2];
+		RT_VEC3_SET (volume_light_dir->data, -celestial_sun_dir[0], -celestial_sun_dir[1], -celestial_sun_dir[2]);
+		return;
+	}
+
+	if (celestial_moon_dir[2] > 0.0f && CVAR_TO_FLOAT (rt_sky_moon) > 0.001f)
+	{
+		const float phase = CVAR_TO_FLOAT (rt_sky_moon_phase);
+		const float phase_scale = phase >= 0.0f
+			? (0.18f + 0.82f * CLAMP (0.0f, phase, 1.0f))
+			: 0.7f;
+		const float moon_scale = 0.006f * q_max (0.0f, CVAR_TO_FLOAT (rt_sky_moon)) *
+		                         phase_scale * q_min (1.0f, celestial_moon_dir[2] * 5.0f);
+		RT_GetMoonColor (volume_light_color);
+		VectorScale (volume_light_color, moon_scale, volume_light_color);
+		RT_VEC3_SET (volume_light_dir->data, -celestial_moon_dir[0], -celestial_moon_dir[1], -celestial_moon_dir[2]);
+		return;
+	}
+
+	volume_light_color[0] = volume_light_color[1] = volume_light_color[2] = 0.0f;
+	RT_VEC3_SET (volume_light_dir->data, -celestial_sun_dir[0], -celestial_sun_dir[1], -celestial_sun_dir[2]);
+}
+
 /*
 =================
 GL_BuildEndRenderingSnapshot
 =================
 */
+static float VID_EffectiveRayLength (void)
+{
+	if (!cl.worldmodel)
+		return 10000.0f;
+
+	const float dx = cl.worldmodel->maxs[0] - cl.worldmodel->mins[0];
+	const float dy = cl.worldmodel->maxs[1] - cl.worldmodel->mins[1];
+	const float dz = cl.worldmodel->maxs[2] - cl.worldmodel->mins[2];
+	const float diag = sqrtf (dx * dx + dy * dy + dz * dz);
+	return q_max (10000.0f, diag * 2.5f);
+}
+
 static void RT_FillIdTech8Illumination (QrDrawFrameIlluminationParams *p)
 {
 	p->idTech8Configured = QR_TRUE;
@@ -4172,9 +4475,14 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		sky_base_color[0] = sky_base_color[1] = sky_base_color[2] = 0.0f;
 	}
 
+	vec3_t sun_tint;
+	RT_GetSunColor (sun_tint);
 	vec3_t sun_disc_color;
-	RT_GetSunColor (sun_disc_color);
-	VectorScale (sun_disc_color, CVAR_TO_FLOAT (rt_sky_sun_disc), sun_disc_color);
+	VectorScale (sun_tint, CVAR_TO_FLOAT (rt_sky_sun_disc), sun_disc_color);
+
+	vec3_t celestial_sun_dir, celestial_moon_dir;
+	float  celestial_rot_rad = 0.0f;
+	RT_ComputeCelestialFrame (cl.time, celestial_sun_dir, celestial_moon_dir, &celestial_rot_rad);
 
 	QrDrawFrameSkyParams sky_params = {
 		.skyType = CVAR_TO_BOOL (r_fastsky) ? QR_SKY_TYPE_COLOR
@@ -4206,18 +4514,8 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 
 	if (usePhysicalSky)
 	{
-		sky_params.skyCloudsQuality = (uint32_t)CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_clouds_quality), (float)QR_SKY_CLOUDS_MAX_QUALITY);
-
-		float *c = &sky_params.skyCubemapRotationTransform.matrix[0][0];
-		// the cloud settings ride in the otherwise unused rotation matrix of this
-		// sky type (keeps the public QrDrawFrameSkyParams layout unchanged)
-		RT_GetSkyCloudsColor (c);
-		c[3] = CVAR_TO_FLOAT (rt_sky_clouds_coverage);
-		c[4] = CVAR_TO_FLOAT (rt_sky_clouds_density);
-		c[5] = CVAR_TO_FLOAT (rt_sky_clouds_speed);
-		c[6] = CVAR_TO_BOOL (rt_sky_clouds) ? 1.0f : 0.0f;
-		c[7] = CVAR_TO_FLOAT (rt_sky_clouds_height);
-		c[8] = CVAR_TO_FLOAT (rt_sky_clouds_thickness);
+		GL_PopulatePhysicalSkyParams (&sky_params, materials_only, celestial_sun_dir,
+		                              celestial_moon_dir, sun_tint, celestial_rot_rad);
 	}
 	else if (!CVAR_TO_BOOL (r_fastsky))
 	{
@@ -4239,15 +4537,10 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		}
 	}
 
-	vec3_t volume_light_angles;
-	vec3_t volume_light_color;
-
-	RT_VEC3_SET (volume_light_angles, CVAR_TO_FLOAT (rt_sky_sun_pitch), CVAR_TO_FLOAT (rt_sky_sun_yaw), 0);
-
-	if (CVAR_TO_BOOL (rt_physical_sun) && CVAR_TO_BOOL (rt_sky_sun))
-		RT_GetSunColor (volume_light_color);
-	else
-		volume_light_color[0] = volume_light_color[1] = volume_light_color[2] = 0.0f;
+	vec3_t    volume_light_color;
+	QrFloat3D volume_light_dir;
+	GL_ResolveVolumetricSkySource (usePhysicalSky, celestial_sun_dir, celestial_moon_dir,
+	                               volume_light_color, &volume_light_dir);
 
 	VectorScale (volume_light_color, CVAR_TO_FLOAT (rt_volume_lintensity) * CVAR_TO_FLOAT (rt_brightness), volume_light_color);
 	RT_APPLY_LIGHT_TINT (volume_light_color);
@@ -4267,7 +4560,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.ambientColor = RT_VEC3 (volume_ambient_color),
 		.scaterring = materials_only ? 0.0f : CVAR_TO_FLOAT (rt_volume_scatter),
 		.sourceColor = RT_VEC3 (volume_light_color),
-		.sourceDirection = RT_AnglesToDir (volume_light_angles),
+		.sourceDirection = volume_light_dir,
 		.sourceAssymetry = CVAR_TO_FLOAT (rt_volume_lassymetry),
 	};
 	GL_ApplyLightShaftVolumetricOverrides (&volumetric_params, materials_only);
@@ -4427,8 +4720,9 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		debug_params.drawFlags |= QR_DEBUG_DRAW_PASS_STATS_BIT;
 	}
 
+	const float ray_length = VID_EffectiveRayLength ();
 	float cameranear = GL_GetCameraNear (DEG2RAD (r_fovx), DEG2RAD (r_fovy));
-	float camerafar = GL_GetCameraFar ();
+	float camerafar = q_max (GL_GetCameraFar (), ray_length);
 
 	// The editor, photocam and observer run on the client clock: the traced
 	// water warp and the cloud drift follow it while one of them owns the view,
@@ -4442,7 +4736,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.fovYRadians = DEG2RAD (r_fovy),
 		.cameraNear = cameranear,
 		.cameraFar = camerafar,
-		.rayLength = 10000.0f,
+		.rayLength = ray_length,
 		.rayCullMaskWorld = QR_DRAW_FRAME_RAY_CULL_WORLD_0_BIT | QR_DRAW_FRAME_RAY_CULL_WORLD_1_BIT | QR_DRAW_FRAME_RAY_CULL_SKY_BIT,
 		.disableRayTracedGeometry = false,
 		.disableRasterization = false,
@@ -4506,6 +4800,8 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 	assert (parms->context != NULL);
 	gl_draw_frame_snapshot_t *snapshot = parms->context->snapshot;
 	assert (snapshot != NULL);
+
+	VID_SubmitPendingScreenshot ();
 
 	double prof_start = RT_Prof_Begin ();
 	QrResult r = qrDrawFrame (vulkan_globals.instance, &snapshot->info);
@@ -4577,11 +4873,13 @@ void VID_Shutdown (void)
 
 		if (vulkan_globals.instance != QR_NULL_HANDLE)
 		{
+			GL_SynchronizeEndRenderingTask ();
 		    QR_GUI_Shutdown ();
 		    RT_MAT_Shutdown ();
 		    RT_LIGHT_Shutdown ();
 		    QrResult r = qrDestroyInstance (vulkan_globals.instance);
 			QR_CHECK (r);
+			VID_CleanupReadbackBuffer ();
 
 			Mem_Free (vulkan_globals.primary_cb_context.batch_indices);
 			Mem_Free (vulkan_globals.primary_cb_context.batch_verts);
@@ -5029,6 +5327,7 @@ void VID_Init (void)
 	Cvar_SetCallback (&rt_light_styles, RT_LightStylesChanged_f);
 	Cvar_SetCallback (&rt_light_styles_reach, RT_LightStylesChanged_f);
 	Cvar_SetCallback (&rt_brush_persistent, RT_BrushPersistentChanged_f);
+	Cvar_SetCallback (&rt_alias_persistent, RT_BrushPersistentChanged_f);
 	Cvar_SetCallback (&rt_dtal_minarea, RT_DtalCollectChanged_f);
 	Cvar_SetCallback (&rt_dtal_maxpolys, RT_EmissiveLimitsChanged_f);
 	Cvar_SetCallback (&rt_dtal_clearance, RT_EmissiveLimitsChanged_f);
@@ -6014,18 +6313,211 @@ SCREEN SHOTS
 ==============================================================================
 */
 
+typedef enum
+{
+	SCR_FMT_PNG = 0,
+	SCR_FMT_TGA = 1,
+	SCR_FMT_JPG = 2
+} scr_shot_fmt_t;
+
+static struct
+{
+	qboolean       queued;
+	qboolean       retried;
+	uint64_t       request_id;
+	uint32_t       width;
+	uint32_t       height;
+	uint32_t       row_pitch;
+	scr_shot_fmt_t fmt;
+	char           name[MAX_OSPATH];
+	QrResult       submit_error;
+	byte          *buf;
+	uint64_t       buf_cap;
+} scr_readback = {0};
+
+static qboolean SCR_ParseScreenshotFormat (const char *ext, scr_shot_fmt_t *out_fmt)
+{
+	if (!ext || !ext[0] || !q_strcasecmp (ext, "png"))
+	{
+		*out_fmt = SCR_FMT_PNG;
+		return true;
+	}
+	if (!q_strcasecmp (ext, "tga"))
+	{
+		*out_fmt = SCR_FMT_TGA;
+		return true;
+	}
+	if (!q_strcasecmp (ext, "jpg"))
+	{
+		*out_fmt = SCR_FMT_JPG;
+		return true;
+	}
+	return false;
+}
+
+static qboolean SCR_SanitizeScreenshotName (const char *arg, char *out, size_t out_sz, scr_shot_fmt_t *out_fmt)
+{
+	if (!arg || !arg[0] || arg[0] == '.' || strstr (arg, "..") ||
+	    strchr (arg, '/') || strchr (arg, '\\') || strchr (arg, ':'))
+		return false;
+
+	const char *dot = strrchr (arg, '.');
+	const char *ext = dot ? (dot + 1) : "";
+	if (!SCR_ParseScreenshotFormat (ext, out_fmt))
+		return false;
+
+	if (dot)
+		q_strlcpy (out, arg, out_sz);
+	else
+		q_snprintf (out, out_sz, "%s.png", arg);
+	return strlen (out) < out_sz;
+}
+
+static qboolean SCR_WriteReadbackImage (void)
+{
+	const uint32_t w = scr_readback.width;
+	const uint32_t h = scr_readback.height;
+	const size_t   row_bytes = (size_t)w * 4u;
+	byte          *packed = (byte *)Mem_Alloc ((size_t)h * row_bytes);
+
+	for (uint32_t y = 0; y < h; y++)
+	{
+		const byte *src = scr_readback.buf + (size_t)y * (size_t)scr_readback.row_pitch;
+		byte       *dst = packed + (size_t)y * row_bytes;
+		for (uint32_t x = 0; x < w; x++)
+		{
+			dst[x * 4u + 0u] = src[x * 4u + 0u];
+			dst[x * 4u + 1u] = src[x * 4u + 1u];
+			dst[x * 4u + 2u] = src[x * 4u + 2u];
+			dst[x * 4u + 3u] = 255u;
+		}
+	}
+
+	qboolean ok = false;
+	if (scr_readback.fmt == SCR_FMT_TGA)
+		ok = Image_WriteTGA (scr_readback.name, packed, (int)w, (int)h, 32, true);
+	else if (scr_readback.fmt == SCR_FMT_JPG)
+		ok = Image_WriteJPG (scr_readback.name, packed, (int)w, (int)h, 32, 90, true);
+	else
+		ok = Image_WritePNG (scr_readback.name, packed, (int)w, (int)h, 32, true);
+
+	Mem_Free (packed);
+	return ok;
+}
+
+static void VID_SubmitPendingScreenshot (void)
+{
+	if (!scr_readback.queued || scr_readback.request_id != 0 || vulkan_globals.instance == QR_NULL_HANDLE)
+		return;
+
+	uint32_t w = 0, h = 0, row_pitch = 0;
+	uint64_t buf_size = 0;
+	QrResult r = qrGetFrameReadbackRequirements (
+		vulkan_globals.instance, QR_FRAME_READBACK_FORMAT_RGBA8_UNORM, QR_TRUE,
+		&w, &h, &row_pitch, &buf_size);
+	if (r == QR_FRAME_NOT_READY)
+		return;
+	if (r != QR_SUCCESS || buf_size == 0)
+	{
+		scr_readback.submit_error = (r != QR_SUCCESS) ? r : QR_WRONG_ARGUMENT;
+		scr_readback.queued = false;
+		return;
+	}
+
+	if (buf_size > scr_readback.buf_cap)
+	{
+		scr_readback.buf = (byte *)Mem_Realloc (scr_readback.buf, (size_t)buf_size);
+		scr_readback.buf_cap = buf_size;
+	}
+
+	QrFrameReadbackInfo rb = {
+		.width = w,
+		.height = h,
+		.rowPitch = row_pitch,
+		.bufferSize = buf_size,
+		.format = QR_FRAME_READBACK_FORMAT_RGBA8_UNORM,
+		.includeUi = QR_TRUE,
+		.pDst = scr_readback.buf,
+		.frameId = QR_FRAME_ID_LATEST,
+	};
+	uint64_t req_id = 0;
+	r = qrRequestFrameReadback (vulkan_globals.instance, &rb, &req_id);
+	if (r == QR_FRAME_NOT_READY || r == QR_READBACK_BUSY)
+		return;
+	if (r != QR_SUCCESS)
+	{
+		scr_readback.submit_error = r;
+		scr_readback.queued = false;
+		return;
+	}
+
+	scr_readback.request_id = req_id;
+	scr_readback.width = w;
+	scr_readback.height = h;
+	scr_readback.row_pitch = row_pitch;
+	scr_readback.queued = false;
+}
+
+static void VID_PollAsyncScreenshot (void)
+{
+	if (scr_readback.submit_error != QR_SUCCESS)
+	{
+		Con_Printf ("screenshot: failed (%s)\n", qrGetResultDescription (scr_readback.submit_error));
+		scr_readback.submit_error = QR_SUCCESS;
+		scr_readback.retried = false;
+	}
+
+	if (scr_readback.request_id == 0 || vulkan_globals.instance == QR_NULL_HANDLE)
+		return;
+
+	QrBool32 done = QR_FALSE;
+	QrResult r = qrGetFrameReadbackStatus (vulkan_globals.instance, scr_readback.request_id, &done);
+	if (r == QR_SUCCESS && !done)
+		return;
+
+	if (r != QR_SUCCESS)
+	{
+		scr_readback.request_id = 0;
+		if (!scr_readback.retried)
+		{
+			scr_readback.retried = true;
+			scr_readback.queued = true;
+			return;
+		}
+		scr_readback.retried = false;
+		Con_Printf ("screenshot: failed (%s)\n", qrGetResultDescription (r));
+		return;
+	}
+
+	scr_readback.request_id = 0;
+	scr_readback.retried = false;
+	if (SCR_WriteReadbackImage ())
+		Con_Printf ("Wrote %s/%s\n", com_gamedir, scr_readback.name);
+	else
+		Con_Printf ("screenshot: couldn't write %s/%s\n", com_gamedir, scr_readback.name);
+}
+
+static void VID_CleanupReadbackBuffer (void)
+{
+	scr_readback.queued = false;
+	scr_readback.retried = false;
+	scr_readback.request_id = 0;
+	scr_readback.submit_error = QR_SUCCESS;
+	Mem_Free (scr_readback.buf);
+	scr_readback.buf = NULL;
+	scr_readback.buf_cap = 0;
+}
+
 /*
 ==================
-SCR_ScreenShot_f -- asks the renderer for a PNG of the next frame in com_gamedir
+SCR_ScreenShot_f -- schedules an asynchronous frame readback screenshot in com_gamedir
 ==================
 */
 void SCR_ScreenShot_f (void)
 {
-	static int	screenshotNumber;
-	char		name[MAX_OSPATH];
-	char		pathname[MAX_OSPATH];
-	int			i;
-	QrResult	result;
+	static int     screenshotNumber;
+	char           name[MAX_OSPATH];
+	scr_shot_fmt_t fmt = SCR_FMT_PNG;
 
 	if (vulkan_globals.instance == NULL)
 	{
@@ -6033,30 +6525,37 @@ void SCR_ScreenShot_f (void)
 		return;
 	}
 
-	Sys_mkdir (com_gamedir);
-
-	for (i = screenshotNumber; i < screenshotNumber + 10000; i++)
+	GL_SynchronizeEndRenderingTask ();
+	if (scr_readback.queued || scr_readback.request_id != 0)
 	{
-		q_snprintf (name, sizeof (name), "screenshot%04d.png", i);
-
-		if (!COM_FileExists (name, NULL))
-		{
-			break;
-		}
+		Con_Printf ("screenshot: async capture already in progress\n");
+		return;
 	}
 
-	screenshotNumber = i + 1;
-
-	q_snprintf (pathname, sizeof (pathname), "%s/%s", com_gamedir, name);
-
-	result = qrRequestScreenshot (vulkan_globals.instance, pathname);
-
-	if (result == QR_SUCCESS)
+	if (Cmd_Argc () >= 2)
 	{
-		Con_Printf ("screenshot: %s\n", pathname);
+		if (!SCR_SanitizeScreenshotName (Cmd_Argv (1), name, sizeof (name), &fmt))
+		{
+			Con_Printf ("screenshot: invalid filename\n");
+			return;
+		}
 	}
 	else
 	{
-		Con_Printf ("screenshot: failed (%s)\n", qrGetResultDescription (result));
+		int i;
+		for (i = screenshotNumber; i < screenshotNumber + 10000; i++)
+		{
+			q_snprintf (name, sizeof (name), "screenshot%04d.png", i);
+			if (!COM_FileExists (name, NULL))
+				break;
+		}
+		screenshotNumber = i + 1;
 	}
+
+	Sys_mkdir (com_gamedir);
+	q_strlcpy (scr_readback.name, name, sizeof (scr_readback.name));
+	scr_readback.fmt = fmt;
+	scr_readback.retried = false;
+	scr_readback.submit_error = QR_SUCCESS;
+	scr_readback.queued = true;
 }

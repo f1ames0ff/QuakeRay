@@ -87,6 +87,7 @@ typedef struct gltexture_s
 	qboolean             rtexactnormals;
 	qboolean             rtforcerasterize;
 	qboolean             rtalphatest;
+	qboolean             rtopaquealpha;
 	qboolean             rtglass;
 	float                rtglassior;
 	float                rtglassthickness;
@@ -96,6 +97,7 @@ typedef struct gltexture_s
 	float                rtssscolor[3];
 	float                rtsssradius;
 	float                rtsssstrength;
+	float                rtparallaxscale;
 	float                rtuvscale[2];
 	float                rtuvoffset[2];
 	qboolean             rtemissive;
