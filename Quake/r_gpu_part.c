@@ -266,11 +266,11 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 {
 	static const blood_style_t kPrimaryStyles[2] = {
 		{0.55f, 0.000f, 0.14f, 0.85f, {0.300f, 0.0060f, 0.0025f, 1.0f}, {0.130f, 0.0025f, 0.0010f, 0.55f}},
-		{0.90f, 0.012f, 0.04f, 0.94f, {0.135f, 0.0055f, 0.0020f, 1.0f}, {0.060f, 0.0022f, 0.0009f, 1.0f}},
+		{0.90f, 0.012f, 0.04f, 0.94f, {0.042f, 0.0009f, 0.00025f, 1.0f}, {0.016f, 0.0003f, 0.00008f, 1.0f}},
 	};
 	static const blood_style_t kFineStyles[2] = {
 		{0.55f, 0.000f, 0.12f, 0.88f, {0.220f, 0.0045f, 0.0018f, 1.0f}, {0.100f, 0.0020f, 0.0008f, 0.55f}},
-		{0.85f, 0.014f, 0.03f, 0.95f, {0.110f, 0.0045f, 0.0016f, 1.0f}, {0.050f, 0.0018f, 0.0007f, 1.0f}},
+		{0.85f, 0.014f, 0.03f, 0.95f, {0.034f, 0.0007f, 0.00020f, 1.0f}, {0.013f, 0.00025f, 0.00007f, 1.0f}},
 	};
 
 	vec3_t              safeOrg, surfNormal, sprayDir;
@@ -343,7 +343,7 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 {
 	static const blood_style_t kGibStyles[2] = {
 		{0.55f, 0.000f, 0.12f, 0.86f, {0.260f, 0.0050f, 0.0020f, 1.0f}, {0.110f, 0.0020f, 0.0008f, 0.55f}},
-		{0.90f, 0.012f, 0.04f, 0.94f, {0.125f, 0.0050f, 0.0018f, 1.0f}, {0.055f, 0.0020f, 0.0008f, 1.0f}},
+		{0.90f, 0.012f, 0.04f, 0.94f, {0.038f, 0.0008f, 0.00022f, 1.0f}, {0.015f, 0.0003f, 0.00008f, 1.0f}},
 	};
 	static const float         kUp[3] = {0.0f, 0.0f, 1.0f};
 	vec3_t                     delta, unitDelta, sprayDir;
