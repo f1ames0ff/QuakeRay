@@ -2751,8 +2751,8 @@ static void M_EffectsOptions_ResetDefaults (void)
 	Cvar_SetValueQuick (&rt_bloom_emis_mult, 50.0f);
 	Cvar_SetValueQuick (&rt_dof_near, 0.8f);
 	Cvar_SetValueQuick (&rt_tonemap_power, 0.9f);
-	Cvar_SetValueQuick (&rt_tonemap, 1.0f);
-	Cvar_SetValueQuick (&rt_tonemap_chroma, 0.15f);
+	Cvar_SetValueQuick (&rt_tonemap, 4.0f);
+	Cvar_SetValueQuick (&rt_tonemap_chroma, 0.8f);
 	Cvar_SetValueQuick (&rt_tonemap_desat, 0.0f);
 	Cvar_SetValueQuick (&rt_exposure_bias, 0.0f);
 	Cvar_SetValueQuick (&rt_ef_damage_strength, 0.5f);
