@@ -34,6 +34,8 @@ void R_GpuParticles_Clear (void);
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count);
 void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int heavy);
 void R_ParticleGunshot (const float org[3], int count);
+void R_GpuParticles_SpikeImpact (const float org[3], int superSpike);
+void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalHint[3]);
 void R_GpuParticles_Explosion (const float org[3]);
 void R_GpuParticles_TarExplosion (const float org[3]);
 void R_GpuParticles_ColorExplosion (const float org[3], int colorStart, int colorLength);

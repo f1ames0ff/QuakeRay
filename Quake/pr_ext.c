@@ -2421,7 +2421,9 @@ static void PF_cl_te_spike (void)
 {
 	float *pos = G_VECTOR (OFS_PARM0);
 
-	if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_SPIKE"))
+	if (CVAR_TO_BOOL (new_particles))
+		R_GpuParticles_SpikeImpact (pos, 0);
+	else if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_SPIKE"))
 		R_RunParticleEffect (pos, vec3_origin, 0, 10);
 	if (rand () % 5)
 		S_StartSound (-1, 0, S_PrecacheSound ("weapons/tink1.wav"), pos, 1, 1);
@@ -2450,7 +2452,9 @@ static void PF_cl_te_superspike (void)
 {
 	float *pos = G_VECTOR (OFS_PARM0);
 
-	if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_SUPERSPIKE"))
+	if (CVAR_TO_BOOL (new_particles))
+		R_GpuParticles_SpikeImpact (pos, 1);
+	else if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_SUPERSPIKE"))
 		R_RunParticleEffect (pos, vec3_origin, 0, 20);
 
 	if (rand () % 5)
