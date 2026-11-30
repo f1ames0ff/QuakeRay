@@ -242,10 +242,39 @@ void R_GpuParticles_Clear (void)
 		qrResetGpuParticles (vulkan_globals.instance);
 }
 
+typedef struct
+{
+	float sizeEndScale;
+	float velocityStretch;
+	float restitution;
+	float friction;
+	float colorStart[4];
+	float colorEnd[4];
+} blood_style_t;
+
+static void ApplyBloodStyle (QrParticleBurstInfo *burst, const blood_style_t *style)
+{
+	burst->sizeEndScale = style->sizeEndScale;
+	burst->velocityStretch = style->velocityStretch;
+	burst->restitution = style->restitution;
+	burst->friction = style->friction;
+	SetFloat4 (&burst->colorStart, style->colorStart[0], style->colorStart[1], style->colorStart[2], style->colorStart[3]);
+	SetFloat4 (&burst->colorEnd, style->colorEnd[0], style->colorEnd[1], style->colorEnd[2], style->colorEnd[3]);
+}
+
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count)
 {
+	static const blood_style_t kPrimaryStyles[2] = {
+		{0.55f, 0.000f, 0.14f, 0.85f, {0.300f, 0.0060f, 0.0025f, 1.0f}, {0.130f, 0.0025f, 0.0010f, 0.55f}},
+		{0.90f, 0.012f, 0.04f, 0.94f, {0.135f, 0.0055f, 0.0020f, 1.0f}, {0.060f, 0.0022f, 0.0009f, 1.0f}},
+	};
+	static const blood_style_t kFineStyles[2] = {
+		{0.55f, 0.000f, 0.12f, 0.88f, {0.220f, 0.0045f, 0.0018f, 1.0f}, {0.100f, 0.0020f, 0.0008f, 0.55f}},
+		{0.85f, 0.014f, 0.03f, 0.95f, {0.110f, 0.0045f, 0.0016f, 1.0f}, {0.050f, 0.0018f, 0.0007f, 1.0f}},
+	};
+
 	vec3_t              safeOrg, surfNormal, sprayDir;
-	float               cone = 0.78f;
+	float               cone = 0.48f;
 	uint32_t            cluster;
 	QrParticleBurstInfo primary;
 	QrParticleBurstInfo fine;
@@ -263,72 +292,47 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 
 	if (dir != NULL && SafeNormalize3 (dir, sprayDir, surfNormal) > 0.05f)
 	{
-		sprayDir[2] += 0.25f;
+		sprayDir[2] += 0.12f;
 		SafeNormalize3 (sprayDir, sprayDir, surfNormal);
 	}
 	else
 	{
 		CopyVec3 (surfNormal, sprayDir);
-		cone = 1.25f;
+		cone = 0.78f;
 	}
 
-	const qboolean                liquid = (bloodMode == 2);
-	const QrGpuParticleRenderMode mode = liquid ? QR_GPU_PARTICLE_RENDER_LIQUID : QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
+	const int                     styleIdx = (bloodMode == 2) ? 1 : 0;
+	const QrGpuParticleRenderMode mode = styleIdx ? QR_GPU_PARTICLE_RENDER_LIQUID : QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
 	const QrGpuParticleFlags      flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
 
 	primary = MakeBaseBurst (safeOrg, sprayDir, cluster, mode, flags);
 	primary.coneHalfAngleRadians = cone;
 	primary.count = (uint32_t)CLAMP (14, count * 2, 96);
-	primary.originJitterRadius = 3.5f;
-	primary.speedMin = 75.0f;
-	primary.speedMax = 225.0f;
-	primary.sizeStartMin = 0.90f;
-	primary.sizeStartMax = 1.80f;
-	primary.sizeEndScale = liquid ? 0.90f : 0.55f;
-	primary.velocityStretch = liquid ? 0.012f : 0.0f;
+	primary.originJitterRadius = 2.2f;
+	primary.speedMin = 35.0f;
+	primary.speedMax = 115.0f;
+	primary.sizeStartMin = 0.60f;
+	primary.sizeStartMax = 1.20f;
 	primary.lifetimeMin = 13.5f;
 	primary.lifetimeMax = 24.0f;
-	primary.gravityScale = 1.15f;
-	primary.drag = 0.40f;
-	primary.restitution = 0.22f;
-	primary.friction = 0.78f;
-	if (liquid)
-	{
-		SetFloat4 (&primary.colorStart, 0.44f, 0.006f, 0.011f, 1.0f);
-		SetFloat4 (&primary.colorEnd, 0.26f, 0.003f, 0.006f, 1.0f);
-	}
-	else
-	{
-		SetFloat4 (&primary.colorStart, 0.38f, 0.004f, 0.009f, 1.0f);
-		SetFloat4 (&primary.colorEnd, 0.16f, 0.002f, 0.004f, 0.55f);
-	}
+	primary.gravityScale = 1.45f;
+	primary.drag = 1.05f;
+	ApplyBloodStyle (&primary, &kPrimaryStyles[styleIdx]);
 	EmitBurstSafe (&primary);
 
 	fine = primary;
-	fine.coneHalfAngleRadians = cone + 0.25f;
+	fine.coneHalfAngleRadians = cone + 0.16f;
 	fine.count = (uint32_t)CLAMP (8, count, 48);
-	fine.originJitterRadius = 2.5f;
-	fine.speedMin = 120.0f;
-	fine.speedMax = 290.0f;
-	fine.sizeStartMin = 0.56f;
-	fine.sizeStartMax = 1.04f;
-	fine.sizeEndScale = liquid ? 0.85f : 0.55f;
-	fine.velocityStretch = liquid ? 0.014f : 0.0f;
+	fine.originJitterRadius = 1.6f;
+	fine.speedMin = 55.0f;
+	fine.speedMax = 145.0f;
+	fine.sizeStartMin = 0.37f;
+	fine.sizeStartMax = 0.69f;
 	fine.lifetimeMin = 9.0f;
 	fine.lifetimeMax = 16.5f;
-	fine.drag = 0.55f;
-	fine.restitution = 0.18f;
-	fine.friction = 0.82f;
-	if (liquid)
-	{
-		SetFloat4 (&fine.colorStart, 0.36f, 0.005f, 0.009f, 1.0f);
-		SetFloat4 (&fine.colorEnd, 0.20f, 0.002f, 0.005f, 1.0f);
-	}
-	else
-	{
-		SetFloat4 (&fine.colorStart, 0.28f, 0.003f, 0.007f, 1.0f);
-		SetFloat4 (&fine.colorEnd, 0.12f, 0.001f, 0.003f, 0.55f);
-	}
+	fine.gravityScale = 1.40f;
+	fine.drag = 1.35f;
+	ApplyBloodStyle (&fine, &kFineStyles[styleIdx]);
 	EmitBurstSafe (&fine);
 
 	if (color == 225 && R_GpuParticles_Enabled ())
@@ -337,9 +341,13 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 
 void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int heavy)
 {
-	static const float kUp[3] = {0.0f, 0.0f, 1.0f};
-	vec3_t             delta, unitDelta, sprayDir;
-	float              len;
+	static const blood_style_t kGibStyles[2] = {
+		{0.55f, 0.000f, 0.12f, 0.86f, {0.260f, 0.0050f, 0.0020f, 1.0f}, {0.110f, 0.0020f, 0.0008f, 0.55f}},
+		{0.90f, 0.012f, 0.04f, 0.94f, {0.125f, 0.0050f, 0.0018f, 1.0f}, {0.055f, 0.0020f, 0.0008f, 1.0f}},
+	};
+	static const float         kUp[3] = {0.0f, 0.0f, 1.0f};
+	vec3_t                     delta, unitDelta, sprayDir;
+	float                      len;
 
 	const int bloodMode = R_GpuParticles_BloodMode ();
 	if (bloodMode <= 0)
@@ -356,8 +364,8 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 	SafeNormalize3 (sprayDir, sprayDir, kUp);
 
 	const int                     steps = CLAMP (1, (int)(len / (heavy ? 8.0f : 14.0f)), 4);
-	const qboolean                liquid = (bloodMode == 2);
-	const QrGpuParticleRenderMode mode = liquid ? QR_GPU_PARTICLE_RENDER_LIQUID : QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
+	const int                     styleIdx = (bloodMode == 2) ? 1 : 0;
+	const QrGpuParticleRenderMode mode = styleIdx ? QR_GPU_PARTICLE_RENDER_LIQUID : QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
 	const QrGpuParticleFlags      flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
 
 	for (int i = 0; i < steps; i++)
@@ -368,31 +376,18 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 
 		LerpVec3 (start, end, t, subPos);
 		burst = MakeBaseBurst (subPos, sprayDir, ResolveBurstCluster (subPos), mode, flags);
-		burst.coneHalfAngleRadians = 1.20f;
+		burst.coneHalfAngleRadians = 0.72f;
 		burst.count = heavy ? 6u : 3u;
-		burst.originJitterRadius = heavy ? 3.5f : 2.5f;
-		burst.speedMin = 35.0f;
-		burst.speedMax = 135.0f;
-		burst.sizeStartMin = 0.80f;
-		burst.sizeStartMax = 1.60f;
-		burst.sizeEndScale = liquid ? 0.90f : 0.55f;
-		burst.velocityStretch = liquid ? 0.012f : 0.0f;
+		burst.originJitterRadius = heavy ? 2.2f : 1.6f;
+		burst.speedMin = 18.0f;
+		burst.speedMax = 68.0f;
+		burst.sizeStartMin = 0.53f;
+		burst.sizeStartMax = 1.07f;
 		burst.lifetimeMin = 12.0f;
 		burst.lifetimeMax = 22.5f;
-		burst.gravityScale = 1.15f;
-		burst.drag = 0.35f;
-		burst.restitution = 0.20f;
-		burst.friction = 0.82f;
-		if (liquid)
-		{
-			SetFloat4 (&burst.colorStart, 0.40f, 0.005f, 0.010f, 1.0f);
-			SetFloat4 (&burst.colorEnd, 0.22f, 0.003f, 0.005f, 1.0f);
-		}
-		else
-		{
-			SetFloat4 (&burst.colorStart, 0.34f, 0.004f, 0.008f, 1.0f);
-			SetFloat4 (&burst.colorEnd, 0.14f, 0.002f, 0.004f, 0.55f);
-		}
+		burst.gravityScale = 1.45f;
+		burst.drag = 0.95f;
+		ApplyBloodStyle (&burst, &kGibStyles[styleIdx]);
 		EmitBurstSafe (&burst);
 	}
 }
