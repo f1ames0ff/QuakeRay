@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_gpu_part.h"
 
 extern cvar_t new_particles;
+extern cvar_t new_blood;
 
 // refresh.h -- public interface to refresh functions
 

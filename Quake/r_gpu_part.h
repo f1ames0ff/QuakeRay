@@ -30,6 +30,7 @@ static inline int R_GpuParticles_IsBloodColor (int color, int count)
 }
 
 int  R_GpuParticles_Enabled (void);
+int  R_GpuParticles_BloodMode (void);
 void R_GpuParticles_Clear (void);
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count);
 void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int heavy);

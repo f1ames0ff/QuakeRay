@@ -49,6 +49,7 @@ gltexture_t *particletexture1, *particletexture2, *particletexture3, *particlete
 
 cvar_t r_particles = {"r_particles", "2", CVAR_ARCHIVE};         // johnfitz
 cvar_t new_particles = {"new_particles", "1", CVAR_ARCHIVE};
+cvar_t new_blood = {"new_blood", "2", CVAR_ARCHIVE};
 // cvar_t r_quadparticles = {"r_quadparticles", "1", CVAR_ARCHIVE}; // johnfitz
 cvar_t r_particle_lighting = {"r_particle_lighting", "1", CVAR_ARCHIVE};
 cvar_t r_particle_light_gain = {"r_particle_light_gain", "1", CVAR_ARCHIVE};
@@ -256,6 +257,7 @@ void R_InitParticles (void)
 
 	Cvar_RegisterVariable (&r_particles); // johnfitz
 	Cvar_RegisterVariable (&new_particles);
+	Cvar_RegisterVariable (&new_blood);
 	// Cvar_RegisterVariable (&r_quadparticles); // johnfitz
 	Cvar_RegisterVariable (&r_particle_lighting);
 	Cvar_RegisterVariable (&r_particle_light_gain);
@@ -633,17 +635,22 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 	int         i, j;
 	particle_t *p;
 
-	if (CVAR_TO_BOOL (new_particles))
+	if (CVAR_TO_BOOL (new_particles) && count == 1024)
 	{
-		if (count == 1024)
-		{
-			RT_ExplosionGlowAdd (org);
-			R_GpuParticles_Explosion (org);
-			return;
-		}
-		if (R_GpuParticles_IsBloodColor (color, count))
+		RT_ExplosionGlowAdd (org);
+		R_GpuParticles_Explosion (org);
+		return;
+	}
+	if (R_GpuParticles_IsBloodColor (color, count))
+	{
+		if (R_GpuParticles_BloodMode () > 0)
 		{
 			R_GpuParticles_SpawnBlood (org, dir, color, count);
+			return;
+		}
+		if (color == 225 && R_GpuParticles_Enabled ())
+		{
+			R_GpuParticles_LightningImpact (org, NULL);
 			return;
 		}
 	}
@@ -866,7 +873,7 @@ void R_RocketTrail (vec3_t start, vec3_t end, int type)
 		type -= 128;
 	}
 
-	if (CVAR_TO_BOOL (new_particles) && (type == 2 || type == 4))
+	if (R_GpuParticles_BloodMode () > 0 && (type == 2 || type == 4))
 	{
 		R_GpuParticles_SpawnGibTrail (start, end, type == 2);
 		return;

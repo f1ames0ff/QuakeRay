@@ -765,7 +765,7 @@ static void CL_RelinkModelTrail (vec3_t oldorg, entity_t *ent)
 	{
 		if (ent->model->flags & kTrails[i].flag)
 		{
-			if ((kTrails[i].useNewParticles && CVAR_TO_BOOL (new_particles)) ||
+			if ((kTrails[i].useNewParticles && R_GpuParticles_BloodMode () > 0) ||
 			    PScript_EntParticleTrail (oldorg, ent, kTrails[i].name))
 				CL_RocketTrail (ent, kTrails[i].type);
 			return;

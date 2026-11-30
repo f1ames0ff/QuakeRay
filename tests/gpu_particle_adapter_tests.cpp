@@ -161,6 +161,12 @@ void TestParticleBurstAdapter ()
     Check(Near(g_lastEmitters[0].burst.origin.data[0], 2.0f) &&
               Near(g_lastEmitters[0].burst.speedMax, 6.0f),
           "emitter burst spatial fields convert to meters");
+
+    QrParticleBurstInfo liquidBurst = burst;
+    liquidBurst.renderMode = QR_GPU_PARTICLE_RENDER_LIQUID;
+    liquidBurst.sizeEndScale = 0.90f;
+    Check(qrSpawnParticleBurst(nullptr, &liquidBurst) == QR_SUCCESS, "liquid burst forwards cleanly");
+    Check(g_lastBurst.renderMode == QR_GPU_PARTICLE_RENDER_LIQUID, "liquid renderMode preserved");
 }
 
 void TestVectorFieldAdapter ()
