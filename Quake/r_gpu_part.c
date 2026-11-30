@@ -418,14 +418,14 @@ void R_ParticleGunshot (const float org[3], int count)
 	}
 
 	const uint32_t pelletScale = (uint32_t)CLAMP (1, (count + 10) / 20, 8);
-	EmitImpactDebrisBurst (org, 4u * pelletScale, 2u * pelletScale, 200.0f, 440.0f, 22.0f);
+	EmitImpactDebrisBurst (org, 4u * pelletScale, 2u * pelletScale, 200.0f, 440.0f, 44.0f);
 }
 
 void R_GpuParticles_SpikeImpact (const float org[3], int superSpike)
 {
 	const uint32_t chipCount = superSpike ? 8u : 5u;
 	const uint32_t sparkCount = superSpike ? 10u : 6u;
-	EmitImpactDebrisBurst (org, chipCount, sparkCount, 240.0f, 520.0f, 26.0f);
+	EmitImpactDebrisBurst (org, chipCount, sparkCount, 240.0f, 520.0f, 52.0f);
 }
 
 void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalHint[3])
@@ -484,9 +484,9 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 	slag.drag = 0.45f;
 	slag.restitution = 0.35f;
 	slag.friction = 0.65f;
-	slag.emission = 10.0f;
-	SetFloat4 (&slag.colorStart, 0.75f, 0.92f, 1.0f, 1.0f);
-	SetFloat4 (&slag.colorEnd, 0.20f, 0.50f, 1.0f, 0.55f);
+	slag.emission = 24.0f;
+	SetFloat4 (&slag.colorStart, 1.0f, 0.34f, 0.02f, 1.0f);
+	SetFloat4 (&slag.colorEnd, 0.55f, 0.06f, 0.004f, 0.55f);
 	EmitBurstSafe (&slag);
 }
 
@@ -501,7 +501,7 @@ static void EmitExplosionLayers (const float safeOrg[3], const float dir[3], flo
 		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_VECTOR_FIELDS_BIT |
 			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
 	sparks.coneHalfAngleRadians = cone;
-	sparks.count = 280u;
+	sparks.count = 140u;
 	sparks.originJitterRadius = 6.0f;
 	sparks.speedMin = 360.0f;
 	sparks.speedMax = 960.0f;
@@ -551,7 +551,7 @@ static void EmitExplosionCinders (const float safeOrg[3], const float dir[3], fl
 		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT);
 
 	cinders.coneHalfAngleRadians = cone;
-	cinders.count = 48u;
+	cinders.count = 96u;
 	cinders.originJitterRadius = 5.0f;
 	cinders.speedMin = 90.0f;
 	cinders.speedMax = 280.0f;
@@ -564,7 +564,7 @@ static void EmitExplosionCinders (const float safeOrg[3], const float dir[3], fl
 	cinders.drag = 0.45f;
 	cinders.restitution = 0.40f;
 	cinders.friction = 0.65f;
-	cinders.emission = 8.0f;
+	cinders.emission = 24.0f;
 	cinders.colorStart = *cinderStart;
 	cinders.colorEnd = *cinderEnd;
 	EmitBurstSafe (&cinders);
