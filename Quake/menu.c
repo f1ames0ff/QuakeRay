@@ -216,6 +216,8 @@ extern cvar_t rt_vignette;
 extern cvar_t rt_filmgrain;
 extern cvar_t rt_filmgrain_size;
 extern cvar_t gibs_damage_vector;
+extern cvar_t new_particles;
+extern cvar_t new_blood;
 extern cvar_t rt_local_exposure;
 extern cvar_t rt_lens_flare;
 extern cvar_t rt_lens_flare_intensity;
@@ -2244,6 +2246,8 @@ static void M_SoundOptions_Draw (cb_context_t *cbx)
 enum
 {
 	GAMEPLAY_OPT_GIBS,
+	GAMEPLAY_OPT_PARTICLES,
+	GAMEPLAY_OPT_BLOOD,
 	GAMEPLAY_OPTIONS_ITEMS
 };
 
@@ -2257,7 +2261,17 @@ static void M_Menu_GameplayOptions_f (void)
 	m_state = m_gameplay;
 }
 
-static void M_GameplayOptions_Toggle (void)
+static const char *M_GetBloodModeName (void)
+{
+	switch (CLAMP (0, CVAR_TO_INT32 (new_blood), 2))
+	{
+	case 0:  return "off";
+	case 1:  return "classic";
+	default: return "liquid";
+	}
+}
+
+static void M_GameplayOptions_Step (int dir)
 {
 	S_LocalSound ("misc/menu3.wav");
 
@@ -2265,6 +2279,15 @@ static void M_GameplayOptions_Toggle (void)
 	{
 	case GAMEPLAY_OPT_GIBS:
 		Cvar_SetValueQuick (&gibs_damage_vector, CVAR_TO_BOOL (gibs_damage_vector) ? 0.0f : 1.0f);
+		break;
+	case GAMEPLAY_OPT_PARTICLES:
+		Cvar_SetValueQuick (&new_particles, CVAR_TO_BOOL (new_particles) ? 0.0f : 1.0f);
+		break;
+	case GAMEPLAY_OPT_BLOOD:
+		{
+			const int cur = CLAMP (0, CVAR_TO_INT32 (new_blood), 2);
+			Cvar_SetValueQuick (&new_blood, (float)((cur + dir + 3) % 3));
+		}
 		break;
 	}
 }
@@ -2284,8 +2307,16 @@ static void M_GameplayOptions_Key (int k)
 	case K_KP_ENTER:
 	case K_ABUTTON:
 		m_entersound = true;
-		M_GameplayOptions_Toggle ();
+		M_GameplayOptions_Step (1);
 		return;
+
+	case K_LEFTARROW:
+		M_GameplayOptions_Step (-1);
+		break;
+
+	case K_RIGHTARROW:
+		M_GameplayOptions_Step (1);
+		break;
 
 	case K_UPARROW:
 		S_LocalSound ("misc/menu1.wav");
@@ -2314,6 +2345,12 @@ static void M_GameplayOptions_Draw (cb_context_t *cbx)
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_GIBS, "New gibs");
 	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_GIBS, CVAR_TO_BOOL (gibs_damage_vector));
+
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_PARTICLES, "New particles");
+	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_PARTICLES, CVAR_TO_BOOL (new_particles));
+
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_BLOOD, "New blood");
+	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_BLOOD, M_GetBloodModeName ());
 
 	M_Mouse_UpdateListCursor (&gameplay_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, GAMEPLAY_OPTIONS_ITEMS, 0);
 	Draw_Character (cbx, MENU_CURSOR_X, top + gameplay_options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
@@ -5522,6 +5559,7 @@ void M_Init (void)
 	Cmd_AddCommand ("menu_multiplayer", M_Menu_MultiPlayer_f);
 	Cmd_AddCommand ("menu_setup", M_Menu_Setup_f);
 	Cmd_AddCommand ("menu_options", M_Menu_Options_f);
+	Cmd_AddCommand ("menu_gameplay", M_Menu_GameplayOptions_f);
 	Cmd_AddCommand ("menu_keys", M_Menu_Keys_f);
 	Cmd_AddCommand ("menu_video", M_Menu_Video_f);
 	Cmd_AddCommand ("help", M_Menu_Help_f);

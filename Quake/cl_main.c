@@ -738,6 +738,40 @@ void CL_FinishRelink (void)
 	needs_relink = false;
 }
 
+#ifndef PSET_SCRIPT
+#define PScript_EntParticleTrail(a, b, c) 1
+#endif
+
+static void CL_RelinkModelTrail (vec3_t oldorg, entity_t *ent)
+{
+	static const struct
+	{
+		int         flag;
+		int         type;
+		const char *name;
+		qboolean    useNewParticles;
+	} kTrails[] = {
+		{EF_GIB, 2, "TR_BLOOD", true},
+		{EF_ZOMGIB, 4, "TR_SLIGHTBLOOD", true},
+		{EF_TRACER, 3, "TR_WIZSPIKE", false},
+		{EF_TRACER2, 5, "TR_KNIGHTSPIKE", false},
+		{EF_ROCKET, 0, "TR_ROCKET", false},
+		{EF_GRENADE, 1, "TR_GRENADE", false},
+		{EF_TRACER3, 6, "TR_VORESPIKE", false},
+	};
+
+	for (size_t i = 0; i < sizeof (kTrails) / sizeof (kTrails[0]); i++)
+	{
+		if (ent->model->flags & kTrails[i].flag)
+		{
+			if ((kTrails[i].useNewParticles && R_GpuParticles_BloodMode () > 0) ||
+			    PScript_EntParticleTrail (oldorg, ent, kTrails[i].name))
+				CL_RocketTrail (ent, kTrails[i].type);
+			return;
+		}
+	}
+}
+
 /*
 ===============
 CL_RelinkEntities
@@ -952,44 +986,8 @@ void CL_RelinkEntities (void)
 			PScript_ParticleTrail (oldorg, ent->origin, ent->model->traileffect, frametime, i, axis, &ent->trailstate);
 		}
 		else
-#else
-#define PScript_EntParticleTrail(a, b, c) 1
 #endif
-			if (ent->model->flags & EF_GIB)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_BLOOD"))
-				CL_RocketTrail (ent, 2);
-		}
-		else if (ent->model->flags & EF_ZOMGIB)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_SLIGHTBLOOD"))
-				CL_RocketTrail (ent, 4);
-		}
-		else if (ent->model->flags & EF_TRACER)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_WIZSPIKE"))
-				CL_RocketTrail (ent, 3);
-		}
-		else if (ent->model->flags & EF_TRACER2)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_KNIGHTSPIKE"))
-				CL_RocketTrail (ent, 5);
-		}
-		else if (ent->model->flags & EF_ROCKET)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_ROCKET"))
-				CL_RocketTrail (ent, 0);
-		}
-		else if (ent->model->flags & EF_GRENADE)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_GRENADE"))
-				CL_RocketTrail (ent, 1);
-		}
-		else if (ent->model->flags & EF_TRACER3)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_VORESPIKE"))
-				CL_RocketTrail (ent, 6);
-		}
+			CL_RelinkModelTrail (oldorg, ent);
 
 		ent->forcelink = false;
 

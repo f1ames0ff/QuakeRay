@@ -48,6 +48,8 @@ int r_numparticles;
 gltexture_t *particletexture1, *particletexture2, *particletexture3, *particletexture4; // johnfitz
 
 cvar_t r_particles = {"r_particles", "2", CVAR_ARCHIVE};         // johnfitz
+cvar_t new_particles = {"new_particles", "1", CVAR_ARCHIVE};
+cvar_t new_blood = {"new_blood", "2", CVAR_ARCHIVE};
 // cvar_t r_quadparticles = {"r_quadparticles", "1", CVAR_ARCHIVE}; // johnfitz
 cvar_t r_particle_lighting = {"r_particle_lighting", "1", CVAR_ARCHIVE};
 cvar_t r_particle_light_gain = {"r_particle_light_gain", "1", CVAR_ARCHIVE};
@@ -254,6 +256,8 @@ void R_InitParticles (void)
 	particles = (particle_t *)Mem_Alloc (r_numparticles * sizeof (particle_t));
 
 	Cvar_RegisterVariable (&r_particles); // johnfitz
+	Cvar_RegisterVariable (&new_particles);
+	Cvar_RegisterVariable (&new_blood);
 	// Cvar_RegisterVariable (&r_quadparticles); // johnfitz
 	Cvar_RegisterVariable (&r_particle_lighting);
 	Cvar_RegisterVariable (&r_particle_light_gain);
@@ -401,6 +405,8 @@ void R_ClearParticles (void)
 
 	for (i = 0; i < RT_EXPLOSION_GLOW_SLOTS; i++)
 		rt_explosion_glow_end[i] = 0.0f;
+
+	R_GpuParticles_Clear ();
 }
 
 /*
@@ -496,6 +502,12 @@ void R_ParticleExplosion (vec3_t org)
 
 	RT_ExplosionGlowAdd (org);
 
+	if (CVAR_TO_BOOL (new_particles))
+	{
+		R_GpuParticles_Explosion (org);
+		return;
+	}
+
 	for (i = 0; i < 1024; i++)
 	{
 		p = R_NewClassicParticle (1024 - i);
@@ -539,6 +551,12 @@ void R_ParticleExplosion2 (vec3_t org, int colorStart, int colorLength)
 
 	RT_ExplosionGlowAdd (org);
 
+	if (CVAR_TO_BOOL (new_particles))
+	{
+		R_GpuParticles_ColorExplosion (org, colorStart, colorLength);
+		return;
+	}
+
 	for (i = 0; i < 512; i++)
 	{
 		p = R_NewClassicParticle (512 - i);
@@ -569,6 +587,12 @@ void R_BlobExplosion (vec3_t org)
 	particle_t *p;
 
 	RT_ExplosionGlowAdd (org);
+
+	if (CVAR_TO_BOOL (new_particles))
+	{
+		R_GpuParticles_TarExplosion (org);
+		return;
+	}
 
 	for (i = 0; i < 1024; i++)
 	{
@@ -610,6 +634,26 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 {
 	int         i, j;
 	particle_t *p;
+
+	if (CVAR_TO_BOOL (new_particles) && count == 1024)
+	{
+		RT_ExplosionGlowAdd (org);
+		R_GpuParticles_Explosion (org);
+		return;
+	}
+	if (R_GpuParticles_IsBloodColor (color, count))
+	{
+		if (R_GpuParticles_BloodMode () > 0)
+		{
+			R_GpuParticles_SpawnBlood (org, dir, color, count);
+			return;
+		}
+		if (color == 225 && R_GpuParticles_Enabled ())
+		{
+			R_GpuParticles_LightningImpact (org, NULL);
+			return;
+		}
+	}
 
 	for (i = 0; i < count; i++)
 	{
@@ -731,6 +775,80 @@ void R_TeleportSplash (vec3_t org)
 			}
 }
 
+static void R_InitClassicTrailParticle (particle_t *p, vec3_t start, vec3_t vec, int type, float *len)
+{
+	static int tracercount;
+	int        j;
+
+	VectorCopy (vec3_origin, p->vel);
+	p->die = cl.time + 2;
+
+	switch (type)
+	{
+	case 0: // rocket trail
+		p->ramp = (rand () & 3);
+		p->color = ramp3[(int)p->ramp];
+		p->type = pt_fire;
+		for (j = 0; j < 3; j++)
+			p->org[j] = start[j] + ((rand () % 6) - 3);
+		break;
+
+	case 1: // smoke smoke
+		p->ramp = (rand () & 3) + 2;
+		p->color = ramp3[(int)p->ramp];
+		p->type = pt_fire;
+		for (j = 0; j < 3; j++)
+			p->org[j] = start[j] + ((rand () % 6) - 3);
+		break;
+
+	case 2: // blood
+		p->type = pt_grav;
+		p->color = 67 + (rand () & 3);
+		for (j = 0; j < 3; j++)
+			p->org[j] = start[j] + ((rand () % 6) - 3);
+		break;
+
+	case 3:
+	case 5: // tracer
+		p->die = cl.time + 0.5;
+		p->type = pt_static;
+		p->color = (type == 3 ? 52 : 230) + ((tracercount & 4) << 1);
+		tracercount++;
+
+		VectorCopy (start, p->org);
+		if (tracercount & 1)
+		{
+			p->vel[0] = 30 * vec[1];
+			p->vel[1] = 30 * -vec[0];
+		}
+		else
+		{
+			p->vel[0] = 30 * -vec[1];
+			p->vel[1] = 30 * vec[0];
+		}
+		break;
+
+	case 4: // slight blood
+		p->type = pt_grav;
+		p->color = 67 + (rand () & 3);
+		for (j = 0; j < 3; j++)
+			p->org[j] = start[j] + ((rand () % 6) - 3);
+		*len -= 3;
+		break;
+
+	case 6: // voor trail
+		p->color = 9 * 16 + 8 + (rand () & 3);
+		p->type = pt_static;
+		p->die = cl.time + 0.3;
+		for (j = 0; j < 3; j++)
+			p->org[j] = start[j] + ((rand () & 15) - 8);
+		break;
+
+	default:
+		break;
+	}
+}
+
 /*
 ===============
 R_RocketTrail
@@ -742,10 +860,8 @@ void R_RocketTrail (vec3_t start, vec3_t end, int type)
 {
 	vec3_t      vec;
 	float       len;
-	int         j;
 	particle_t *p;
 	int         dec;
-	static int  tracercount;
 
 	VectorSubtract (end, start, vec);
 	len = VectorNormalize (vec);
@@ -755,6 +871,12 @@ void R_RocketTrail (vec3_t start, vec3_t end, int type)
 	{
 		dec = 1;
 		type -= 128;
+	}
+
+	if (R_GpuParticles_BloodMode () > 0 && (type == 2 || type == 4))
+	{
+		R_GpuParticles_SpawnGibTrail (start, end, type == 2);
+		return;
 	}
 
 	const qboolean shaderSmoke = (type == 0 || type == 1) && CVAR_TO_BOOL (r_smoke);
@@ -773,75 +895,7 @@ void R_RocketTrail (vec3_t start, vec3_t end, int type)
 		if (!p)
 			return;
 
-		VectorCopy (vec3_origin, p->vel);
-		p->die = cl.time + 2;
-
-		switch (type)
-		{
-		case 0: // rocket trail
-			p->ramp = (rand () & 3);
-			p->color = ramp3[(int)p->ramp];
-			p->type = pt_fire;
-			for (j = 0; j < 3; j++)
-				p->org[j] = start[j] + ((rand () % 6) - 3);
-			break;
-
-		case 1: // smoke smoke
-			p->ramp = (rand () & 3) + 2;
-			p->color = ramp3[(int)p->ramp];
-			p->type = pt_fire;
-			for (j = 0; j < 3; j++)
-				p->org[j] = start[j] + ((rand () % 6) - 3);
-			break;
-
-		case 2: // blood
-			p->type = pt_grav;
-			p->color = 67 + (rand () & 3);
-			for (j = 0; j < 3; j++)
-				p->org[j] = start[j] + ((rand () % 6) - 3);
-			break;
-
-		case 3:
-		case 5: // tracer
-			p->die = cl.time + 0.5;
-			p->type = pt_static;
-			if (type == 3)
-				p->color = 52 + ((tracercount & 4) << 1);
-			else
-				p->color = 230 + ((tracercount & 4) << 1);
-
-			tracercount++;
-
-			VectorCopy (start, p->org);
-			if (tracercount & 1)
-			{
-				p->vel[0] = 30 * vec[1];
-				p->vel[1] = 30 * -vec[0];
-			}
-			else
-			{
-				p->vel[0] = 30 * -vec[1];
-				p->vel[1] = 30 * vec[0];
-			}
-			break;
-
-		case 4: // slight blood
-			p->type = pt_grav;
-			p->color = 67 + (rand () & 3);
-			for (j = 0; j < 3; j++)
-				p->org[j] = start[j] + ((rand () % 6) - 3);
-			len -= 3;
-			break;
-
-		case 6: // voor trail
-			p->color = 9 * 16 + 8 + (rand () & 3);
-			p->type = pt_static;
-			p->die = cl.time + 0.3;
-			for (j = 0; j < 3; j++)
-				p->org[j] = start[j] + ((rand () & 15) - 8);
-			break;
-		}
-
+		R_InitClassicTrailParticle (p, start, vec, type, &len);
 		VectorAdd (start, vec, start);
 	}
 }
