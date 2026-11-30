@@ -1987,6 +1987,17 @@ static byte TexMgr_ResolveNormalAlpha (const byte *sssMask, qboolean rtsss, qboo
 	return 255;
 }
 
+static void TexMgr_MaskAlphaEmissive (qboolean engineAlpha, byte alpha, float *emiss, float *emissRaw)
+{
+	if (!engineAlpha || alpha == 255)
+		return;
+	{
+		const float scale = (float)alpha / 255.0f;
+		*emiss *= scale;
+		*emissRaw *= scale;
+	}
+}
+
 static qboolean TexMgr_ApplyMaterialFromMatInternal (gltexture_t *glt, unsigned *albedoFallback, byte *fullbrightOverride)
 {
 	rt_material_t *mat = RT_MAT_Find (glt->name);
@@ -2289,6 +2300,7 @@ static qboolean TexMgr_ApplyMaterialFromMatInternal (gltexture_t *glt, unsigned 
 			emissRaw = composed.raw;
 			emissBlend = composed.blend;
 		}
+		TexMgr_MaskAlphaEmissive (engineAlpha, albedo[i * 4 + 3], &emiss, &emissRaw);
 
 		if (emissRaw != emiss)
 			shapeDiffers = true;

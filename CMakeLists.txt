@@ -393,6 +393,7 @@ set(CORE_SOURCES
     Quake/pr_ext.c
     Quake/r_alias.c
     Quake/r_brush.c
+    Quake/r_gpu_part.c
     Quake/r_part.c
     Quake/r_part_fte.c
     Quake/r_smoke.c
@@ -708,6 +709,19 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME gui_draw_tests COMMAND gui_draw_tests)
     set_tests_properties(gui_draw_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(gpu_particle_adapter_tests
+        tests/gpu_particle_adapter_tests.cpp
+        Quake/qr_spatial_adapter.cpp
+    )
+    target_compile_features(gpu_particle_adapter_tests PRIVATE cxx_std_20)
+    target_include_directories(gpu_particle_adapter_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(gpu_particle_adapter_tests PRIVATE QR_STATIC)
+    add_test(NAME gpu_particle_adapter_tests COMMAND gpu_particle_adapter_tests)
+    set_tests_properties(gpu_particle_adapter_tests PROPERTIES TIMEOUT 30)
 endif()
 
 # ============================================================================

@@ -24,6 +24,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define _QUAKE_RENDER_H
 
 #include "tasks.h"
+#include "r_gpu_part.h"
+
+extern cvar_t new_particles;
 
 // refresh.h -- public interface to refresh functions
 

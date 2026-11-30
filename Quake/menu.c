@@ -209,6 +209,7 @@ extern cvar_t rt_vignette;
 extern cvar_t rt_filmgrain;
 extern cvar_t rt_filmgrain_size;
 extern cvar_t gibs_damage_vector;
+extern cvar_t new_particles;
 extern cvar_t rt_local_exposure;
 extern cvar_t rt_sky_godrays;
 extern cvar_t rt_sky_godrays_quality;
@@ -2214,6 +2215,7 @@ static void M_SoundOptions_Draw (cb_context_t *cbx)
 enum
 {
 	GAMEPLAY_OPT_GIBS,
+	GAMEPLAY_OPT_PARTICLES,
 	GAMEPLAY_OPTIONS_ITEMS
 };
 
@@ -2235,6 +2237,9 @@ static void M_GameplayOptions_Toggle (void)
 	{
 	case GAMEPLAY_OPT_GIBS:
 		Cvar_SetValueQuick (&gibs_damage_vector, CVAR_TO_BOOL (gibs_damage_vector) ? 0.0f : 1.0f);
+		break;
+	case GAMEPLAY_OPT_PARTICLES:
+		Cvar_SetValueQuick (&new_particles, CVAR_TO_BOOL (new_particles) ? 0.0f : 1.0f);
 		break;
 	}
 }
@@ -2284,6 +2289,9 @@ static void M_GameplayOptions_Draw (cb_context_t *cbx)
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_GIBS, "New gibs");
 	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_GIBS, CVAR_TO_BOOL (gibs_damage_vector));
+
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_PARTICLES, "New particles");
+	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_PARTICLES, CVAR_TO_BOOL (new_particles));
 
 	M_Mouse_UpdateListCursor (&gameplay_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, GAMEPLAY_OPTIONS_ITEMS, 0);
 	Draw_Character (cbx, MENU_CURSOR_X, top + gameplay_options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
@@ -5420,6 +5428,7 @@ void M_Init (void)
 	Cmd_AddCommand ("menu_multiplayer", M_Menu_MultiPlayer_f);
 	Cmd_AddCommand ("menu_setup", M_Menu_Setup_f);
 	Cmd_AddCommand ("menu_options", M_Menu_Options_f);
+	Cmd_AddCommand ("menu_gameplay", M_Menu_GameplayOptions_f);
 	Cmd_AddCommand ("menu_keys", M_Menu_Keys_f);
 	Cmd_AddCommand ("menu_video", M_Menu_Video_f);
 	Cmd_AddCommand ("help", M_Menu_Help_f);

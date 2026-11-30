@@ -1,0 +1,555 @@
+// Copyright (c) 2026 f1ames0ff <f1am3sdev.github@protonmail.com>
+//
+// This program is free software; you can redistribute it and/or modify
+// it under the terms of the GNU General Public License as published by
+// the Free Software Foundation; either version 2 of the License, or
+// (at your option) any later version.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License along
+// with this program; if not, write to the Free Software Foundation, Inc.,
+// 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
+//
+
+#include "quakedef.h"
+#include "r_gpu_part.h"
+
+#include <math.h>
+#include <string.h>
+
+extern cvar_t new_particles;
+extern cvar_t r_particles;
+
+static const float kPiF = 3.14159265358979323846f;
+
+static void CopyVec3 (const float src[3], float dst[3])
+{
+	dst[0] = src[0];
+	dst[1] = src[1];
+	dst[2] = src[2];
+}
+
+static void SetFloat3 (QrFloat3D *dst, float x, float y, float z)
+{
+	dst->data[0] = x;
+	dst->data[1] = y;
+	dst->data[2] = z;
+}
+
+static void SetFloat4 (QrFloat4D *dst, float r, float g, float b, float a)
+{
+	dst->data[0] = r;
+	dst->data[1] = g;
+	dst->data[2] = b;
+	dst->data[3] = a;
+}
+
+static float SrgbByteToLinear (byte ch)
+{
+	const float s = (float)ch / 255.0f;
+	return (s <= 0.04045f) ? (s / 12.92f) : powf ((s + 0.055f) / 1.055f, 2.4f);
+}
+
+static void PaletteEntryLinear (int index, float alpha, QrFloat4D *dst)
+{
+	const byte *c = (const byte *)&d_8to24table[index & 255];
+	SetFloat4 (dst, SrgbByteToLinear (c[0]), SrgbByteToLinear (c[1]), SrgbByteToLinear (c[2]), alpha);
+}
+
+static float SafeNormalize3 (const float in[3], float out[3], const float fallback[3])
+{
+	const float len = sqrtf (in[0] * in[0] + in[1] * in[1] + in[2] * in[2]);
+
+	if (len <= 1e-4f)
+	{
+		CopyVec3 (fallback, out);
+		return 0.0f;
+	}
+
+	out[0] = in[0] / len;
+	out[1] = in[1] / len;
+	out[2] = in[2] / len;
+	return len;
+}
+
+static void SubVec3 (const float a[3], const float b[3], float dst[3])
+{
+	dst[0] = a[0] - b[0];
+	dst[1] = a[1] - b[1];
+	dst[2] = a[2] - b[2];
+}
+
+static void ScaleAddVec3 (const float base[3], float scale, const float dir[3], float dst[3])
+{
+	dst[0] = base[0] + scale * dir[0];
+	dst[1] = base[1] + scale * dir[1];
+	dst[2] = base[2] + scale * dir[2];
+}
+
+static float DistanceVec3 (const float a[3], const float b[3])
+{
+	float d[3];
+	SubVec3 (a, b, d);
+	return sqrtf (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+}
+
+static void LerpVec3 (const float a[3], const float b[3], float t, float dst[3])
+{
+	dst[0] = a[0] + (b[0] - a[0]) * t;
+	dst[1] = a[1] + (b[1] - a[1]) * t;
+	dst[2] = a[2] + (b[2] - a[2]) * t;
+}
+
+static qboolean ProbeWorldHull (const float start[3], const float end[3], trace_t *outTrace)
+{
+	vec3_t        p0, p1;
+	const trace_t zeroTrace = {0};
+
+	CopyVec3 (start, p0);
+	CopyVec3 (end, p1);
+	*outTrace = zeroTrace;
+	outTrace->fraction = 1.0f;
+	outTrace->allsolid = true;
+
+	SV_RecursiveHullCheck (cl.worldmodel->hulls, p0, p1, outTrace, CONTENTMASK_ANYSOLID);
+	return !outTrace->startsolid && !outTrace->allsolid && outTrace->fraction < 1.0f &&
+	       VectorLength (outTrace->plane.normal) > 0.1f;
+}
+
+static qboolean ProbeNearestAxisPlane (const float org[3], trace_t *bestTrace)
+{
+	static const float kAxes[6][3] = {
+		{1.0f, 0.0f, 0.0f},  {-1.0f, 0.0f, 0.0f},
+		{0.0f, 1.0f, 0.0f},  {0.0f, -1.0f, 0.0f},
+		{0.0f, 0.0f, 1.0f},  {0.0f, 0.0f, -1.0f},
+	};
+	qboolean found = false;
+	float    bestDist = 1e9f;
+
+	for (int i = 0; i < 6; i++)
+	{
+		vec3_t  start, end;
+		trace_t probe;
+
+		ScaleAddVec3 (org, -8.0f, kAxes[i], start);
+		ScaleAddVec3 (org, 8.0f, kAxes[i], end);
+		if (!ProbeWorldHull (start, end, &probe))
+			continue;
+
+		const float dist = DistanceVec3 (org, probe.endpos);
+		if (dist < bestDist)
+		{
+			bestDist = dist;
+			*bestTrace = probe;
+			found = true;
+		}
+	}
+
+	return found;
+}
+
+static int ResolveImpactSurface (const float org[3], float clearance, float safeOrg[3], float outNormal[3])
+{
+	static const float kUp[3] = {0.0f, 0.0f, 1.0f};
+	vec3_t             toOrg, viewDir, start, end;
+	trace_t            trace;
+	qboolean           hasHit = false;
+
+	CopyVec3 (org, safeOrg);
+	CopyVec3 (kUp, outNormal);
+
+	if (cl.worldmodel == NULL || cl.worldmodel->hulls[0].clipnodes == NULL)
+		return 0;
+
+	SubVec3 (org, r_origin, toOrg);
+	if (SafeNormalize3 (toOrg, viewDir, kUp) > 1.0f)
+	{
+		ScaleAddVec3 (org, -14.0f, viewDir, start);
+		ScaleAddVec3 (org, 10.0f, viewDir, end);
+		hasHit = ProbeWorldHull (start, end, &trace);
+	}
+
+	if (!hasHit)
+		hasHit = ProbeNearestAxisPlane (org, &trace);
+
+	if (!hasHit)
+		return 0;
+
+	SafeNormalize3 (trace.plane.normal, outNormal, kUp);
+	const float distFromPlane = DotProduct (org, outNormal) - DotProduct (trace.endpos, outNormal);
+	if (distFromPlane < clearance)
+		ScaleAddVec3 (org, clearance - distFromPlane, outNormal, safeOrg);
+
+	return 1;
+}
+
+static QrParticleBurstInfo MakeBaseBurst (const float org[3], const float dir[3], uint32_t cluster,
+                                          QrGpuParticleRenderMode mode, QrGpuParticleFlags flags)
+{
+	QrParticleBurstInfo b = {0};
+
+	SetFloat3 (&b.origin, org[0], org[1], org[2]);
+	SetFloat3 (&b.direction, dir[0], dir[1], dir[2]);
+	b.sizeEndScale = 1.0f;
+	b.material = QR_NO_MATERIAL;
+	b.cluster = cluster;
+	b.renderMode = mode;
+	b.flags = flags;
+	return b;
+}
+
+static void EmitBurstSafe (const QrParticleBurstInfo *burst)
+{
+	if (burst == NULL || burst->count == 0u || vulkan_globals.instance == NULL)
+		return;
+
+	qrSpawnParticleBurst (vulkan_globals.instance, burst);
+}
+
+static uint32_t ResolveBurstCluster (const float safeOrg[3])
+{
+	return (cl.worldmodel != NULL) ? (uint32_t)RT_ParticleClusterAt (safeOrg) : 0u;
+}
+
+static float ResolveExplosionCone (const float org[3], float safeOrg[3], float outDir[3])
+{
+	const int hit = ResolveImpactSurface (org, 3.5f, safeOrg, outDir);
+	return hit ? 1.48f : kPiF;
+}
+
+int R_GpuParticles_Enabled (void)
+{
+	return CVAR_TO_BOOL (new_particles) && CVAR_TO_INT32 (r_particles) != 0 && vulkan_globals.instance != NULL;
+}
+
+void R_GpuParticles_Clear (void)
+{
+	if (vulkan_globals.instance != NULL)
+		qrResetGpuParticles (vulkan_globals.instance);
+}
+
+void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count)
+{
+	vec3_t             safeOrg, surfNormal, sprayDir;
+	float              cone = 0.78f;
+	uint32_t           cluster;
+	QrParticleBurstInfo primary;
+	QrParticleBurstInfo fine;
+
+	(void)color;
+	if (!R_GpuParticles_Enabled ())
+		return;
+
+	ResolveImpactSurface (org, 2.5f, safeOrg, surfNormal);
+	cluster = ResolveBurstCluster (safeOrg);
+
+	if (dir != NULL && SafeNormalize3 (dir, sprayDir, surfNormal) > 0.05f)
+	{
+		sprayDir[2] += 0.25f;
+		SafeNormalize3 (sprayDir, sprayDir, surfNormal);
+	}
+	else
+	{
+		CopyVec3 (surfNormal, sprayDir);
+		cone = 1.25f;
+	}
+
+	const QrGpuParticleFlags flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
+
+	primary = MakeBaseBurst (safeOrg, sprayDir, cluster, QR_GPU_PARTICLE_RENDER_RETRO_SQUARE, flags);
+	primary.coneHalfAngleRadians = cone;
+	primary.count = (uint32_t)CLAMP (14, count * 2, 96);
+	primary.originJitterRadius = 3.5f;
+	primary.speedMin = 75.0f;
+	primary.speedMax = 225.0f;
+	primary.sizeStartMin = 1.8f;
+	primary.sizeStartMax = 3.6f;
+	primary.sizeEndScale = 0.25f;
+	primary.lifetimeMin = 4.5f;
+	primary.lifetimeMax = 8.0f;
+	primary.gravityScale = 1.15f;
+	primary.drag = 0.40f;
+	primary.restitution = 0.22f;
+	primary.friction = 0.78f;
+	SetFloat4 (&primary.colorStart, 0.62f, 0.024f, 0.018f, 1.0f);
+	SetFloat4 (&primary.colorEnd, 0.34f, 0.012f, 0.010f, 0.55f);
+	EmitBurstSafe (&primary);
+
+	fine = primary;
+	fine.coneHalfAngleRadians = cone + 0.25f;
+	fine.count = (uint32_t)CLAMP (8, count, 48);
+	fine.originJitterRadius = 2.5f;
+	fine.speedMin = 120.0f;
+	fine.speedMax = 290.0f;
+	fine.sizeStartMin = 1.1f;
+	fine.sizeStartMax = 2.1f;
+	fine.sizeEndScale = 0.22f;
+	fine.lifetimeMin = 3.0f;
+	fine.lifetimeMax = 5.5f;
+	fine.drag = 0.55f;
+	fine.restitution = 0.18f;
+	fine.friction = 0.82f;
+	SetFloat4 (&fine.colorStart, 0.46f, 0.015f, 0.012f, 1.0f);
+	SetFloat4 (&fine.colorEnd, 0.24f, 0.008f, 0.008f, 0.55f);
+	EmitBurstSafe (&fine);
+}
+
+void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int heavy)
+{
+	static const float kUp[3] = {0.0f, 0.0f, 1.0f};
+	vec3_t             delta, unitDelta, sprayDir;
+	float              len;
+
+	if (!R_GpuParticles_Enabled ())
+		return;
+
+	SubVec3 (end, start, delta);
+	len = SafeNormalize3 (delta, unitDelta, kUp);
+	if (len <= 0.05f)
+		return;
+
+	sprayDir[0] = unitDelta[0] * 0.40f;
+	sprayDir[1] = unitDelta[1] * 0.40f;
+	sprayDir[2] = unitDelta[2] * 0.40f + 0.60f;
+	SafeNormalize3 (sprayDir, sprayDir, kUp);
+
+	const int                steps = CLAMP (1, (int)(len / (heavy ? 8.0f : 14.0f)), 4);
+	const QrGpuParticleFlags flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
+
+	for (int i = 0; i < steps; i++)
+	{
+		vec3_t              subPos;
+		QrParticleBurstInfo burst;
+		const float         t = (steps > 1) ? ((float)i / (float)(steps - 1)) : 0.5f;
+
+		LerpVec3 (start, end, t, subPos);
+		burst = MakeBaseBurst (subPos, sprayDir, ResolveBurstCluster (subPos), QR_GPU_PARTICLE_RENDER_RETRO_SQUARE, flags);
+		burst.coneHalfAngleRadians = 1.20f;
+		burst.count = heavy ? 6u : 3u;
+		burst.originJitterRadius = heavy ? 3.5f : 2.5f;
+		burst.speedMin = 35.0f;
+		burst.speedMax = 135.0f;
+		burst.sizeStartMin = 1.6f;
+		burst.sizeStartMax = 3.2f;
+		burst.sizeEndScale = 0.25f;
+		burst.lifetimeMin = 4.0f;
+		burst.lifetimeMax = 7.5f;
+		burst.gravityScale = 1.15f;
+		burst.drag = 0.35f;
+		burst.restitution = 0.20f;
+		burst.friction = 0.82f;
+		SetFloat4 (&burst.colorStart, 0.56f, 0.020f, 0.015f, 1.0f);
+		SetFloat4 (&burst.colorEnd, 0.30f, 0.010f, 0.008f, 0.55f);
+		EmitBurstSafe (&burst);
+	}
+}
+
+void R_ParticleGunshot (const float org[3], int count)
+{
+	vec3_t safeOrg, surfNormal;
+
+	if (!CVAR_TO_BOOL (new_particles))
+	{
+		vec3_t posCopy;
+		CopyVec3 (org, posCopy);
+		R_RunParticleEffect (posCopy, vec3_origin, 0, count);
+		return;
+	}
+
+	if (!R_GpuParticles_Enabled ())
+		return;
+
+	ResolveImpactSurface (org, 2.5f, safeOrg, surfNormal);
+	const uint32_t cluster = ResolveBurstCluster (safeOrg);
+	const uint32_t pelletScale = (uint32_t)CLAMP (1, (count + 10) / 20, 8);
+
+	QrParticleBurstInfo chips = MakeBaseBurst (
+		safeOrg, surfNormal, cluster, QR_GPU_PARTICLE_RENDER_RETRO_SQUARE,
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT);
+	chips.coneHalfAngleRadians = 0.68f;
+	chips.count = 12u * pelletScale;
+	chips.originJitterRadius = 1.5f;
+	chips.speedMin = 85.0f;
+	chips.speedMax = 235.0f;
+	chips.sizeStartMin = 1.5f;
+	chips.sizeStartMax = 2.8f;
+	chips.sizeEndScale = 0.25f;
+	chips.lifetimeMin = 3.5f;
+	chips.lifetimeMax = 6.5f;
+	chips.gravityScale = 1.18f;
+	chips.drag = 0.42f;
+	chips.restitution = 0.42f;
+	chips.friction = 0.62f;
+	SetFloat4 (&chips.colorStart, 0.64f, 0.59f, 0.50f, 1.0f);
+	SetFloat4 (&chips.colorEnd, 0.42f, 0.39f, 0.34f, 0.55f);
+	EmitBurstSafe (&chips);
+
+	QrParticleBurstInfo sparks = MakeBaseBurst (
+		safeOrg, surfNormal, cluster, QR_GPU_PARTICLE_RENDER_SPARK,
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
+	sparks.coneHalfAngleRadians = 0.55f;
+	sparks.count = 3u * pelletScale;
+	sparks.originJitterRadius = 1.0f;
+	sparks.speedMin = 200.0f;
+	sparks.speedMax = 440.0f;
+	sparks.sizeStartMin = 1.1f;
+	sparks.sizeStartMax = 2.0f;
+	sparks.sizeEndScale = 0.12f;
+	sparks.velocityStretch = 0.032f;
+	sparks.lifetimeMin = 0.20f;
+	sparks.lifetimeMax = 0.52f;
+	sparks.gravityScale = 1.20f;
+	sparks.drag = 0.45f;
+	sparks.restitution = 0.68f;
+	sparks.friction = 0.18f;
+	sparks.emission = 22.0f;
+	SetFloat4 (&sparks.colorStart, 1.0f, 0.88f, 0.55f, 1.0f);
+	SetFloat4 (&sparks.colorEnd, 1.0f, 0.28f, 0.04f, 0.0f);
+	EmitBurstSafe (&sparks);
+}
+
+static void EmitExplosionLayers (const float safeOrg[3], const float dir[3], float cone,
+                                 const QrFloat4D *sparkStart, const QrFloat4D *sparkEnd,
+                                 const QrFloat4D *flashStart, const QrFloat4D *flashEnd)
+{
+	const uint32_t cluster = ResolveBurstCluster (safeOrg);
+
+	QrParticleBurstInfo sparks = MakeBaseBurst (
+		safeOrg, dir, cluster, QR_GPU_PARTICLE_RENDER_SPARK,
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_VECTOR_FIELDS_BIT |
+			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
+	sparks.coneHalfAngleRadians = cone;
+	sparks.count = 140u;
+	sparks.originJitterRadius = 6.0f;
+	sparks.speedMin = 180.0f;
+	sparks.speedMax = 480.0f;
+	sparks.sizeStartMin = 1.8f;
+	sparks.sizeStartMax = 4.0f;
+	sparks.sizeEndScale = 0.15f;
+	sparks.velocityStretch = 0.038f;
+	sparks.lifetimeMin = 0.85f;
+	sparks.lifetimeMax = 2.10f;
+	sparks.gravityScale = 1.15f;
+	sparks.drag = 0.65f;
+	sparks.restitution = 0.58f;
+	sparks.friction = 0.25f;
+	sparks.emission = 34.0f;
+	sparks.colorStart = *sparkStart;
+	sparks.colorEnd = *sparkEnd;
+	EmitBurstSafe (&sparks);
+
+	QrParticleBurstInfo flash = MakeBaseBurst (
+		safeOrg, dir, cluster, QR_GPU_PARTICLE_RENDER_BILLBOARD,
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
+	flash.coneHalfAngleRadians = cone;
+	flash.count = 28u;
+	flash.originJitterRadius = 10.0f;
+	flash.speedMin = 25.0f;
+	flash.speedMax = 115.0f;
+	flash.sizeStartMin = 14.0f;
+	flash.sizeStartMax = 28.0f;
+	flash.sizeEndScale = 1.65f;
+	flash.lifetimeMin = 0.22f;
+	flash.lifetimeMax = 0.52f;
+	flash.gravityScale = -0.25f;
+	flash.drag = 2.4f;
+	flash.restitution = 0.20f;
+	flash.spinSpeed = 2.5f;
+	flash.emission = 20.0f;
+	flash.colorStart = *flashStart;
+	flash.colorEnd = *flashEnd;
+	EmitBurstSafe (&flash);
+}
+
+static void EmitExplosionCinders (const float safeOrg[3], const float dir[3], float cone,
+                                  const QrFloat4D *cinderStart, const QrFloat4D *cinderEnd)
+{
+	QrParticleBurstInfo cinders = MakeBaseBurst (
+		safeOrg, dir, ResolveBurstCluster (safeOrg), QR_GPU_PARTICLE_RENDER_RETRO_SQUARE,
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT);
+
+	cinders.coneHalfAngleRadians = cone;
+	cinders.count = 48u;
+	cinders.originJitterRadius = 5.0f;
+	cinders.speedMin = 90.0f;
+	cinders.speedMax = 280.0f;
+	cinders.sizeStartMin = 1.8f;
+	cinders.sizeStartMax = 3.4f;
+	cinders.sizeEndScale = 0.25f;
+	cinders.lifetimeMin = 2.2f;
+	cinders.lifetimeMax = 4.5f;
+	cinders.gravityScale = 1.25f;
+	cinders.drag = 0.45f;
+	cinders.restitution = 0.40f;
+	cinders.friction = 0.65f;
+	cinders.emission = 8.0f;
+	cinders.colorStart = *cinderStart;
+	cinders.colorEnd = *cinderEnd;
+	EmitBurstSafe (&cinders);
+}
+
+void R_GpuParticles_Explosion (const float org[3])
+{
+	vec3_t          safeOrg, dir;
+	float           cone;
+	const QrFloat4D sparkStart = {{1.0f, 0.78f, 0.30f, 1.0f}};
+	const QrFloat4D sparkEnd = {{1.0f, 0.14f, 0.02f, 0.0f}};
+	const QrFloat4D flashStart = {{1.0f, 0.62f, 0.18f, 0.85f}};
+	const QrFloat4D flashEnd = {{0.90f, 0.12f, 0.01f, 0.0f}};
+	const QrFloat4D cinderStart = {{1.0f, 0.52f, 0.12f, 1.0f}};
+	const QrFloat4D cinderEnd = {{0.25f, 0.05f, 0.01f, 0.55f}};
+
+	if (!R_GpuParticles_Enabled ())
+		return;
+
+	cone = ResolveExplosionCone (org, safeOrg, dir);
+	EmitExplosionLayers (safeOrg, dir, cone, &sparkStart, &sparkEnd, &flashStart, &flashEnd);
+	EmitExplosionCinders (safeOrg, dir, cone, &cinderStart, &cinderEnd);
+}
+
+void R_GpuParticles_TarExplosion (const float org[3])
+{
+	vec3_t          safeOrg, dir;
+	float           cone;
+	const QrFloat4D sparkStart = {{0.95f, 0.42f, 0.90f, 1.0f}};
+	const QrFloat4D sparkEnd = {{0.42f, 0.06f, 0.48f, 0.0f}};
+	const QrFloat4D flashStart = {{0.90f, 0.25f, 0.80f, 0.85f}};
+	const QrFloat4D flashEnd = {{0.35f, 0.04f, 0.42f, 0.0f}};
+	const QrFloat4D cinderStart = {{0.92f, 0.65f, 0.22f, 1.0f}};
+	const QrFloat4D cinderEnd = {{0.35f, 0.06f, 0.40f, 0.55f}};
+
+	if (!R_GpuParticles_Enabled ())
+		return;
+
+	cone = ResolveExplosionCone (org, safeOrg, dir);
+	EmitExplosionLayers (safeOrg, dir, cone, &sparkStart, &sparkEnd, &flashStart, &flashEnd);
+	EmitExplosionCinders (safeOrg, dir, cone, &cinderStart, &cinderEnd);
+}
+
+void R_GpuParticles_ColorExplosion (const float org[3], int colorStart, int colorLength)
+{
+	vec3_t    safeOrg, dir;
+	float     cone;
+	QrFloat4D c0, c1, cFlash0, cFlash1, cCinderEnd;
+
+	if (!R_GpuParticles_Enabled ())
+		return;
+
+	const int span = colorLength > 1 ? colorLength - 1 : 0;
+	PaletteEntryLinear (colorStart, 1.0f, &c0);
+	PaletteEntryLinear (colorStart + span, 0.0f, &c1);
+
+	cFlash0 = c0;
+	cFlash0.data[3] = 0.80f;
+	cFlash1 = c1;
+	cCinderEnd = c1;
+	cCinderEnd.data[3] = 0.55f;
+
+	cone = ResolveExplosionCone (org, safeOrg, dir);
+	EmitExplosionLayers (safeOrg, dir, cone, &c0, &c1, &cFlash0, &cFlash1);
+	EmitExplosionCinders (safeOrg, dir, cone, &c0, &cCinderEnd);
+}

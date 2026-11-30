@@ -74,6 +74,16 @@ void QuakeRelativePowerToMeters(QrFloat3D &color)
     }
 }
 
+void QuakeParticleBurstToMeters(QrParticleBurstInfo &burst)
+{
+    QuakePointToMeters(burst.origin);
+    burst.originJitterRadius *= QR_QUAKE_UNIT_IN_METERS;
+    burst.speedMin *= QR_QUAKE_UNIT_IN_METERS;
+    burst.speedMax *= QR_QUAKE_UNIT_IN_METERS;
+    burst.sizeStartMin *= QR_QUAKE_UNIT_IN_METERS;
+    burst.sizeStartMax *= QR_QUAKE_UNIT_IN_METERS;
+}
+
 void QuakeViewProjectionToMeters(const float source[16], float destination[16])
 {
     for (int column = 0; column < 4; column++)
@@ -240,6 +250,67 @@ extern "C" QrResult QRCONV QR_QuakeUploadParticles(QrInstance instance,
 
     converted.pPoints = points.data();
     return qrUploadParticles(instance, &converted);
+}
+
+extern "C" QrResult QRCONV QR_QuakeSpawnParticleBurst(
+    QrInstance instance, const QrParticleBurstInfo *burstInfo)
+{
+    if (burstInfo == nullptr)
+    {
+        return qrSpawnParticleBurst(instance, burstInfo);
+    }
+
+    QrParticleBurstInfo converted = *burstInfo;
+    QuakeParticleBurstToMeters(converted);
+    return qrSpawnParticleBurst(instance, &converted);
+}
+
+extern "C" QrResult QRCONV QR_QuakeUploadParticleEmitters(
+    QrInstance instance, uint32_t count, const QrParticleEmitterInfo *emitters)
+{
+    if (emitters == nullptr || count == 0)
+    {
+        return qrUploadParticleEmitters(instance, count, emitters);
+    }
+
+    std::vector<QrParticleEmitterInfo> &converted = ThreadScratch<QrParticleEmitterInfo>();
+    converted.assign(emitters, emitters + count);
+    for (QrParticleEmitterInfo &emitter : converted)
+    {
+        QuakeParticleBurstToMeters(emitter.burst);
+    }
+    return qrUploadParticleEmitters(instance, count, converted.data());
+}
+
+extern "C" QrResult QRCONV QR_QuakeSetVectorFieldVolumes(
+    QrInstance instance, uint32_t count, const QrVectorFieldVolume *volumes)
+{
+    if (volumes == nullptr || count == 0)
+    {
+        return qrSetVectorFieldVolumes(instance, count, volumes);
+    }
+
+    const uint32_t maxVolumes = static_cast<uint32_t>(QR_MAX_VECTOR_FIELD_VOLUMES);
+    const uint32_t capped = (count < maxVolumes) ? count : maxVolumes;
+    std::vector<QrVectorFieldVolume> &converted = ThreadScratch<QrVectorFieldVolume>();
+    converted.assign(volumes, volumes + capped);
+
+    for (QrVectorFieldVolume &volume : converted)
+    {
+        for (int row = 0; row < 3; row++)
+        {
+            for (int col = 0; col < 4; col++)
+            {
+                volume.worldFromLocal.matrix[row][col] *= QR_QUAKE_UNIT_IN_METERS;
+            }
+        }
+        volume.intensity *= QR_QUAKE_UNIT_IN_METERS;
+        volume.maxSpeed *= QR_QUAKE_UNIT_IN_METERS;
+        volume.curlFrequency *= kQuakeUnitsPerMeter;
+        volume.curlScrollSpeed *= QR_QUAKE_UNIT_IN_METERS;
+    }
+
+    return qrSetVectorFieldVolumes(instance, capped, converted.data());
 }
 
 extern "C" QrResult QRCONV QR_QuakeUploadDecal(QrInstance instance, const QrDecalUploadInfo *uploadInfo)
