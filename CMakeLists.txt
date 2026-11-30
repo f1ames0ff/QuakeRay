@@ -405,6 +405,8 @@ set(CORE_SOURCES
     Quake/rt_light_admit.c
     Quake/rt_material.c
     Quake/rt_lights.c
+    Quake/rt_distortions.c
+    Quake/rt_weapon_fx.c
     Quake/rt_pkz.c
     Quake/rt_stats_gui.c
     Quake/qr_editor.c

@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "bgmusic.h"
 #include "tasks.h"
 #include "qr_editor.h"
+#include "rt_weapon_fx.h"
 #include <setjmp.h>
 
 /*
@@ -1010,6 +1011,7 @@ void _Host_Frame (double time)
 
 	double prof_particles = RT_Prof_Begin ();
 	CL_RunParticles (); // johnfitz -- seperated from rendering
+	RT_WeaponFX_Update ();
 	R_SmokeUpdate ();
 	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof_particles);
 

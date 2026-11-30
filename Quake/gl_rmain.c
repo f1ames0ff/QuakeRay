@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "tasks.h"
 #include "atomics.h"
 #include "rt_lights.h"
+#include "rt_distortions.h"
 
 // The editor's GUI depends on this task when tasks are on (see gl_screen.c).
 task_handle_t rt_editor_draw_done_task = INVALID_TASK_HANDLE;
@@ -41,6 +42,8 @@ mplane_t frustum[4];
 
 QrMediaType rt_cameramedia = QR_MEDIA_TYPE_VACUUM;
 qboolean    rt_lavaeffects = false;
+extern cvar_t rt_waterdrops;
+extern cvar_t rt_waterdrops_duration;
 
 // johnfitz -- rendering statistics
 atomic_uint32_t rs_brushpolys, rs_aliaspolys, rs_skypolys, rs_particles;
@@ -752,6 +755,72 @@ void RT_DlightSpot_f (void)
 	Con_Printf ("dlightspot: outer %.1f deg, inner %.1f deg, %.0f units ahead, strength %.2f\n", outerDeg, innerDeg, dist, strength);
 }
 
+static void R_UpdateLiquidPulse (int contents, qboolean forced)
+{
+	const float liquid_target = (!forced && !QR_Editor_Active () &&
+	                             (contents == CONTENTS_WATER || contents == CONTENTS_LAVA || contents == CONTENTS_SLIME))
+	                                ? 1.0f
+	                                : 0.0f;
+	const float liquid_rate = (liquid_target > rt_ef_liquid_pulse) ? 0.15f : 0.25f;
+	rt_ef_liquid_pulse += (liquid_target - rt_ef_liquid_pulse) * CLAMP (0.0f, host_frametime / liquid_rate, 1.0f);
+}
+
+static int R_ResolveWaterDropsMedia (int contents, qboolean forced)
+{
+	if (forced || QR_Editor_Active ())
+	{
+		return 0;
+	}
+	if (contents == CONTENTS_WATER)
+	{
+		return 1;
+	}
+	return (contents == CONTENTS_SLIME) ? 2 : 0;
+}
+
+static void R_UpdateWaterDropsState (int contents, qboolean forced)
+{
+	const int      current_waterdrops_media = R_ResolveWaterDropsMedia (contents, forced);
+	const qboolean drops_frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
+
+	if (!CVAR_TO_BOOL (rt_waterdrops))
+	{
+		rt_waterdrops_wetness = 0.0f;
+		rt_waterdrops_elapsed = 0.0f;
+		rt_waterdrops_prev_media = 0;
+		return;
+	}
+	if (current_waterdrops_media != 0)
+	{
+		rt_waterdrops_wetness = 0.0f;
+		rt_waterdrops_elapsed = 0.0f;
+		rt_waterdrops_is_slime = (current_waterdrops_media == 2);
+		rt_waterdrops_prev_media = current_waterdrops_media;
+		return;
+	}
+	if (rt_waterdrops_prev_media != 0)
+	{
+		RT_TriggerWaterDrops (rt_waterdrops_prev_media == 2);
+		rt_waterdrops_prev_media = 0;
+	}
+	if (rt_waterdrops_wetness > 0.0f && !drops_frozen)
+	{
+		const float duration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_waterdrops_duration), 12.0f);
+		rt_waterdrops_elapsed += (float)host_frametime;
+		if (rt_waterdrops_elapsed >= duration)
+		{
+			rt_waterdrops_wetness = 0.0f;
+			rt_waterdrops_elapsed = 0.0f;
+		}
+		else
+		{
+			const float t = CLAMP (0.0f, rt_waterdrops_elapsed / duration, 1.0f);
+			const float u = CLAMP (0.0f, (t - 0.15f) / 0.85f, 1.0f);
+			rt_waterdrops_wetness = 1.0f - (u * u * (3.0f - 2.0f * u));
+		}
+	}
+}
+
 /*
 ===============
 R_SetupViewBeforeMark
@@ -813,12 +882,8 @@ void R_SetupViewBeforeMark (void *unused)
 			rt_lavaeffects = false;
 		}
 
-		const float liquid_target = (!forced && !QR_Editor_Active () &&
-									 (contents == CONTENTS_WATER || contents == CONTENTS_LAVA || contents == CONTENTS_SLIME)) ?
-										1.0f :
-										0.0f;
-		const float liquid_rate = (liquid_target > rt_ef_liquid_pulse) ? 0.15f : 0.25f;
-		rt_ef_liquid_pulse += (liquid_target - rt_ef_liquid_pulse) * CLAMP (0.0f, host_frametime / liquid_rate, 1.0f);
+		R_UpdateLiquidPulse (contents, forced);
+		R_UpdateWaterDropsState (contents, forced);
 
 		if (rt_cameramedia != QR_MEDIA_TYPE_VACUUM && CVAR_TO_INT32 (r_waterwarp) == 2)
 		{
@@ -1377,6 +1442,7 @@ static void R_DrawViewModelTask (void *unused)
 	prof_start = RT_Prof_Begin ();
 	RT_UploadAllTeleports (); // RT
 	RT_Prof_End (RT_PROF_TELEPORTS, prof_start);
+	RT_Distortion_UploadFrame ();
 	qrUploadLanePop (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_VIEWMODEL, prof_task);

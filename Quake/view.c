@@ -83,6 +83,17 @@ float rt_ef_lowhealth_pulse;
 float rt_ef_liquid_pulse;
 float rt_ef_pickup_pulse;
 float rt_ef_suit_pulse;
+float    rt_waterdrops_wetness = 0.0f;
+float    rt_waterdrops_elapsed = 0.0f;
+qboolean rt_waterdrops_is_slime = false;
+int      rt_waterdrops_prev_media = 0;
+
+void RT_TriggerWaterDrops (qboolean is_slime)
+{
+	rt_waterdrops_wetness = 1.0f;
+	rt_waterdrops_elapsed = 0.0f;
+	rt_waterdrops_is_slime = is_slime;
+}
 
 extern int in_forward, in_forward2, in_back;
 
@@ -538,7 +549,7 @@ static void V_UpdateBlend (void)
 	const float lowhealth_time = (lowhealth_target > rt_ef_lowhealth_pulse) ? 0.4f : 0.8f;
 	rt_ef_lowhealth_pulse += (lowhealth_target - rt_ef_lowhealth_pulse) * CLAMP (0.0f, host_frametime / lowhealth_time, 1.0f);
 
-	rt_ef_pickup_pulse -= host_frametime * 3.4f;
+	rt_ef_pickup_pulse -= host_frametime * 2.1f;
 	if (rt_ef_pickup_pulse <= 0)
 		rt_ef_pickup_pulse = 0;
 

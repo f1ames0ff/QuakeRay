@@ -148,6 +148,10 @@ void CL_ClearState (void)
 	rt_ef_liquid_pulse = 0;
 	rt_ef_pickup_pulse = 0;
 	rt_ef_suit_pulse = 0;
+	rt_waterdrops_wetness = 0.0f;
+	rt_waterdrops_elapsed = 0.0f;
+	rt_waterdrops_is_slime = false;
+	rt_waterdrops_prev_media = 0;
 
 	// johnfitz -- cl_entities is now dynamically allocated
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
@@ -217,6 +221,10 @@ void CL_Disconnect (void)
 	rt_ef_liquid_pulse = 0;
 	rt_ef_pickup_pulse = 0;
 	rt_ef_suit_pulse = 0;
+	rt_waterdrops_wetness = 0.0f;
+	rt_waterdrops_elapsed = 0.0f;
+	rt_waterdrops_is_slime = false;
+	rt_waterdrops_prev_media = 0;
 }
 
 void CL_Disconnect_f (void)
