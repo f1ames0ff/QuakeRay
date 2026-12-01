@@ -103,6 +103,26 @@ QrResult QRCONV qrUploadParticles(QrInstance, const QrParticleUploadInfo *)
     return QR_SUCCESS;
 }
 
+QrResult QRCONV qrSpawnParticleBurst(QrInstance, const QrParticleBurstInfo *)
+{
+    return QR_SUCCESS;
+}
+
+QrResult QRCONV qrUploadParticleEmitters(QrInstance, uint32_t, const QrParticleEmitterInfo *)
+{
+    return QR_SUCCESS;
+}
+
+QrResult QRCONV qrSetVectorFieldVolumes(QrInstance, uint32_t, const QrVectorFieldVolume *)
+{
+    return QR_SUCCESS;
+}
+
+QrResult QRCONV qrUploadDistortions(QrInstance, uint32_t, const QrDistortionPrimitive *)
+{
+    return QR_SUCCESS;
+}
+
 QrResult QRCONV qrUploadDecal(QrInstance, const QrDecalUploadInfo *)
 {
     return QR_SUCCESS;

@@ -208,6 +208,11 @@ static void R_CreateSpriteVertices (entity_t *e, mspriteframe_t *frame, QrVertex
 R_DrawSpriteModel -- johnfitz -- rewritten: now supports all orientations
 =================
 */
+static qboolean R_SpriteNeedsAlphaTest (const gltexture_t *tx)
+{
+	return tx && !tx->rtopaquealpha && tx->source_format == SRC_INDEXED && (tx->flags & TEXPREF_ALPHA);
+}
+
 static void R_FillSpriteRasterInfo (QrRasterizedGeometryUploadInfo *info, const gltexture_t *tx, qboolean is_decal)
 {
 	const uint32_t uv_flag = RT_UV_TRANSFORM_ACTIVE (tx) ? QR_RASTERIZED_GEOMETRY_STATE_TEXCOORD_TRANSFORM : 0;
@@ -225,10 +230,12 @@ static void R_FillSpriteRasterInfo (QrRasterizedGeometryUploadInfo *info, const 
 	}
 
 	const uint32_t proxy_flag = is_decal ? 0 : QR_RASTERIZED_GEOMETRY_STATE_PARTICLE_SPRITE;
+	const uint32_t alpha_flag = R_SpriteNeedsAlphaTest (tx) ? QR_RASTERIZED_GEOMETRY_STATE_ALPHA_TEST : 0;
 	info->pipelineState =
 		QR_RASTERIZED_GEOMETRY_STATE_BLEND_ENABLE |
 		QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
 		proxy_flag |
+		alpha_flag |
 		uv_flag;
 
 	if (tx && tx->rtopaquealpha)

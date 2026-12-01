@@ -755,6 +755,43 @@ qboolean RT_AllowFakeLights (void)
 	return !CVAR_TO_BOOL (rt_materials_only) && CVAR_TO_FLOAT (rt_truelight) < 2;
 }
 
+int RT_GetFlameElightOrigins (vec3_t *out_origins, uint8_t *out_large, int max_count)
+{
+	if (out_origins == NULL || max_count <= 0)
+	{
+		return 0;
+	}
+
+	int count = 0;
+	for (int i = 0; i < rt_elights_count && count < max_count; i++)
+	{
+		const rt_elight_t *src = &rt_elights[i];
+		if (!src->classname[0])
+		{
+			continue;
+		}
+		if (strstr (src->classname, "torch") == NULL && strstr (src->classname, "flame") == NULL)
+		{
+			continue;
+		}
+
+		VectorCopy (src->origin, out_origins[count]);
+		out_origins[count][2] += (src->state & STRUCT_STATE_FOUND_APPLY_OFFSET) ? 8.0f : 4.0f;
+
+		if (out_large != NULL)
+		{
+			out_large[count] = (strstr (src->classname, "large") != NULL ||
+			                    strstr (src->classname, "braz") != NULL ||
+			                    strstr (src->classname, "pyre") != NULL)
+			                       ? 1u
+			                       : 0u;
+		}
+		count++;
+	}
+
+	return count;
+}
+
 void RT_BuildStyledLightIndex (void)
 {
 	int starts[MAX_LIGHTSTYLES + 1];

@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // cl_tent.c -- client side temporary entities
 
 #include "quakedef.h"
+#include "rt_distortions.h"
 
 int      num_temp_entities;
 entity_t cl_temp_entities[MAX_TEMP_ENTITIES];
@@ -52,6 +53,25 @@ void CL_InitTEnts (void)
 	cl_sfx_r_exp3 = S_PrecacheSound ("weapons/r_exp3.wav");
 }
 
+#ifdef PSET_SCRIPT
+static void CL_SpawnBeamImpact (const char *impactname, vec3_t start, vec3_t end)
+{
+	vec3_t beamDir, extra, impact, normal;
+
+	VectorSubtract (end, start, beamDir);
+	if (VectorNormalize (beamDir) <= 1e-4f)
+		return;
+	VectorMA (end, 8.0f, beamDir, extra);
+	if (CL_TraceLine (start, extra, impact, normal, NULL) >= 1.0f)
+		return;
+
+	if (CVAR_TO_BOOL (new_particles) && impactname != NULL && !strncmp (impactname, "TE_LIGHTNING", 12))
+		R_GpuParticles_LightningImpact (impact, normal);
+	else
+		PScript_RunParticleEffectTypeString (impact, normal, 1, impactname);
+}
+#endif
+
 /*
 =================
 CL_ParseBeam
@@ -63,14 +83,7 @@ void CL_UpdateBeam (qmodel_t *m, const char *trailname, const char *impactname, 
 	int     i;
 
 #ifdef PSET_SCRIPT
-	{
-		vec3_t normal, extra, impact;
-		VectorSubtract (end, start, normal);
-		VectorNormalize (normal);
-		VectorMA (end, 4, normal, extra); // extend the end-point by four
-		if (CL_TraceLine (start, extra, impact, normal, NULL) < 1)
-			PScript_RunParticleEffectTypeString (impact, normal, 1, impactname);
-	}
+	CL_SpawnBeamImpact (impactname, start, end);
 #endif
 
 	// override any beam with the same entity
@@ -126,6 +139,73 @@ static void CL_ParseBeam (qmodel_t *m, const char *trailname, const char *impact
 	CL_UpdateBeam (m, trailname, impactname, ent, start, end);
 }
 
+static void CL_PlaySpikeRicochetSound (vec3_t pos)
+{
+	if (rand () % 5)
+	{
+		S_StartSound (-1, 0, cl_sfx_tink1, pos, 1, 1);
+		return;
+	}
+	{
+		const int rnd = rand () & 3;
+		if (rnd == 1)
+			S_StartSound (-1, 0, cl_sfx_ric1, pos, 1, 1);
+		else if (rnd == 2)
+			S_StartSound (-1, 0, cl_sfx_ric2, pos, 1, 1);
+		else
+			S_StartSound (-1, 0, cl_sfx_ric3, pos, 1, 1);
+	}
+}
+
+static void CL_SpawnTEntSpike (vec3_t pos, qboolean super_spike)
+{
+	if (CVAR_TO_BOOL (new_particles))
+		R_GpuParticles_SpikeImpact (pos, super_spike ? 1 : 0);
+	else if (PScript_RunParticleEffectTypeString (pos, NULL, 1, super_spike ? "TE_SUPERSPIKE" : "TE_SPIKE"))
+		R_RunParticleEffect (pos, vec3_origin, 0, super_spike ? 20 : 10);
+	CL_PlaySpikeRicochetSound (pos);
+}
+
+static void CL_SpawnTEntGunshot (vec3_t pos, int count)
+{
+	if (CVAR_TO_BOOL (new_particles))
+		R_ParticleGunshot (pos, count);
+	else if (PScript_RunParticleEffectTypeString (pos, NULL, count, "TE_GUNSHOT"))
+		R_RunParticleEffect (pos, vec3_origin, 0, count);
+}
+
+static void CL_SpawnTEntExplosion (vec3_t pos)
+{
+	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_EXPLOSION"))
+		R_ParticleExplosion (pos);
+	RT_Distortion_SpawnShockwave (pos, 210.0f, 0.54f, 1.85f);
+	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
+}
+
+static void CL_SpawnTEntTarExplosion (vec3_t pos)
+{
+	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_TAREXPLOSION"))
+		R_BlobExplosion (pos);
+	RT_Distortion_SpawnShockwave (pos, 238.0f, 0.62f, 1.85f);
+	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
+}
+
+static void CL_SpawnTEntColorExplosion (vec3_t pos, int colorStart, int colorLength)
+{
+	dlight_t *dl;
+
+	if (CVAR_TO_BOOL (new_particles) ||
+	    PScript_RunParticleEffectTypeString (pos, NULL, 1, va ("TE_EXPLOSION2_%i_%i", colorStart, colorLength)))
+		R_ParticleExplosion2 (pos, colorStart, colorLength);
+	RT_Distortion_SpawnShockwave (pos, 210.0f, 0.54f, 1.85f);
+	dl = CL_AllocDlight (0);
+	VectorCopy (pos, dl->origin);
+	dl->radius = 350;
+	dl->die = cl.time + 0.5;
+	dl->decay = 300;
+	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
+}
+
 /*
 =================
 CL_ParseTEnt
@@ -133,11 +213,10 @@ CL_ParseTEnt
 */
 void CL_ParseTEnt (void)
 {
-	int       type;
-	vec3_t    pos;
-	dlight_t *dl;
-	int       rnd;
-	int       colorStart, colorLength;
+	int    type;
+	vec3_t pos;
+	int    rnd;
+	int    colorStart, colorLength;
 
 	type = MSG_ReadByte ();
 	switch (type)
@@ -164,40 +243,13 @@ void CL_ParseTEnt (void)
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
-		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_SPIKE"))
-			R_RunParticleEffect (pos, vec3_origin, 0, 10);
-		if (rand () % 5)
-			S_StartSound (-1, 0, cl_sfx_tink1, pos, 1, 1);
-		else
-		{
-			rnd = rand () & 3;
-			if (rnd == 1)
-				S_StartSound (-1, 0, cl_sfx_ric1, pos, 1, 1);
-			else if (rnd == 2)
-				S_StartSound (-1, 0, cl_sfx_ric2, pos, 1, 1);
-			else
-				S_StartSound (-1, 0, cl_sfx_ric3, pos, 1, 1);
-		}
+		CL_SpawnTEntSpike (pos, false);
 		break;
 	case TE_SUPERSPIKE: // super spike hitting wall
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
-		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_SUPERSPIKE"))
-			R_RunParticleEffect (pos, vec3_origin, 0, 20);
-
-		if (rand () % 5)
-			S_StartSound (-1, 0, cl_sfx_tink1, pos, 1, 1);
-		else
-		{
-			rnd = rand () & 3;
-			if (rnd == 1)
-				S_StartSound (-1, 0, cl_sfx_ric1, pos, 1, 1);
-			else if (rnd == 2)
-				S_StartSound (-1, 0, cl_sfx_ric2, pos, 1, 1);
-			else
-				S_StartSound (-1, 0, cl_sfx_ric3, pos, 1, 1);
-		}
+		CL_SpawnTEntSpike (pos, true);
 		break;
 
 	case TE_GUNSHOT: // bullet hitting wall
@@ -205,27 +257,21 @@ void CL_ParseTEnt (void)
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
-		if (PScript_RunParticleEffectTypeString (pos, NULL, rnd, "TE_GUNSHOT"))
-			R_RunParticleEffect (pos, vec3_origin, 0, rnd);
+		CL_SpawnTEntGunshot (pos, rnd);
 		break;
 
 	case TE_EXPLOSION: // rocket explosion
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
-		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_EXPLOSION"))
-			R_ParticleExplosion (pos);
-		S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
+		CL_SpawnTEntExplosion (pos);
 		break;
 
 	case TE_TAREXPLOSION: // tarbaby explosion
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
-		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_TAREXPLOSION"))
-			R_BlobExplosion (pos);
-
-		S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
+		CL_SpawnTEntTarExplosion (pos);
 		break;
 
 	case TE_LIGHTNING1: // lightning bolts
@@ -252,6 +298,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_LAVASPLASH"))
 			R_LavaSplash (pos);
+		RT_Distortion_SpawnShockwave (pos, 182.0f, 0.55f, 1.00f);
 		break;
 
 	case TE_TELEPORT:
@@ -260,6 +307,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_TELEPORT"))
 			R_TeleportSplash (pos);
+		RT_Distortion_SpawnVortex (pos, 84.0f, 0.80f, 1.45f);
 		break;
 
 	case TE_EXPLOSION2: // color mapped explosion
@@ -268,14 +316,7 @@ void CL_ParseTEnt (void)
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
 		colorStart = MSG_ReadByte ();
 		colorLength = MSG_ReadByte ();
-		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, va ("TE_EXPLOSION2_%i_%i", colorStart, colorLength)))
-			R_ParticleExplosion2 (pos, colorStart, colorLength);
-		dl = CL_AllocDlight (0);
-		VectorCopy (pos, dl->origin);
-		dl->radius = 350;
-		dl->die = cl.time + 0.5;
-		dl->decay = 300;
-		S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
+		CL_SpawnTEntColorExplosion (pos, colorStart, colorLength);
 		break;
 
 	case TEDP_PARTICLERAIN:

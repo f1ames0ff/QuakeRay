@@ -24,6 +24,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define _QUAKE_RENDER_H
 
 #include "tasks.h"
+#include "r_gpu_part.h"
+
+extern cvar_t new_particles;
+extern cvar_t new_blood;
 
 // refresh.h -- public interface to refresh functions
 
@@ -179,6 +183,8 @@ float R_SmokeTrailScale (const char *modelName, int trailType);
 void R_SmokeTrail (const vec3_t start, const vec3_t end, float sizeScale);
 void R_SmokeUpdate (void);
 void R_DrawSmoke (cb_context_t *cbx);
+void R_SmokeSpawnBarrelWisp (const vec3_t org, const vec3_t vel, float size, float growth, float lifetime, float alpha);
+int  R_SmokeGetMode (void);
 void R_EntityParticles (entity_t *ent);
 void R_BlobExplosion (vec3_t org);
 void R_ParticleExplosion (vec3_t org);

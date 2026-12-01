@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "rt_lights.h"
+#include "rt_weapon_fx.h"
 
 extern cvar_t r_lerpmodels, r_lerpmove; // johnfitz
 extern cvar_t scr_fov;
@@ -472,6 +473,87 @@ static float RT_AliasModelLightSize(const aliashdr_t *paliashdr, const lerpdata_
     return QUAKEUNIT_TO_METRIC(0.5f * sqrtf(size[0] * size[0] + size[1] * size[1] + size[2] * size[2]));
 }
 
+static void R_AliasTracePoseCache (entity_t *e, const aliashdr_t *paliashdr, const lerpdata_t *lerpdata, float blend)
+{
+    if (rt_upload_trace.value == 0)
+        return;
+
+    /* Sizing probe: an alias upload can reuse the previous frame's vertices only when it
+       uploads the raw pose block (no lerp, no forced cluster) and that block did not move
+       since the previous draw of the same entity. */
+    static THREAD_LOCAL rt_alias_posecache_t stride_posecache[RT_ALIAS_POSECACHE_SIZE];
+    const qboolean pose_static = (blend < FLT_EPSILON);
+    const size_t   slot = ((size_t)e / sizeof (void *)) & (RT_ALIAS_POSECACHE_SIZE - 1);
+    rt_alias_posecache_t *ce = &stride_posecache[slot];
+    const qboolean repeat = pose_static && ce->was_static && ce->ent == e && ce->model == e->model && ce->pose1 == lerpdata->pose1;
+
+    Atomic_AddUInt32 (&rs_alias_pose_draws, 1);
+    if (pose_static)
+        Atomic_AddUInt32 (&rs_alias_pose_static, 1);
+    if (repeat)
+        Atomic_AddUInt32 (&rs_alias_pose_repeat, 1);
+
+    ce->ent = e;
+    ce->model = e->model;
+    ce->pose1 = lerpdata->pose1;
+    ce->was_static = pose_static;
+}
+
+static void R_AliasCaptureViewmodelMuzzle (qboolean isfirstperson, const qmodel_t *model, const aliashdr_t *paliashdr,
+                                           const QrTransform *transform)
+{
+    if (isfirstperson)
+        RT_WeaponFX_CaptureViewmodelMuzzle (model, paliashdr, transform);
+}
+
+static void R_AliasApplyWeaponHeat (qboolean isfirstperson, const qmodel_t *model, const aliashdr_t *paliashdr,
+                                    int numverts, int firstvert, const QrVertex **verts, QrGeometryUploadFlags *flags)
+{
+    const QrVertex *heated_verts = NULL;
+    if (isfirstperson &&
+        RT_WeaponFX_BuildHeatedVertices (model, paliashdr, *verts, numverts, firstvert, &heated_verts))
+    {
+        *verts = heated_verts;
+        *flags |= QR_GEOMETRY_UPLOAD_VERTEX_EMISSION_BIT;
+    }
+}
+
+static void R_UpdateViewmodelDepthBounds (qboolean isfirstperson, const QrVertex *vertices, int numverts,
+                                          const QrTransform *transform)
+{
+    if (!isfirstperson)
+        return;
+
+    float minDepth = 1e30f;
+    float maxDepth = -1e30f;
+
+    for (int v = 0; v < numverts; v++)
+    {
+        const float *position = vertices[v].position;
+        const float  world[3] = {
+            transform->matrix[0][0] * position[0] + transform->matrix[0][1] * position[1] +
+                transform->matrix[0][2] * position[2] + transform->matrix[0][3],
+            transform->matrix[1][0] * position[0] + transform->matrix[1][1] * position[1] +
+                transform->matrix[1][2] * position[2] + transform->matrix[1][3],
+            transform->matrix[2][0] * position[0] + transform->matrix[2][1] * position[1] +
+                transform->matrix[2][2] * position[2] + transform->matrix[2][3],
+        };
+        const float depth = (world[0] - r_refdef.vieworg[0]) * vpn[0] + (world[1] - r_refdef.vieworg[1]) * vpn[1] +
+                            (world[2] - r_refdef.vieworg[2]) * vpn[2];
+
+        if (depth < minDepth)
+            minDepth = depth;
+        if (depth > maxDepth)
+            maxDepth = depth;
+    }
+
+    if (maxDepth > minDepth)
+    {
+        rt_viewmodel_depth_near = minDepth;
+        rt_viewmodel_depth_far = maxDepth;
+    }
+}
+
 static void GL_DrawAliasFrame(
     cb_context_t* cbx, entity_t* e, aliashdr_t* paliashdr, lerpdata_t lerpdata, gltexture_t* tx, float entity_alpha,
     qboolean alphatest, int entuniqueid)
@@ -489,29 +571,7 @@ static void GL_DrawAliasFrame(
 
     int cluster = RT_ResolvePointCluster (lerpdata.origin);
 
-    if (rt_upload_trace.value != 0)
-    {
-        /* Sizing probe: an alias upload can reuse the previous frame's vertices only when it
-           uploads the raw pose block (no lerp, no forced cluster) and that block did not move
-           since the previous draw of the same entity. */
-
-        static THREAD_LOCAL rt_alias_posecache_t stride_posecache[RT_ALIAS_POSECACHE_SIZE];
-        const qboolean pose_static = (blend < FLT_EPSILON);
-        const size_t   slot = ((size_t)e / sizeof (void *)) & (RT_ALIAS_POSECACHE_SIZE - 1);
-        rt_alias_posecache_t *ce = &stride_posecache[slot];
-        const qboolean repeat = pose_static && ce->was_static && ce->ent == e && ce->model == e->model && ce->pose1 == lerpdata.pose1;
-
-        Atomic_AddUInt32 (&rs_alias_pose_draws, 1);
-        if (pose_static)
-            Atomic_AddUInt32 (&rs_alias_pose_static, 1);
-        if (repeat)
-            Atomic_AddUInt32 (&rs_alias_pose_repeat, 1);
-
-        ce->ent = e;
-        ce->model = e->model;
-        ce->pose1 = lerpdata.pose1;
-        ce->was_static = pose_static;
-    }
+    R_AliasTracePoseCache (e, paliashdr, &lerpdata, blend);
 
     /* The transform is the one the geometry upload below uses, so the light of the model stands
        exactly where the model is drawn. The light reads the model's own per-pose vertices, not
@@ -530,6 +590,8 @@ static void GL_DrawAliasFrame(
        and the dlight below. */
     const double prof_lights = RT_Prof_Begin ();
     qboolean dtal_qualifies = false;
+
+    R_AliasCaptureViewmodelMuzzle (isfirstperson, e->model, paliashdr, &transform);
 
     if (!isfirstperson)
         RT_AddAliasEmissiveLights (e->model, tx, RT_GetAliasModelUniqueId (entuniqueid),
@@ -605,14 +667,20 @@ else
 		qboolean is_watermat = tx && tx->rtwater;
 		qboolean exact_normals = tx ? tx->rtexactnormals : 0;
 
+		const QrVertex       *alias_verts = GetPoseVertices (e->model, paliashdr, lerpdata.pose1, lerpdata.pose2, blend, 0);
+		QrGeometryUploadFlags alias_flags =
+		    (is_invis ? QR_GEOMETRY_UPLOAD_IGNORE_REFRACT_AFTER_REFRACT_BIT : 0) |
+		    (tx && tx->rtalphatest ? QR_GEOMETRY_UPLOAD_ALPHA_TRANSMISSION_BIT : 0) |
+		    (is_glass && alphatest ? QR_GEOMETRY_UPLOAD_GLASS_CUTOUT_BIT : 0) |
+		    (RT_UV_TRANSFORM_ACTIVE (tx) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
+		    (exact_normals ? QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT : 0);
+
+		R_AliasApplyWeaponHeat (isfirstperson, e->model, paliashdr, paliashdr->numverts_vbo, 0,
+		                        &alias_verts, &alias_flags);
+
 		QrGeometryUploadInfo info = {
 			.uniqueID = RT_GetAliasModelUniqueId (entuniqueid),
-			.flags =
-			    (is_invis ? QR_GEOMETRY_UPLOAD_IGNORE_REFRACT_AFTER_REFRACT_BIT : 0) |
-			    (tx && tx->rtalphatest ? QR_GEOMETRY_UPLOAD_ALPHA_TRANSMISSION_BIT : 0) |
-			    (is_glass && alphatest ? QR_GEOMETRY_UPLOAD_GLASS_CUTOUT_BIT : 0) |
-			    (RT_UV_TRANSFORM_ACTIVE (tx) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
-			    (exact_normals ? QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT : 0),
+			.flags = alias_flags,
 			.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
 			.passThroughType =
 			    is_invis ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
@@ -627,7 +695,7 @@ else
 		        isviewer ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON_VIEWER :
 		        QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
 			.vertexCount = paliashdr->numverts_vbo,
-			.pVertices = GetPoseVertices (e->model, paliashdr, lerpdata.pose1, lerpdata.pose2, blend, 0),
+			.pVertices = alias_verts,
 			.indexCount = paliashdr->numindexes,
 			.pIndices = e->model->rtindices,
 			.layerColors = {RT_COLOR_WHITE, {is_glass && tx ? tx->rtglasscolor[0] : 0.0f, is_glass && tx ? tx->rtglasscolor[1] : 0.0f, is_glass && tx ? tx->rtglasscolor[2] : 0.0f, 0.0f},
@@ -690,37 +758,8 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 	vertices = GetPoseVertices (e->model, paliashdr, lerpdata.pose1, lerpdata.pose2, blend, 0);
 	transform = RT_GetAliasModelTransform (paliashdr, &lerpdata, isfirstperson, e->model);
 
-	if (isfirstperson)
-	{
-		float minDepth = 1e30f;
-		float maxDepth = -1e30f;
-
-		for (int v = 0; v < paliashdr->numverts_vbo; v++)
-		{
-			const float *position = vertices[v].position;
-			const float  world[3] = {
-			    transform.matrix[0][0] * position[0] + transform.matrix[0][1] * position[1] +
-			        transform.matrix[0][2] * position[2] + transform.matrix[0][3],
-			    transform.matrix[1][0] * position[0] + transform.matrix[1][1] * position[1] +
-			        transform.matrix[1][2] * position[2] + transform.matrix[1][3],
-			    transform.matrix[2][0] * position[0] + transform.matrix[2][1] * position[1] +
-			        transform.matrix[2][2] * position[2] + transform.matrix[2][3],
-			};
-			const float depth = (world[0] - r_refdef.vieworg[0]) * vpn[0] + (world[1] - r_refdef.vieworg[1]) * vpn[1] +
-			                    (world[2] - r_refdef.vieworg[2]) * vpn[2];
-
-			if (depth < minDepth)
-				minDepth = depth;
-			if (depth > maxDepth)
-				maxDepth = depth;
-		}
-
-		if (maxDepth > minDepth)
-		{
-			rt_viewmodel_depth_near = minDepth;
-			rt_viewmodel_depth_far = maxDepth;
-		}
-	}
+	R_AliasCaptureViewmodelMuzzle (isfirstperson, e->model, paliashdr, &transform);
+	R_UpdateViewmodelDepthBounds (isfirstperson, vertices, paliashdr->numverts_vbo, &transform);
 
 	baseid = RT_GetAliasModelUniqueId (entuniqueid);
 
@@ -780,14 +819,20 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 			qboolean is_watermat = tx && tx->rtwater;
 			qboolean exact_normals = tx ? tx->rtexactnormals : 0;
 
+			const QrVertex       *surf_verts = vertices + surf->firstvertex_vbo;
+			QrGeometryUploadFlags surf_flags =
+			    (is_invis ? QR_GEOMETRY_UPLOAD_IGNORE_REFRACT_AFTER_REFRACT_BIT : 0) |
+			    ((tx && tx->rtalphatest) ? QR_GEOMETRY_UPLOAD_ALPHA_TRANSMISSION_BIT : 0) |
+			    (is_glass && alphatest ? QR_GEOMETRY_UPLOAD_GLASS_CUTOUT_BIT : 0) |
+			    (RT_UV_TRANSFORM_ACTIVE (tx) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
+			    (exact_normals ? QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT : 0);
+
+			R_AliasApplyWeaponHeat (isfirstperson, e->model, paliashdr, surf->numverts, surf->firstvertex_vbo,
+			                        &surf_verts, &surf_flags);
+
 			QrGeometryUploadInfo info = {
 				.uniqueID = baseid | ((uint64_t)surface_index << 32),
-				.flags =
-				    (is_invis ? QR_GEOMETRY_UPLOAD_IGNORE_REFRACT_AFTER_REFRACT_BIT : 0) |
-				    ((tx && tx->rtalphatest) ? QR_GEOMETRY_UPLOAD_ALPHA_TRANSMISSION_BIT : 0) |
-				    (is_glass && alphatest ? QR_GEOMETRY_UPLOAD_GLASS_CUTOUT_BIT : 0) |
-				    (RT_UV_TRANSFORM_ACTIVE (tx) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
-				    (exact_normals ? QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT : 0),
+				.flags = surf_flags,
 				.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
 				.passThroughType =
 				    is_invis ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
@@ -800,7 +845,7 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 				    isviewer ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON_VIEWER :
 				               QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
 				.vertexCount = (uint32_t)surf->numverts,
-				.pVertices = vertices + surf->firstvertex_vbo,
+				.pVertices = surf_verts,
 				.indexCount = surf->numindices,
 				.pIndices = e->model->rtindices + surf->firstindex,
 				.layerColors = {RT_COLOR_WHITE, {is_glass && tx ? tx->rtglasscolor[0] : 0.0f, is_glass && tx ? tx->rtglasscolor[1] : 0.0f, is_glass && tx ? tx->rtglasscolor[2] : 0.0f, 0.0f},

@@ -67,6 +67,9 @@ entity_t **cl_visedicts;
 extern cvar_t r_lerpmodels, r_lerpmove; // johnfitz
 extern float  host_netinterval;         // Spike
 extern cvar_t rt_muzzleoffs_x, rt_muzzleoffs_y, rt_muzzleoffs_z;
+extern qboolean rt_lavaeffects;
+extern float    rt_viewmodel_depth_near;
+extern float    rt_viewmodel_depth_far;
 
 qboolean needs_relink;
 
@@ -115,6 +118,14 @@ void CL_FreeState (void)
 	memset (&cl, 0, sizeof (cl));
 }
 
+static void CL_ResetRtViewState (void)
+{
+	V_ResetRtEffects ();
+	rt_lavaeffects = false;
+	rt_viewmodel_depth_near = 0.0f;
+	rt_viewmodel_depth_far = 0.0f;
+}
+
 /*
 =====================
 CL_ClearState
@@ -143,13 +154,7 @@ void CL_ClearState (void)
 	memset (cl_temp_entities, 0, sizeof (cl_temp_entities));
 	memset (cl_beams, 0, sizeof (cl_beams));
 
-	rt_ef_damage_pulse = 0;
-	rt_ef_damage_peak = 0;
-	rt_ef_damage_elapsed = 0;
-	rt_ef_lowhealth_pulse = 0;
-	rt_ef_liquid_pulse = 0;
-	rt_ef_pickup_pulse = 0;
-	rt_ef_suit_pulse = 0;
+	CL_ResetRtViewState ();
 
 	// johnfitz -- cl_entities is now dynamically allocated
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
@@ -213,13 +218,7 @@ void CL_Disconnect (void)
 	cl.worldmodel = NULL;
 	cl.sendprespawn = false;
 
-	rt_ef_damage_pulse = 0;
-	rt_ef_damage_peak = 0;
-	rt_ef_damage_elapsed = 0;
-	rt_ef_lowhealth_pulse = 0;
-	rt_ef_liquid_pulse = 0;
-	rt_ef_pickup_pulse = 0;
-	rt_ef_suit_pulse = 0;
+	CL_ResetRtViewState ();
 }
 
 void CL_Disconnect_f (void)
@@ -742,6 +741,40 @@ void CL_FinishRelink (void)
 	needs_relink = false;
 }
 
+#ifndef PSET_SCRIPT
+#define PScript_EntParticleTrail(a, b, c) 1
+#endif
+
+static void CL_RelinkModelTrail (vec3_t oldorg, entity_t *ent)
+{
+	static const struct
+	{
+		int         flag;
+		int         type;
+		const char *name;
+		qboolean    useNewParticles;
+	} kTrails[] = {
+		{EF_GIB, 2, "TR_BLOOD", true},
+		{EF_ZOMGIB, 4, "TR_SLIGHTBLOOD", true},
+		{EF_TRACER, 3, "TR_WIZSPIKE", false},
+		{EF_TRACER2, 5, "TR_KNIGHTSPIKE", false},
+		{EF_ROCKET, 0, "TR_ROCKET", false},
+		{EF_GRENADE, 1, "TR_GRENADE", false},
+		{EF_TRACER3, 6, "TR_VORESPIKE", false},
+	};
+
+	for (size_t i = 0; i < sizeof (kTrails) / sizeof (kTrails[0]); i++)
+	{
+		if (ent->model->flags & kTrails[i].flag)
+		{
+			if ((kTrails[i].useNewParticles && R_GpuParticles_BloodMode () > 0) ||
+			    PScript_EntParticleTrail (oldorg, ent, kTrails[i].name))
+				CL_RocketTrail (ent, kTrails[i].type);
+			return;
+		}
+	}
+}
+
 /*
 ===============
 CL_RelinkEntities
@@ -956,44 +989,8 @@ void CL_RelinkEntities (void)
 			PScript_ParticleTrail (oldorg, ent->origin, ent->model->traileffect, frametime, i, axis, &ent->trailstate);
 		}
 		else
-#else
-#define PScript_EntParticleTrail(a, b, c) 1
 #endif
-			if (ent->model->flags & EF_GIB)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_BLOOD"))
-				CL_RocketTrail (ent, 2);
-		}
-		else if (ent->model->flags & EF_ZOMGIB)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_SLIGHTBLOOD"))
-				CL_RocketTrail (ent, 4);
-		}
-		else if (ent->model->flags & EF_TRACER)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_WIZSPIKE"))
-				CL_RocketTrail (ent, 3);
-		}
-		else if (ent->model->flags & EF_TRACER2)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_KNIGHTSPIKE"))
-				CL_RocketTrail (ent, 5);
-		}
-		else if (ent->model->flags & EF_ROCKET)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_ROCKET"))
-				CL_RocketTrail (ent, 0);
-		}
-		else if (ent->model->flags & EF_GRENADE)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_GRENADE"))
-				CL_RocketTrail (ent, 1);
-		}
-		else if (ent->model->flags & EF_TRACER3)
-		{
-			if (PScript_EntParticleTrail (oldorg, ent, "TR_VORESPIKE"))
-				CL_RocketTrail (ent, 6);
-		}
+			CL_RelinkModelTrail (oldorg, ent);
 
 		ent->forcelink = false;
 

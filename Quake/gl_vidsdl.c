@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_material.h"
 #include "rt_lights.h"
 #include "rt_light_volume_local.h"
+#include "rt_distortions.h"
 #include "qr_editor.h"
 #include "snd_eq.h"
 #include "photocam.h"
@@ -372,12 +373,12 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_globallight_mult, "10") \
 	CVAR_DEF_T (rt_globallight, "255 255 255") \
 	\
-	CVAR_DEF_T (rt_bloom_intensity, "0.1") \
+	CVAR_DEF_T (rt_bloom_intensity, "0.16") \
 	CVAR_DEF_T (rt_bloom_quality, "2") \
-	CVAR_DEF_T (rt_bloom_threshold, "6.0") \
-	CVAR_DEF_T (rt_bloom_knee, "0.5") \
-	CVAR_DEF_T (rt_bloom_scatter, "0.7") \
-	CVAR_DEF_T (rt_bloom_radius, "0.04") \
+	CVAR_DEF_T (rt_bloom_threshold, "1.15") \
+	CVAR_DEF_T (rt_bloom_knee, "0.70") \
+	CVAR_DEF_T (rt_bloom_scatter, "0.84") \
+	CVAR_DEF_T (rt_bloom_radius, "0.085") \
 	CVAR_DEF_T (rt_bloom_emis_mult, "50") \
 	CVAR_DEF_T (rt_bloom, "1") \
 	\
@@ -400,19 +401,66 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_contrast, "0.9") \
 	CVAR_DEF_T (rt_tonemap, "4") \
 	\
-	CVAR_DEF_T (rt_ef_crt, "0") \
 	CVAR_DEF_T (rt_vignette, "0.5") \
 	CVAR_DEF_T (rt_vignette_start, "0.45") \
 	CVAR_DEF_T (rt_vignette_end, "1.0") \
 	CVAR_DEF_T (rt_vignette_roundness, "0.35") \
 	CVAR_DEF_T (rt_filmgrain, "0.5") \
 	CVAR_DEF_T (rt_filmgrain_size, "1") \
+	CVAR_DEF_T (rt_chromatic_aberration, "0.0") \
+	\
+	CVAR_DEF_T (rt_lens_flare, "1") \
+	CVAR_DEF_T (rt_lens_flare_intensity, "0.22") \
+	CVAR_DEF_T (rt_lens_flare_threshold, "4.5") \
+	CVAR_DEF_T (rt_lens_flare_knee, "0.30") \
+	CVAR_DEF_T (rt_lens_flare_center_exclusion, "0.35") \
+	CVAR_DEF_T (rt_lens_flare_edge_fade, "0.85") \
+	CVAR_DEF_T (rt_lens_flare_ghost_count, "3") \
+	CVAR_DEF_T (rt_lens_flare_ghost_dispersal, "0.35") \
+	CVAR_DEF_T (rt_lens_flare_arc_intensity, "0.65") \
+	CVAR_DEF_T (rt_lens_flare_arc_radius, "0.78") \
+	CVAR_DEF_T (rt_lens_flare_arc_width, "0.052") \
+	CVAR_DEF_T (rt_lens_flare_veiling, "0.30") \
+	CVAR_DEF_T (rt_lens_flare_chromatic, "0.35") \
+	CVAR_DEF_T (rt_lens_flare_anamorphic, "0.0") \
+	CVAR_DEF_T (rt_lens_flare_quality, "0") \
+	\
+	CVAR_DEF_T (rt_distortion, "1") \
+	CVAR_DEF_T (rt_distortion_heathaze, "1.0") \
+	CVAR_DEF_T (rt_distortion_shockwave, "1.0") \
+	CVAR_DEF_T (rt_distortion_vortex, "1.0") \
+	CVAR_DEF_T (rt_distortion_chromatic, "1.0") \
+	CVAR_DEF_T (rt_distortion_max_offset, "48.0") \
+	CVAR_DEF_T (rt_distortion_quality, "1") \
+	\
+	CVAR_DEF_T (rt_motionblur, "0") \
+	CVAR_DEF_T (rt_motionblur_intensity, "0.5") \
+	CVAR_DEF_T (rt_motionblur_camera, "0.0") \
+	CVAR_DEF_T (rt_motionblur_max_radius, "24.0") \
+	CVAR_DEF_T (rt_motionblur_samples, "8") \
+	CVAR_DEF_T (rt_motionblur_weapon, "0") \
+	\
+	CVAR_DEF_T (rt_color_grading, "0") \
+	CVAR_DEF_T (rt_grade_temperature, "0.0") \
+	CVAR_DEF_T (rt_grade_tint, "0.0") \
+	CVAR_DEF_T (rt_grade_contrast, "1.0") \
+	CVAR_DEF_T (rt_grade_pivot, "0.18") \
+	CVAR_DEF_T (rt_grade_saturation, "1.0") \
+	CVAR_DEF_T (rt_grade_vibrance, "0.0") \
+	CVAR_DEF_T (rt_grade_lift, "0 0 0") \
+	CVAR_DEF_T (rt_grade_gamma, "1 1 1") \
+	CVAR_DEF_T (rt_grade_gain, "1 1 1") \
+	\
 	CVAR_DEF_T (rt_ef_chraber, "0.3") \
 	CVAR_DEF_T (rt_ef_waves_stren, "1") \
 	CVAR_DEF_T (rt_ef_damage, "1") \
 	CVAR_DEF_T (rt_ef_damage_strength, "0.5") \
 	CVAR_DEF_T (rt_ef_liquid, "1") \
 	CVAR_DEF_T (rt_ef_liquid_strength, "0.51") \
+	CVAR_DEF_T (rt_waterdrops, "1") \
+	CVAR_DEF_T (rt_waterdrops_intensity, "1.0") \
+	CVAR_DEF_T (rt_waterdrops_duration, "4.5") \
+	CVAR_DEF_T (rt_waterdrops_density, "1.0") \
 	\
 	CVAR_DEF_T (rt_viewm_fovscale, "1.2") \
 	CVAR_DEF_T (rt_viewm_wide, "1.05") \
@@ -2002,6 +2050,12 @@ static void RT_Stats_f (void)
 	// a level is the panels up to it, so the bits below the level's own are set too
 	Cvar_SetValueQuick (&rt_stats_panels, (float)((1u << level) - 1u));
 	RT_StatsPrintPanels ("rt_stats is");
+}
+
+static void RT_TestWaterDrops_f (void)
+{
+	Cvar_SetValueQuick (&rt_waterdrops, 1.0f);
+	RT_TriggerWaterDrops (Cmd_Argc () >= 2 && q_strcasecmp (Cmd_Argv (1), "slime") == 0);
 }
 
 /*
@@ -3742,6 +3796,7 @@ static void GL_InitInstance (void)
 	Cmd_AddCommand ("dlightspot", RT_DlightSpot_f);
 	Cmd_AddCommand ("fog", RT_Fog_Cmd);
 	Cmd_AddCommand ("rt_stats", RT_Stats_f);
+	Cmd_AddCommand ("rt_test_waterdrops", RT_TestWaterDrops_f);
 	Cmd_AddCommand ("rt_stats_dump", RT_StatsDump_f);
 	Cmd_AddCommand ("rt_stats_dump_start", RT_StatsDumpStart_f);
 	Cmd_AddCommand ("rt_stats_dump_end", RT_StatsDumpEnd_f);
@@ -4021,14 +4076,48 @@ typedef struct gl_draw_frame_snapshot_s
 	QrPostEffectDistortedSides                   post_distorted_sides;
 	QrPostEffectWaves                            post_waves;
 	QrPostEffectColorTint                        post_color_tint;
-	QrPostEffectCRT                              post_crt;
 	QrPostEffectsBloomParams                     post_bloom;
 	QrPostEffectsNearDofParams                   post_near_dof;
 	QrPostEffectsSharpenParams                   post_sharpen;
 	QrPostEffectsGameplayFeedback                post_gameplay_feedback;
 	QrPostEffectsVignetteParams                  post_vignette;
 	QrPostEffectsFilmGrainParams                 post_film_grain;
+	QrPostEffectsLensFlareParams                 post_lens_flare;
+	QrPostEffectsColorGradingParams              post_color_grading;
+	QrPostEffectsDistortionParams                post_distortion;
+	QrPostEffectsMotionBlurParams                post_motion_blur;
+	QrPostEffectsWaterDropsParams                post_waterdrops;
+	QrSmokeRenderMode                            smoke_render_mode;
 } gl_draw_frame_snapshot_t;
+
+static QrFloat3D RT_ParseFloat3Cvar (const cvar_t *var, float fallback)
+{
+	float vals[3] = {fallback, fallback, fallback};
+	if (var != NULL && var->string != NULL)
+	{
+		const char *p = var->string;
+		float       parsed[3] = {fallback, fallback, fallback};
+		qboolean    ok = true;
+		for (int i = 0; i < 3; i++)
+		{
+			char *end = NULL;
+			parsed[i] = strtof (p, &end);
+			if (end == p)
+			{
+				ok = false;
+				break;
+			}
+			p = end;
+		}
+		if (ok)
+		{
+			vals[0] = parsed[0];
+			vals[1] = parsed[1];
+			vals[2] = parsed[2];
+		}
+	}
+	return (QrFloat3D){{vals[0], vals[1], vals[2]}};
+}
 
 struct gl_end_rendering_context_s
 {
@@ -4099,15 +4188,23 @@ static gl_draw_frame_snapshot_t *GL_CreateDrawFrameSnapshot (const QrDrawFrameIn
 	COPY_POST_EFFECT (pDistortedSides, post_distorted_sides);
 	COPY_POST_EFFECT (pWaves, post_waves);
 	COPY_POST_EFFECT (pColorTint, post_color_tint);
-	COPY_POST_EFFECT (pCRT, post_crt);
 	COPY_POST_EFFECT (pBloom, post_bloom);
 	COPY_POST_EFFECT (pNearDof, post_near_dof);
 	COPY_POST_EFFECT (pSharpen, post_sharpen);
 	COPY_POST_EFFECT (pGameplayFeedback, post_gameplay_feedback);
 	COPY_POST_EFFECT (pVignette, post_vignette);
 	COPY_POST_EFFECT (pFilmGrain, post_film_grain);
+	COPY_POST_EFFECT (pLensFlare, post_lens_flare);
+	COPY_POST_EFFECT (pColorGrading, post_color_grading);
+	COPY_POST_EFFECT (pDistortion, post_distortion);
+	COPY_POST_EFFECT (pMotionBlur, post_motion_blur);
+	COPY_POST_EFFECT (pWaterDrops, post_waterdrops);
 
 #undef COPY_POST_EFFECT
+
+	snapshot->smoke_render_mode = (R_SmokeGetMode () == 1)
+		? QR_SMOKE_RENDER_MODE_LEGACY
+		: QR_SMOKE_RENDER_MODE_VOLUMETRIC;
 
 	return snapshot;
 }
@@ -4124,6 +4221,9 @@ extern qboolean rt_lavaeffects;
 extern float rt_ef_damage_pulse;
 extern float rt_ef_liquid_pulse;
 extern float rt_ef_pickup_pulse;
+extern float    rt_waterdrops_wetness;
+extern float    rt_waterdrops_elapsed;
+extern qboolean rt_waterdrops_is_slime;
 
 static void ResolutionToQray (QrDrawFrameRenderResolutionParams *dst, const QrExtent2D winsize)
 {
@@ -4282,6 +4382,205 @@ static void GL_ResolveVolumetricSkySource (qboolean     usePhysicalSky,
 
 	volume_light_color[0] = volume_light_color[1] = volume_light_color[2] = 0.0f;
 	RT_VEC3_SET (volume_light_dir->data, -celestial_sun_dir[0], -celestial_sun_dir[1], -celestial_sun_dir[2]);
+}
+
+static QrPostEffectsNearDofParams GL_BuildNearDofParams (qboolean show_near_dof)
+{
+	const float viewmodel_scale = CVAR_TO_FLOAT (rt_viewm_scale) > 0.0f ? CVAR_TO_FLOAT (rt_viewm_scale) : 1.0f;
+	float       dof_focus = q_max (0.5f, 24.0f * viewmodel_scale);
+	float       dof_radius = 48.0f;
+
+	if (!show_near_dof)
+	{
+		return (QrPostEffectsNearDofParams){
+			.strength = 0.0f,
+			.focusDistance = dof_focus,
+			.maxRadius = 0.0f,
+		};
+	}
+
+	if (rt_viewmodel_depth_far > rt_viewmodel_depth_near)
+	{
+		dof_focus = rt_viewmodel_depth_far * 0.8f;
+		if (dof_focus <= rt_viewmodel_depth_near)
+			dof_focus = rt_viewmodel_depth_far * 1.02f;
+		dof_focus = q_max (0.5f, dof_focus);
+
+		const float dof_near = CLAMP (0.0f, rt_viewmodel_depth_near, dof_focus * 0.95f);
+		dof_radius = 48.0f / q_max (1.0f - dof_near / dof_focus, 0.05f);
+	}
+
+	return (QrPostEffectsNearDofParams){
+		.strength = CLAMP (0.0f, CVAR_TO_FLOAT (rt_dof_near), 1.0f),
+		.focusDistance = dof_focus,
+		.maxRadius = dof_radius,
+	};
+}
+
+static QrPostEffectsGameplayFeedback GL_BuildGameplayFeedback (float suit_feedback)
+{
+	const float pickup_bonus = CLAMP (0.0f, (float)cl.cshifts[CSHIFT_BONUS].percent / 85.0f, 0.60f);
+	const float pickup_pulse = CLAMP (0.0f, rt_ef_pickup_pulse * rt_ef_pickup_pulse * 0.60f, 0.60f);
+
+	return (QrPostEffectsGameplayFeedback){
+		.damage = CVAR_TO_BOOL (rt_ef_damage)
+			? (q_max (rt_ef_damage_pulse, rt_ef_lowhealth_pulse) * CLAMP (0.0f, CVAR_TO_FLOAT (rt_ef_damage_strength), 1.0f))
+			: 0.0f,
+		.liquid = CVAR_TO_BOOL (rt_ef_liquid)
+			? (rt_ef_liquid_pulse * CLAMP (0.0f, CVAR_TO_FLOAT (rt_ef_liquid_strength), 1.0f))
+			: 0.0f,
+		.pickup = q_max (pickup_bonus, pickup_pulse),
+		.pickupHeight = 0.25f,
+		.aberration = CLAMP (0.0f, CVAR_TO_FLOAT (rt_ef_chraber), 1.0f),
+		.pickupColor = {{
+			powf (1.0f, 2.2f),
+			powf (0.831373f, 2.2f),
+			powf (0.482353f, 2.2f),
+		}},
+		.suit = suit_feedback,
+	};
+}
+
+static QrPostEffectsBloomParams GL_BuildBloomPostParams (void)
+{
+	QrPostEffectsBloomParams bloom = {0};
+	bloom.intensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_intensity), 0.4f);
+	bloom.isActive = CVAR_TO_BOOL (rt_bloom) && bloom.intensity > 0.0f;
+	bloom.threshold = CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_threshold), 20.0f);
+	bloom.knee = CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_knee), 1.0f);
+	bloom.scatter = CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_scatter), 1.0f);
+	bloom.radius = CLAMP (0.005f, CVAR_TO_FLOAT (rt_bloom_radius), 0.15f);
+	bloom.quality = (uint32_t)CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_quality), 2.0f);
+	return bloom;
+}
+
+static QrPostEffectChromaticAberration GL_BuildChromaticAberrationParams (void)
+{
+	const float optical_ca = CLAMP (0.0f, CVAR_TO_FLOAT (rt_chromatic_aberration), 2.0f);
+	return (QrPostEffectChromaticAberration){
+		.isActive = optical_ca > 0.0f,
+		.transitionDurationIn = 0.0f,
+		.transitionDurationOut = 0.0f,
+		.intensity = optical_ca,
+	};
+}
+
+static QrPostEffectsLensFlareParams GL_BuildLensFlareParams (void)
+{
+	return (QrPostEffectsLensFlareParams){
+		.isActive = CVAR_TO_BOOL (rt_lens_flare),
+		.intensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_intensity), 2.0f),
+		.threshold = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_threshold), 100.0f),
+		.knee = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_knee), 1.0f),
+		.centerExclusion = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_center_exclusion), 0.9f),
+		.edgeFade = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_edge_fade), 2.0f),
+		.ghostCount = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_lens_flare_ghost_count), 8),
+		.ghostDispersal = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_ghost_dispersal), 2.0f),
+		.arcIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_arc_intensity), 4.0f),
+		.arcRadius = CLAMP (0.1f, CVAR_TO_FLOAT (rt_lens_flare_arc_radius), 1.5f),
+		.arcWidth = CLAMP (0.01f, CVAR_TO_FLOAT (rt_lens_flare_arc_width), 1.0f),
+		.veilingIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_veiling), 4.0f),
+		.chromaticDispersion = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_chromatic), 8.0f),
+		.anamorphicIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_anamorphic), 4.0f),
+		.quality = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_lens_flare_quality), 2),
+	};
+}
+
+static QrPostEffectsColorGradingParams GL_BuildColorGradingParams (void)
+{
+	return (QrPostEffectsColorGradingParams){
+		.isActive = CVAR_TO_BOOL (rt_color_grading),
+		.temperature = CLAMP (-1.0f, CVAR_TO_FLOAT (rt_grade_temperature), 1.0f),
+		.tint = CLAMP (-1.0f, CVAR_TO_FLOAT (rt_grade_tint), 1.0f),
+		.contrast = CLAMP (0.0f, CVAR_TO_FLOAT (rt_grade_contrast), 4.0f),
+		.contrastPivot = CLAMP (0.01f, CVAR_TO_FLOAT (rt_grade_pivot), 1.0f),
+		.saturation = CLAMP (0.0f, CVAR_TO_FLOAT (rt_grade_saturation), 4.0f),
+		.vibrance = CLAMP (-1.0f, CVAR_TO_FLOAT (rt_grade_vibrance), 2.0f),
+		.lift = RT_ParseFloat3Cvar (&rt_grade_lift, 0.0f),
+		.gamma = RT_ParseFloat3Cvar (&rt_grade_gamma, 1.0f),
+		.gain = RT_ParseFloat3Cvar (&rt_grade_gain, 1.0f),
+	};
+}
+
+static QrPostEffectsDistortionParams GL_BuildDistortionParams (void)
+{
+	return (QrPostEffectsDistortionParams){
+		.isActive = CVAR_TO_BOOL (rt_distortion),
+		.heatHazeScale = CLAMP (0.0f, CVAR_TO_FLOAT (rt_distortion_heathaze), 4.0f),
+		.shockwaveScale = CLAMP (0.0f, CVAR_TO_FLOAT (rt_distortion_shockwave), 4.0f),
+		.vortexScale = CLAMP (0.0f, CVAR_TO_FLOAT (rt_distortion_vortex), 4.0f),
+		.chromaticScale = CLAMP (0.0f, CVAR_TO_FLOAT (rt_distortion_chromatic), 4.0f),
+		.maxPixelOffset = CLAMP (0.0f, CVAR_TO_FLOAT (rt_distortion_max_offset), 64.0f),
+		.quality = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_distortion_quality), 2),
+	};
+}
+
+static QrPostEffectsMotionBlurParams GL_BuildMotionBlurParams (void)
+{
+	return (QrPostEffectsMotionBlurParams){
+		.isActive = CVAR_TO_BOOL (rt_motionblur),
+		.intensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_motionblur_intensity), 2.0f),
+		.cameraMotionScale = CLAMP (0.0f, CVAR_TO_FLOAT (rt_motionblur_camera), 1.0f),
+		.maxBlurRadiusPx = CLAMP (0.0f, CVAR_TO_FLOAT (rt_motionblur_max_radius), 64.0f),
+		.sampleCount = (uint32_t)CLAMP (4, CVAR_TO_INT32 (rt_motionblur_samples), 16),
+		.blurFirstPersonWeapon = CVAR_TO_BOOL (rt_motionblur_weapon),
+	};
+}
+
+static QrPostEffectsWaterDropsParams GL_BuildWaterDropsParams (void)
+{
+	const float waterdrops_duration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_waterdrops_duration), 12.0f);
+	return (QrPostEffectsWaterDropsParams){
+		.isActive = CVAR_TO_BOOL (rt_waterdrops) && rt_waterdrops_wetness > 1e-4f,
+		.wetness = CLAMP (0.0f, rt_waterdrops_wetness, 1.0f),
+		.elapsed = rt_waterdrops_elapsed,
+		.intensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_waterdrops_intensity), 2.0f),
+		.density = CLAMP (0.25f, CVAR_TO_FLOAT (rt_waterdrops_density), 2.0f),
+		.flowSpeed = CLAMP (0.35f, 4.5f / waterdrops_duration, 2.5f),
+		.tint = rt_waterdrops_is_slime ? (QrFloat3D){{0.65f, 1.05f, 0.55f}} : (QrFloat3D){{1.0f, 1.0f, 1.0f}},
+	};
+}
+
+static void GL_ResolveColorTintEffect (QrPostEffectColorTint *tint_effect)
+{
+	static const QrPostEffectColorTint tint_quad = {
+		.isActive = true,
+		.transitionDurationIn = 1.0f,
+		.transitionDurationOut = 1.0f,
+		.intensity = 4.0f,
+		.color = {0.25f, 0.0f, 1.0f},
+	};
+	static const QrPostEffectColorTint tint_invuln = {
+		.isActive = true,
+		.transitionDurationIn = 1.0f,
+		.transitionDurationOut = 1.0f,
+		.intensity = 4.0f,
+		.color = {1.0f, 0.0f, 0.0f},
+	};
+	static const QrPostEffectColorTint tint_lava = {
+		.isActive = true,
+		.transitionDurationIn = 0.05f,
+		.transitionDurationOut = 0.5f,
+		.intensity = 10.0f,
+		.color = {1.0f, 0.1f, 0.0f},
+	};
+	static qmodel_t *prev_tint_world = NULL;
+	static double    prev_tint_cl_time = 0.0;
+	const double     cl_time_sec = (double)cl.time;
+	if (prev_tint_world != cl.worldmodel || cl_time_sec + 0.1 < prev_tint_cl_time)
+	{
+		*tint_effect = (QrPostEffectColorTint){0};
+	}
+	prev_tint_world = cl.worldmodel;
+	prev_tint_cl_time = cl_time_sec;
+
+	tint_effect->isActive = false;
+	if (cl.stats[STAT_HEALTH] > 0)
+	{
+		if (cl.items & IT_QUAD) *tint_effect = tint_quad;
+		else if (cl.items & IT_INVULNERABILITY) *tint_effect = tint_invuln;
+		else if (rt_lavaeffects) *tint_effect = tint_lava;
+	}
 }
 
 /*
@@ -4601,84 +4900,22 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.skyBlend = (level_fog_active && !materials_only) ? skyfog : 0.0f,
 	};
 
-	QrPostEffectCRT crt_effect = {
-		.isActive = CVAR_TO_BOOL (rt_ef_crt),
-	};
-
-	QrPostEffectColorTint tint_quad = {
-		.isActive = true,
-		.transitionDurationIn = 1.0f,
-		.transitionDurationOut = 1.0f,
-		.intensity = 4.0f,
-		.color = {0.25f, 0.0f, 1.0f},
-	};
-	QrPostEffectColorTint tint_invuln = {
-		.isActive = true,
-		.transitionDurationIn = 1.0f,
-		.transitionDurationOut = 1.0f,
-		.intensity = 4.0f,
-		.color = {1.0f, 0.0f, 0.0f},
-	};
-	QrPostEffectColorTint tint_lava = {
-		.isActive = true,
-		.transitionDurationIn = 0.05f,
-		.transitionDurationOut = 0.5f,
-		.intensity = 10.0f,
-		.color = {1.0f, 0.1f, 0.0f},
-	};
 	static QrPostEffectColorTint tint_effect = {0}; // static, so prev state's transition durations are preserved
-	tint_effect.isActive = false;
-	if (cl.stats[STAT_HEALTH] > 0)
-	{
-	    if (cl.items & IT_QUAD) tint_effect = tint_quad;
-	    else if (cl.items & IT_INVULNERABILITY) tint_effect = tint_invuln;
-	    else if (rt_lavaeffects) tint_effect = tint_lava;
-	}
+	GL_ResolveColorTintEffect (&tint_effect);
 	rt_dmg_inthisframe = false;
 
-	static QrPostEffectsBloomParams bloom_effect = {0};
-	bloom_effect.intensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_intensity), 0.2f);
-	bloom_effect.isActive = bloom_effect.intensity > 0.0f;
-	bloom_effect.threshold = CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_threshold), 20.0f);
-	bloom_effect.knee = CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_knee), 1.0f);
-	bloom_effect.scatter = CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_scatter), 1.0f);
-	bloom_effect.radius = CLAMP (0.005f, CVAR_TO_FLOAT (rt_bloom_radius), 0.15f);
-	bloom_effect.quality = (uint32_t)CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_quality), 2.0f);
+	QrPostEffectsBloomParams bloom_effect = GL_BuildBloomPostParams ();
 
-	const float viewmodel_scale = CVAR_TO_FLOAT (rt_viewm_scale) > 0.0f ? CVAR_TO_FLOAT (rt_viewm_scale) : 1.0f;
-
-	float dof_focus = 24.0f * viewmodel_scale;
-	float dof_radius = 48.0f;
-	if (rt_viewmodel_depth_far > rt_viewmodel_depth_near)
-	{
-		dof_focus = rt_viewmodel_depth_far * 0.8f;
-		if (dof_focus <= rt_viewmodel_depth_near)
-			dof_focus = rt_viewmodel_depth_far * 1.02f;
-
-		const float dof_near = CLAMP (0.0f, rt_viewmodel_depth_near, dof_focus * 0.95f);
-		dof_radius = 48.0f / q_max (1.0f - dof_near / dof_focus, 0.05f);
-	}
-
-	QrPostEffectsNearDofParams near_dof_effect = {
-		.strength = CLAMP (0.0f, CVAR_TO_FLOAT (rt_dof_near), 1.0f),
-		.focusDistance = dof_focus,
-		.maxRadius = dof_radius,
-	};
+	const qboolean show_near_dof =
+		!cl.intermission && !editor_active && CVAR_TO_BOOL (r_drawviewmodel) && cl.stats[STAT_HEALTH] > 0;
+	QrPostEffectsNearDofParams near_dof_effect = GL_BuildNearDofParams (show_near_dof);
 
 	static QrPostEffectsSharpenParams sharpen_effect = {0};
 	sharpen_effect.strength = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sharpen_strength), 1.0f);
 	sharpen_effect.isActive = sharpen_effect.strength > 0.0f;
 
 	const float suit_feedback = (cl.stats[STAT_HEALTH] > 0) ? rt_ef_suit_pulse : 0.0f;
-
-	static QrPostEffectsGameplayFeedback feedback_effect = {0};
-	feedback_effect.damage = q_max (rt_ef_damage_pulse, rt_ef_lowhealth_pulse) * CLAMP (0.0f, CVAR_TO_FLOAT (rt_ef_damage_strength), 1.0f);
-	feedback_effect.liquid = rt_ef_liquid_pulse * CLAMP (0.0f, CVAR_TO_FLOAT (rt_ef_liquid_strength), 1.0f);
-	feedback_effect.pickup = rt_ef_pickup_pulse * 0.00083f;
-	feedback_effect.pickupHeight = 0.14f;
-	feedback_effect.pickupColor = (QrFloat3D){{1.0f, 0.831373f, 0.482353f}};
-	feedback_effect.aberration = CLAMP (0.0f, CVAR_TO_FLOAT (rt_ef_chraber), 1.0f);
-	feedback_effect.suit = suit_feedback;
+	QrPostEffectsGameplayFeedback feedback_effect = GL_BuildGameplayFeedback (suit_feedback);
 
 	QrPostEffectsVignetteParams vignette_effect = {
 		.intensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_vignette) + suit_feedback * 0.25f, 1.0f),
@@ -4692,7 +4929,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.size = CLAMP (0.25f, CVAR_TO_FLOAT (rt_filmgrain_size), 8.0f),
 	};
 
-    QrPostEffectRadialBlur radial_effect = {
+	QrPostEffectRadialBlur radial_effect = {
 		.isActive = (cl.items & (IT_QUAD | IT_INVULNERABILITY)) && cl.stats[STAT_HEALTH] > 0,
 		.transitionDurationIn = 1.0f,
 		.transitionDurationOut = 2.0f,
@@ -4706,6 +4943,13 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.speed = 1.0f,
 		.xMultiplier = 0.5f,
 	};
+
+	QrPostEffectChromaticAberration chromatic_aberration_effect = GL_BuildChromaticAberrationParams ();
+	QrPostEffectsLensFlareParams lens_flare_effect = GL_BuildLensFlareParams ();
+	QrPostEffectsColorGradingParams color_grading_effect = GL_BuildColorGradingParams ();
+	QrPostEffectsDistortionParams distortion_effect = GL_BuildDistortionParams ();
+	QrPostEffectsMotionBlurParams motion_blur_effect = GL_BuildMotionBlurParams ();
+	QrPostEffectsWaterDropsParams waterdrops_effect = GL_BuildWaterDropsParams ();
 
 	QrDrawFrameDebugParams debug_params = {
 		.drawFlags = CVAR_TO_UINT32 (rt_debugflags),
@@ -4724,12 +4968,31 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	float cameranear = GL_GetCameraNear (DEG2RAD (r_fovx), DEG2RAD (r_fovy));
 	float camerafar = q_max (GL_GetCameraFar (), ray_length);
 
-	// The editor, photocam and observer run on the client clock: the traced
-	// water warp and the cloud drift follow it while one of them owns the view,
-	// so the Space toggle freezes and resumes the clouds without teleporting
-	// them to the wall clock's offset.
-	const qboolean held_clock = QR_Editor_Frozen () || PhotoCam_Active () || Observer_Active ();
-	const double frame_time = held_clock ? (double)cl.time : (double)SDL_GetTicks () / 1000.0;
+	// The editor, photocam and observer can freeze the world clock; keep a
+	// continuous render clock synced to cl.time on map changes and advance it
+	// monotonically only when unfrozen so toggling pause never teleports clouds.
+	static double    rt_render_frame_time = 0.0;
+	static double    rt_render_last_cl_time = 0.0;
+	static uint32_t  rt_render_last_ticks = 0;
+	static qboolean  rt_render_clock_init = false;
+	static qmodel_t *rt_render_clock_world = NULL;
+	const qboolean   held_clock = QR_Editor_Frozen () || PhotoCam_Active () || Observer_Active ();
+	const uint32_t   now_ticks = (uint32_t)SDL_GetTicks ();
+	const double     cl_time_sec = (double)cl.time;
+	if (!rt_render_clock_init || rt_render_clock_world != cl.worldmodel || cl_time_sec + 0.1 < rt_render_last_cl_time)
+	{
+		rt_render_frame_time = cl_time_sec;
+		rt_render_clock_init = true;
+		rt_render_clock_world = cl.worldmodel;
+	}
+	else if (!held_clock)
+	{
+		const uint32_t delta_ms = now_ticks - rt_render_last_ticks;
+		rt_render_frame_time += (double)delta_ms / 1000.0;
+	}
+	rt_render_last_ticks = now_ticks;
+	rt_render_last_cl_time = cl_time_sec;
+	const double frame_time = rt_render_frame_time;
 
 	QrDrawFrameInfo info = {
 		.worldUpVector = {0, 0, 1},
@@ -4754,18 +5017,22 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.pLevelFogParams = &level_fog_params,
 		.postEffectParams =
 			{
-				.pChromaticAberration = NULL,
+				.pChromaticAberration = &chromatic_aberration_effect,
 				.pWaves = (!editor_active && CVAR_TO_INT32(r_waterwarp) == 1) ? &waves_effect : NULL,
 				.pColorTint = (cl.intermission || editor_active) ? NULL : &tint_effect,
-				.pCRT = &crt_effect,
 				.pRadialBlur = (cl.intermission || editor_active) ? NULL : &radial_effect,
 				.pBloom = &bloom_effect,
-				.pNearDof = (cl.intermission || editor_active) ? NULL : &near_dof_effect,
+				.pNearDof = show_near_dof ? &near_dof_effect : NULL,
 				.pSharpen = &sharpen_effect,
 				.pVignette = &vignette_effect,
 				.pFilmGrain = &filmgrain_effect,
 				.localExposure = CLAMP (0.0f, CVAR_TO_FLOAT (rt_local_exposure), 1.0f),
 				.pGameplayFeedback = (cl.intermission || editor_active) ? NULL : &feedback_effect,
+				.pLensFlare = &lens_flare_effect,
+				.pColorGrading = &color_grading_effect,
+				.pDistortion = &distortion_effect,
+				.pMotionBlur = &motion_blur_effect,
+				.pWaterDrops = (cl.intermission || editor_active) ? NULL : &waterdrops_effect,
 			},
 		.pDebugParams = &debug_params,
 		.renderUiOnly = RT_ShouldRenderUiOnly (cl.worldmodel != NULL, cls.signon == SIGNONS),
@@ -4802,6 +5069,8 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 	assert (snapshot != NULL);
 
 	VID_SubmitPendingScreenshot ();
+
+	QR_CHECK (qrSetSmokeRenderMode (vulkan_globals.instance, snapshot->smoke_render_mode));
 
 	double prof_start = RT_Prof_Begin ();
 	QrResult r = qrDrawFrame (vulkan_globals.instance, &snapshot->info);
@@ -5347,6 +5616,7 @@ void VID_Init (void)
 	Cmd_AddCommand ("vid_test", VID_Test);         // johnfitz
 	Cmd_AddCommand ("vid_describecurrentmode", VID_DescribeCurrentMode_f);
 	Cmd_AddCommand ("vid_describemodes", VID_DescribeModes_f);
+	RT_Distortion_Init ();
 
 #ifdef _DEBUG
 	Cmd_AddCommand ("create_palette_octree", CreatePaletteOctree_f);

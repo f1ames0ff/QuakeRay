@@ -83,6 +83,35 @@ float rt_ef_lowhealth_pulse;
 float rt_ef_liquid_pulse;
 float rt_ef_pickup_pulse;
 float rt_ef_suit_pulse;
+float    rt_waterdrops_wetness = 0.0f;
+float    rt_waterdrops_elapsed = 0.0f;
+qboolean rt_waterdrops_is_slime = false;
+int      rt_waterdrops_prev_media = 0;
+static int rt_ef_prev_health = 0;
+
+void V_ResetRtEffects (void)
+{
+	rt_ef_damage_pulse = 0.0f;
+	rt_ef_damage_peak = 0.0f;
+	rt_ef_damage_elapsed = 0.0f;
+	rt_ef_lowhealth_pulse = 0.0f;
+	rt_ef_liquid_pulse = 0.0f;
+	rt_ef_pickup_pulse = 0.0f;
+	rt_ef_suit_pulse = 0.0f;
+	rt_waterdrops_wetness = 0.0f;
+	rt_waterdrops_elapsed = 0.0f;
+	rt_waterdrops_is_slime = false;
+	rt_waterdrops_prev_media = 0;
+	rt_ef_prev_health = 0;
+	rt_dmg_inthisframe = false;
+}
+
+void RT_TriggerWaterDrops (qboolean is_slime)
+{
+	rt_waterdrops_wetness = 1.0f;
+	rt_waterdrops_elapsed = 0.0f;
+	rt_waterdrops_is_slime = is_slime;
+}
 
 extern int in_forward, in_forward2, in_back;
 
@@ -483,6 +512,53 @@ void V_CalcBlend (void)
 	v_blend[3] = CLAMP (0.0f, a * 255.0f, 255.0f);
 }
 
+static void V_StepPulse (float *value, float target, float up_time, float down_time)
+{
+	const float rate = (target > *value) ? up_time : down_time;
+	*value += (target - *value) * (float)CLAMP (0.0, host_frametime / (double)rate, 1.0);
+	if (target <= 0.0f && *value < 1e-4f)
+		*value = 0.0f;
+}
+
+static void V_UpdateRtEffectPulses (void)
+{
+	if (rt_ef_prev_health <= 0 && cl.stats[STAT_HEALTH] > 0)
+	{
+		rt_ef_damage_pulse = 0.0f;
+		rt_ef_damage_peak = 0.0f;
+		rt_ef_damage_elapsed = 0.0f;
+		rt_ef_lowhealth_pulse = 0.0f;
+		rt_ef_liquid_pulse = 0.0f;
+		rt_ef_suit_pulse = 0.0f;
+	}
+	rt_ef_prev_health = cl.stats[STAT_HEALTH];
+
+	if (rt_ef_damage_peak > 0.0f)
+	{
+		const float t = CLAMP (0.0f, rt_ef_damage_elapsed / 0.25f, 1.0f);
+		rt_ef_damage_pulse = rt_ef_damage_peak * (1.0f - t) * (1.0f - t);
+
+		if (t >= 1.0f)
+		{
+			rt_ef_damage_pulse = 0.0f;
+			rt_ef_damage_peak = 0.0f;
+			rt_ef_damage_elapsed = 0.0f;
+		}
+
+		rt_ef_damage_elapsed += (float)host_frametime;
+	}
+
+	const float lowhealth_target = (cl.stats[STAT_HEALTH] > 0 && cl.stats[STAT_HEALTH] < 25) ? 0.5f : 0.0f;
+	V_StepPulse (&rt_ef_lowhealth_pulse, lowhealth_target, 0.4f, 0.8f);
+
+	rt_ef_pickup_pulse -= (float)(host_frametime * 2.1);
+	if (rt_ef_pickup_pulse <= 0)
+		rt_ef_pickup_pulse = 0;
+
+	const float suit_target = (cl.items & IT_SUIT) ? 1.0f : 0.0f;
+	V_StepPulse (&rt_ef_suit_pulse, suit_target, 1.0f, 0.5f);
+}
+
 /*
 =============
 V_UpdateBlend -- johnfitz -- V_UpdatePalette cleaned up and renamed
@@ -519,32 +595,7 @@ static void V_UpdateBlend (void)
 	if (cl.cshifts[CSHIFT_BONUS].percent <= 0)
 		cl.cshifts[CSHIFT_BONUS].percent = 0;
 
-	if (rt_ef_damage_peak > 0.0f)
-	{
-		const float t = CLAMP (0.0f, rt_ef_damage_elapsed / 0.25f, 1.0f);
-		rt_ef_damage_pulse = rt_ef_damage_peak * (1.0f - t) * (1.0f - t);
-
-		if (t >= 1.0f)
-		{
-			rt_ef_damage_pulse = 0.0f;
-			rt_ef_damage_peak = 0.0f;
-			rt_ef_damage_elapsed = 0.0f;
-		}
-
-		rt_ef_damage_elapsed += host_frametime;
-	}
-
-	const float lowhealth_target = (cl.stats[STAT_HEALTH] > 0 && cl.stats[STAT_HEALTH] < 25) ? 0.5f : 0.0f;
-	const float lowhealth_time = (lowhealth_target > rt_ef_lowhealth_pulse) ? 0.4f : 0.8f;
-	rt_ef_lowhealth_pulse += (lowhealth_target - rt_ef_lowhealth_pulse) * CLAMP (0.0f, host_frametime / lowhealth_time, 1.0f);
-
-	rt_ef_pickup_pulse -= host_frametime * 3.4f;
-	if (rt_ef_pickup_pulse <= 0)
-		rt_ef_pickup_pulse = 0;
-
-	const float suit_target = (cl.items & IT_SUIT) ? 1.0f : 0.0f;
-	const float suit_time = (suit_target > rt_ef_suit_pulse) ? 1.0f : 0.5f;
-	rt_ef_suit_pulse += (suit_target - rt_ef_suit_pulse) * CLAMP (0.0f, host_frametime / suit_time, 1.0f);
+	V_UpdateRtEffectPulses ();
 
 	if (blend_changed)
 		V_CalcBlend ();
