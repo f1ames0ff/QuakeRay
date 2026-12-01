@@ -3946,6 +3946,7 @@ typedef struct gl_draw_frame_snapshot_s
 	QrPostEffectsDistortionParams                post_distortion;
 	QrPostEffectsMotionBlurParams                post_motion_blur;
 	QrPostEffectsWaterDropsParams                post_waterdrops;
+	QrSmokeRenderMode                            smoke_render_mode;
 } gl_draw_frame_snapshot_t;
 
 static QrFloat3D RT_ParseFloat3Cvar (const cvar_t *var, float fallback)
@@ -4059,6 +4060,10 @@ static gl_draw_frame_snapshot_t *GL_CreateDrawFrameSnapshot (const QrDrawFrameIn
 	COPY_POST_EFFECT (pWaterDrops, post_waterdrops);
 
 #undef COPY_POST_EFFECT
+
+	snapshot->smoke_render_mode = (R_SmokeGetMode () == 1)
+		? QR_SMOKE_RENDER_MODE_LEGACY
+		: QR_SMOKE_RENDER_MODE_VOLUMETRIC;
 
 	return snapshot;
 }
@@ -4898,6 +4903,8 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 	assert (snapshot != NULL);
 
 	VID_SubmitPendingScreenshot ();
+
+	QR_CHECK (qrSetSmokeRenderMode (vulkan_globals.instance, snapshot->smoke_render_mode));
 
 	double prof_start = RT_Prof_Begin ();
 	QrResult r = qrDrawFrame (vulkan_globals.instance, &snapshot->info);
