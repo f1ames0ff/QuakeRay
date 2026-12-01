@@ -2461,6 +2461,25 @@ static void M_StepReflDepth (int dir)
 //=============================================================================
 /* GRAPHICS OPTIONS MENU */
 
+static const char *M_GetSmokeTypeName (void)
+{
+	switch (R_SmokeGetMode ())
+	{
+	case 0:
+		return "classic";
+	case 1:
+		return "shader";
+	default:
+		return "volumetric";
+	}
+}
+
+static void M_StepSmokeMode (int dir)
+{
+	const int next = (R_SmokeGetMode () + 3 + (dir >= 0 ? 1 : -1)) % 3;
+	Cvar_SetValueQuick (&r_smoke, (float)next);
+}
+
 enum
 {
 	GRAPHICS_OPT_FILTER,
@@ -2517,7 +2536,7 @@ static void M_GraphicsOptions_Adjust (int dir)
 		M_StepReflDepth (dir);
 		break;
 	case GRAPHICS_OPT_SMOKE:
-		Cvar_SetValueQuick (&r_smoke, !CVAR_TO_BOOL (r_smoke));
+		M_StepSmokeMode (dir);
 		break;
 	case GRAPHICS_OPT_CURSOR:
 		Cvar_SetValueQuick (&ui_cursor, !CVAR_TO_BOOL (ui_cursor));
@@ -2598,7 +2617,7 @@ static void M_GraphicsOptions_Draw (cb_context_t *cbx)
 	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_REFLECT, M_GetReflDepthName ());
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_SMOKE, "Smoke type");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_SMOKE, CVAR_TO_BOOL (r_smoke) ? "shader" : "classic");
+	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_SMOKE, M_GetSmokeTypeName ());
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_CURSOR, "Mouse cursor");
 	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_CURSOR, CVAR_TO_BOOL (ui_cursor) ? "default" : "axe");

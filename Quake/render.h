@@ -184,6 +184,7 @@ void R_SmokeTrail (const vec3_t start, const vec3_t end, float sizeScale);
 void R_SmokeUpdate (void);
 void R_DrawSmoke (cb_context_t *cbx);
 void R_SmokeSpawnBarrelWisp (const vec3_t org, const vec3_t vel, float size, float growth, float lifetime, float alpha);
+int  R_SmokeGetMode (void);
 void R_EntityParticles (entity_t *ent);
 void R_BlobExplosion (vec3_t org);
 void R_ParticleExplosion (vec3_t org);
