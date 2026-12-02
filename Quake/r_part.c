@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "gl_heap.h"
+#include "r_pinned_nails.h"
 
 extern cvar_t r_smoke;
 extern cvar_t r_particles_overflow;
@@ -645,6 +646,7 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 	}
 	if (R_GpuParticles_IsBloodColor (color, count))
 	{
+		R_PinnedNails_TryMonsterImpact (org, dir, color, count);
 		if (R_GpuParticles_BloodMode () > 0)
 		{
 			R_GpuParticles_SpawnBlood (org, dir, color, count);

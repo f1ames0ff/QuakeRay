@@ -39,6 +39,9 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 void R_ParticleGunshot (const float org[3], int count);
 void R_GpuParticles_TrackSpikeEntity (int entnum, const float curOrg[3], const float prevServerOrg[3],
                                       const float angles[3], int superSpike);
+int  R_GpuParticles_ConsumeTrackedSpike (const float org[3], int preferredSuper, float maxPerpDist,
+                                         float outDir[3], int *outSuperSpike);
+void R_GpuParticles_EjectPinnedNail (const float worldPos[3], const float centerPos[3], int superSpike);
 void R_GpuParticles_SpikeImpact (const float org[3], int superSpike);
 void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalHint[3]);
 void R_GpuParticles_Explosion (const float org[3]);

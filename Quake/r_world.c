@@ -1399,6 +1399,13 @@ void RT_StaticMovableUpdate (void)
 	}
 }
 
+static QrGeometryUploadFlags RT_BrushDecalUploadFlag (const rt_uploadsurf_state_t *s)
+{
+	if (s->is_warp || s->is_teleport)
+		return 0u;
+	return QR_GEOMETRY_UPLOAD_RECEIVE_DECALS_BIT;
+}
+
 static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, uint32_t *brushpasses)
 {
 	if (cbx->batch_verts_count == 0 || cbx->batch_indices_count == 0)
@@ -1489,6 +1496,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 		QrGeometryUploadInfo info = {
 			.uniqueID = RT_GetBrushSurfUniqueId (s->entuniqueid, s->model, s->surf, 0),
 			.flags = 
+			    RT_BrushDecalUploadFlag (s) |
 			    (is_mirror ? QR_GEOMETRY_UPLOAD_REFL_REFR_ALBEDO_MULTIPLY_BIT : 0) |
 			    (is_teleport_portal ? QR_GEOMETRY_UPLOAD_REFL_REFR_ALBEDO_ADD_BIT : 0) |
 			    // water and slime already churn through the RT wave normals
