@@ -19,7 +19,6 @@
 #include "r_gpu_part.h"
 
 #include <math.h>
-#include <string.h>
 
 extern cvar_t new_particles;
 extern cvar_t new_blood;
@@ -481,12 +480,14 @@ void R_GpuParticles_InitImpactDecals (void)
 void R_GpuParticles_Clear (void)
 {
 	s_impactSparkAccum = 10u;
-	memset (s_trackedSpikes, 0, sizeof (s_trackedSpikes));
+	for (uint32_t i = 0u; i < MAX_TRACKED_SPIKES; i++)
+		s_trackedSpikes[i] = (gpu_tracked_spike_t){0};
 	s_trackedSpikeCursor = 0u;
-	memset (s_impactDecals, 0, sizeof (s_impactDecals));
+	for (uint32_t i = 0u; i < MAX_IMPACT_DECALS; i++)
+		s_impactDecals[i] = (gpu_impact_decal_t){0};
 	s_impactDecalCursor = 0u;
-	memset (s_lastLightningPos, 0, sizeof (s_lastLightningPos));
-	memset (s_lastLightningNormal, 0, sizeof (s_lastLightningNormal));
+	CopyVec3 (vec3_origin, s_lastLightningPos);
+	CopyVec3 (vec3_origin, s_lastLightningNormal);
 	s_lastLightningTime = -10.0;
 	s_lastLightningIdx = 0u;
 	s_hasLastLightning = false;
@@ -1103,14 +1104,14 @@ static void BuildDecalTransform (const gpu_impact_decal_t *d, QrTransform *out)
 	CrossProduct (d->normal, u, v);
 
 	const uint32_t q = d->rot90 & 3u;
-	const float    su = (q == 0u || q == 3u) ? 1.0f : -1.0f;
-	const float    sv = (q < 2u) ? 1.0f : -1.0f;
+	const float    signU = (q == 0u || q == 3u) ? 1.0f : -1.0f;
+	const float    signV = (q < 2u) ? 1.0f : -1.0f;
 	const float   *a0 = (q & 1u) ? v : u;
 	const float   *a1 = (q & 1u) ? u : v;
 	for (int r = 0; r < 3; r++)
 	{
-		ru[r] = a0[r] * su;
-		rv[r] = a1[r] * sv;
+		ru[r] = a0[r] * signU;
+		rv[r] = a1[r] * signV;
 	}
 
 	const float xyScale = d->sizeUnits * QR_QUAKE_UNIT_IN_METERS;
