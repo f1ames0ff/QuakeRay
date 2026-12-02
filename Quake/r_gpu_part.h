@@ -31,10 +31,14 @@ static inline int R_GpuParticles_IsBloodColor (int color, int count)
 
 int  R_GpuParticles_Enabled (void);
 int  R_GpuParticles_BloodMode (void);
+void R_GpuParticles_InitImpactDecals (void);
+void R_GpuParticles_UploadDecals (void);
 void R_GpuParticles_Clear (void);
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count);
 void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int heavy);
 void R_ParticleGunshot (const float org[3], int count);
+void R_GpuParticles_TrackSpikeEntity (int entnum, const float curOrg[3], const float prevServerOrg[3],
+                                      const float angles[3], int superSpike);
 void R_GpuParticles_SpikeImpact (const float org[3], int superSpike);
 void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalHint[3]);
 void R_GpuParticles_Explosion (const float org[3]);
