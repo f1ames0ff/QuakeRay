@@ -278,11 +278,11 @@ static void ApplyBloodStyle (QrParticleBurstInfo *burst, const blood_style_t *st
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count)
 {
 	static const blood_style_t kPrimaryStyles[2] = {
-		{1.33f, 0.67f, 0.55f, 0.000f, 0.14f, 0.85f, {0.075f, 0.0016f, 0.00045f, 1.0f}, {0.028f, 0.00050f, 0.00014f, 0.55f}},
+		{1.6625f, 0.67f, 0.55f, 0.000f, 0.14f, 0.85f, {0.075f, 0.0016f, 0.00045f, 1.0f}, {0.028f, 0.00050f, 0.00014f, 0.55f}},
 		{1.00f, 1.00f, 0.90f, 0.012f, 0.04f, 0.94f, {0.042f, 0.0009f, 0.00025f, 1.0f}, {0.016f, 0.00030f, 0.00008f, 1.00f}},
 	};
 	static const blood_style_t kFineStyles[2] = {
-		{1.33f, 0.67f, 0.55f, 0.000f, 0.12f, 0.88f, {0.060f, 0.0012f, 0.00035f, 1.0f}, {0.022f, 0.00040f, 0.00011f, 0.55f}},
+		{1.6625f, 0.67f, 0.55f, 0.000f, 0.12f, 0.88f, {0.060f, 0.0012f, 0.00035f, 1.0f}, {0.022f, 0.00040f, 0.00011f, 0.55f}},
 		{1.00f, 1.00f, 0.85f, 0.014f, 0.03f, 0.95f, {0.034f, 0.0007f, 0.00020f, 1.0f}, {0.013f, 0.00025f, 0.00007f, 1.00f}},
 	};
 
@@ -355,7 +355,7 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int heavy)
 {
 	static const blood_style_t kGibStyles[2] = {
-		{1.33f, 0.67f, 0.55f, 0.000f, 0.12f, 0.86f, {0.068f, 0.0014f, 0.00040f, 1.0f}, {0.025f, 0.00045f, 0.00012f, 0.55f}},
+		{1.6625f, 0.67f, 0.55f, 0.000f, 0.12f, 0.86f, {0.068f, 0.0014f, 0.00040f, 1.0f}, {0.025f, 0.00045f, 0.00012f, 0.55f}},
 		{1.00f, 1.00f, 0.90f, 0.012f, 0.04f, 0.94f, {0.038f, 0.0008f, 0.00022f, 1.0f}, {0.015f, 0.00030f, 0.00008f, 1.00f}},
 	};
 	static const float         kUp[3] = {0.0f, 0.0f, 1.0f};
