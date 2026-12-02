@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
+#include "r_pinned_nails.h"
 
 // we need to declare some mouse variables here, because the menu system
 // references them.
@@ -153,6 +154,7 @@ void CL_ClearState (void)
 	memset (cl_beams, 0, sizeof (cl_beams));
 
 	CL_ResetRtViewState ();
+	R_PinnedNails_Clear ();
 
 	// johnfitz -- cl_entities is now dynamically allocated
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
@@ -216,6 +218,7 @@ void CL_Disconnect (void)
 	cl.sendprespawn = false;
 
 	CL_ResetRtViewState ();
+	R_PinnedNails_Clear ();
 }
 
 void CL_Disconnect_f (void)
@@ -1050,6 +1053,8 @@ void CL_RelinkEntities (void)
 		cl.viewent.lerpflags |= LERP_RESETANIM; // don't lerp animation across model changes
 	}
 	// johnfitz
+
+	R_PinnedNails_UpdateClient ();
 }
 
 #ifdef PSET_SCRIPT

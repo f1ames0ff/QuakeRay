@@ -396,6 +396,8 @@ set(CORE_SOURCES
     Quake/r_gpu_part.c
     Quake/r_part.c
     Quake/r_part_fte.c
+    Quake/r_pinned_nails.c
+    Quake/r_pinned_nails_math.c
     Quake/r_smoke.c
     Quake/r_sprite.c
     Quake/r_world.c
@@ -724,6 +726,19 @@ if(BUILD_TESTING)
     target_compile_definitions(gpu_particle_adapter_tests PRIVATE QR_STATIC)
     add_test(NAME gpu_particle_adapter_tests COMMAND gpu_particle_adapter_tests)
     set_tests_properties(gpu_particle_adapter_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(pinned_nails_tests
+        tests/pinned_nails_tests.cpp
+        Quake/r_pinned_nails_math.c
+    )
+    target_compile_features(pinned_nails_tests PRIVATE cxx_std_20)
+    target_include_directories(pinned_nails_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(pinned_nails_tests PRIVATE QR_STATIC)
+    add_test(NAME pinned_nails_tests COMMAND pinned_nails_tests)
+    set_tests_properties(pinned_nails_tests PROPERTIES TIMEOUT 30)
 endif()
 
 # ============================================================================

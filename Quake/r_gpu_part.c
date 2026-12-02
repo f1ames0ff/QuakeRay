@@ -17,6 +17,7 @@
 
 #include "quakedef.h"
 #include "r_gpu_part.h"
+#include "r_pinned_nails.h"
 
 #include <math.h>
 
@@ -491,6 +492,7 @@ void R_GpuParticles_Clear (void)
 	s_lastLightningTime = -10.0;
 	s_lastLightningIdx = 0u;
 	s_hasLastLightning = false;
+	R_PinnedNails_Clear ();
 	if (vulkan_globals.instance != NULL)
 		qrResetGpuParticles (vulkan_globals.instance);
 }
@@ -720,7 +722,8 @@ void R_GpuParticles_TrackSpikeEntity (int entnum, const float curOrg[3], const f
 	dst->valid = true;
 }
 
-static float ScoreTrackedSpikeSlot (const gpu_tracked_spike_t *slot, const float org[3], int superSpike)
+static float ScoreTrackedSpikeSlot (const gpu_tracked_spike_t *slot, const float org[3],
+                                    int preferredSuper, float maxPerpDist)
 {
 	if (!slot->valid)
 		return 1e9f;
@@ -737,21 +740,24 @@ static float ScoreTrackedSpikeSlot (const gpu_tracked_spike_t *slot, const float
 
 	ScaleAddVec3 (slot->pos, proj, slot->dir, closest);
 	const float perpDist = DistanceVec3 (org, closest);
-	if (perpDist >= 28.0f)
+	const float perpLimit = (maxPerpDist > 0.0f) ? maxPerpDist : 28.0f;
+	if (perpDist >= perpLimit)
 		return 1e9f;
 
-	const float typePenalty = (slot->superSpike == (superSpike ? 1 : 0)) ? 0.0f : 12.0f;
+	const float typePenalty =
+		(preferredSuper < 0 || slot->superSpike == (preferredSuper ? 1 : 0)) ? 0.0f : 12.0f;
 	return perpDist + 0.05f * fabsf (proj) + typePenalty;
 }
 
-static int ConsumeTrackedSpikeDir (const float org[3], int superSpike, float outDir[3])
+int R_GpuParticles_ConsumeTrackedSpike (const float org[3], int preferredSuper, float maxPerpDist,
+                                        float outDir[3], int *outSuperSpike)
 {
 	int   bestIdx = -1;
 	float bestScore = 1e8f;
 
 	for (int i = 0; i < MAX_TRACKED_SPIKES; i++)
 	{
-		const float score = ScoreTrackedSpikeSlot (&s_trackedSpikes[i], org, superSpike);
+		const float score = ScoreTrackedSpikeSlot (&s_trackedSpikes[i], org, preferredSuper, maxPerpDist);
 		if (score < bestScore)
 		{
 			bestScore = score;
@@ -762,7 +768,10 @@ static int ConsumeTrackedSpikeDir (const float org[3], int superSpike, float out
 	if (bestIdx < 0)
 		return 0;
 
-	CopyVec3 (s_trackedSpikes[bestIdx].dir, outDir);
+	if (outDir != NULL)
+		CopyVec3 (s_trackedSpikes[bestIdx].dir, outDir);
+	if (outSuperSpike != NULL)
+		*outSuperSpike = s_trackedSpikes[bestIdx].superSpike;
 	s_trackedSpikes[bestIdx].valid = false;
 	return 1;
 }
@@ -1265,6 +1274,57 @@ static QrMaterial ResolveSpikeMaterial (int superSpike)
 	return (tx != NULL) ? tx->rtmaterial : QR_NO_MATERIAL;
 }
 
+typedef struct
+{
+	float coneHalfAngleRadians;
+	float originJitterRadius;
+	float speedMin;
+	float speedMax;
+	float lifetimeMin;
+	float lifetimeMax;
+	int   superSpike;
+} nail_burst_spec_t;
+
+static void EmitNailParticleBurst (const float safeOrg[3], const float launchDir[3], uint32_t cluster,
+                                   const nail_burst_spec_t *spec)
+{
+	QrParticleBurstInfo nail = MakeBaseBurst (
+		safeOrg, launchDir, cluster, QR_GPU_PARTICLE_RENDER_NAIL_3D,
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT);
+	nail.coneHalfAngleRadians = spec->coneHalfAngleRadians;
+	nail.count = 1u;
+	nail.originJitterRadius = spec->originJitterRadius;
+	nail.speedMin = spec->speedMin;
+	nail.speedMax = spec->speedMax;
+	nail.sizeStartMin = 10.17f;
+	nail.sizeStartMax = 10.17f;
+	nail.sizeEndScale = 1.0f;
+	nail.lifetimeMin = spec->lifetimeMin;
+	nail.lifetimeMax = spec->lifetimeMax;
+	nail.gravityScale = 1.35f;
+	nail.drag = 0.22f;
+	nail.restitution = 0.48f;
+	nail.friction = 0.45f;
+	nail.spinSpeed = 24.0f;
+	nail.material = ResolveSpikeMaterial (spec->superSpike);
+	if (nail.material != QR_NO_MATERIAL)
+	{
+		SetFloat4 (&nail.colorStart, 1.0f, 1.0f, 1.0f, 1.0f);
+		SetFloat4 (&nail.colorEnd, 1.0f, 1.0f, 1.0f, 1.0f);
+	}
+	else if (spec->superSpike)
+	{
+		SetFloat4 (&nail.colorStart, 0.115f, 0.115f, 0.115f, 1.0f);
+		SetFloat4 (&nail.colorEnd, 0.095f, 0.095f, 0.095f, 1.0f);
+	}
+	else
+	{
+		SetFloat4 (&nail.colorStart, 0.12f, 0.08f, 0.05f, 1.0f);
+		SetFloat4 (&nail.colorEnd, 0.10f, 0.065f, 0.04f, 1.0f);
+	}
+	EmitBurstSafe (&nail);
+}
+
 static void EmitSpikeRicochet (const gpu_impact_ctx_t *ctx, int superSpike)
 {
 	vec3_t bounceDir;
@@ -1294,41 +1354,29 @@ static void EmitSpikeRicochet (const gpu_impact_ctx_t *ctx, int superSpike)
 		}
 	}
 
-	QrParticleBurstInfo nail = MakeBaseBurst (
-		ctx->safeOrg, bounceDir, ctx->cluster, QR_GPU_PARTICLE_RENDER_NAIL_3D,
-		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT);
-	nail.coneHalfAngleRadians = 0.24f;
-	nail.count = 1u;
-	nail.originJitterRadius = 0.5f;
-	nail.speedMin = speedMin;
-	nail.speedMax = speedMax;
-	nail.sizeStartMin = 10.17f;
-	nail.sizeStartMax = 10.17f;
-	nail.sizeEndScale = 1.0f;
-	nail.lifetimeMin = 10.0f;
-	nail.lifetimeMax = 16.0f;
-	nail.gravityScale = 1.35f;
-	nail.drag = 0.22f;
-	nail.restitution = 0.48f;
-	nail.friction = 0.45f;
-	nail.spinSpeed = 24.0f;
-	nail.material = ResolveSpikeMaterial (superSpike);
-	if (nail.material != QR_NO_MATERIAL)
-	{
-		SetFloat4 (&nail.colorStart, 1.0f, 1.0f, 1.0f, 1.0f);
-		SetFloat4 (&nail.colorEnd, 1.0f, 1.0f, 1.0f, 1.0f);
-	}
-	else if (superSpike)
-	{
-		SetFloat4 (&nail.colorStart, 0.115f, 0.115f, 0.115f, 1.0f);
-		SetFloat4 (&nail.colorEnd, 0.095f, 0.095f, 0.095f, 1.0f);
-	}
+	const nail_burst_spec_t spec = {0.24f, 0.5f, speedMin, speedMax, 10.0f, 16.0f, superSpike};
+	EmitNailParticleBurst (ctx->safeOrg, bounceDir, ctx->cluster, &spec);
+}
+
+void R_GpuParticles_EjectPinnedNail (const float worldPos[3], const float centerPos[3], int superSpike)
+{
+	static const float kUp[3] = {0.0f, 0.0f, 1.0f};
+	vec3_t             delta, launchDir, safePos, dummyNormal;
+
+	if (!R_GpuParticles_Enabled () || worldPos == NULL)
+		return;
+
+	if (centerPos != NULL)
+		SubVec3 (worldPos, centerPos, delta);
 	else
-	{
-		SetFloat4 (&nail.colorStart, 0.12f, 0.08f, 0.05f, 1.0f);
-		SetFloat4 (&nail.colorEnd, 0.10f, 0.065f, 0.04f, 1.0f);
-	}
-	EmitBurstSafe (&nail);
+		CopyVec3 (kUp, delta);
+
+	delta[2] += 18.0f;
+	SafeNormalize3 (delta, launchDir, kUp);
+	ResolveImpactSurface (worldPos, 2.0f, safePos, dummyNormal, NULL);
+
+	const nail_burst_spec_t spec = {0.65f, 1.2f, 120.0f, 290.0f, 8.0f, 14.0f, superSpike};
+	EmitNailParticleBurst (safePos, launchDir, ResolveBurstCluster (safePos), &spec);
 }
 
 void R_ParticleGunshot (const float org[3], int count)
@@ -1361,13 +1409,18 @@ void R_GpuParticles_SpikeImpact (const float org[3], int superSpike)
 	if (!R_GpuParticles_Enabled ())
 		return;
 
-	if (ConsumeTrackedSpikeDir (org, superSpike, inDir))
+	if (R_GpuParticles_ConsumeTrackedSpike (org, superSpike, 0.0f, inDir, NULL))
 		dirHint = inDir;
 
 	BuildImpactContext (org, dirHint, &ctx);
 	EmitImpactDebrisBurst (&ctx, superSpike ? 20u : 10u);
-	EmitSpikeRicochet (&ctx, superSpike);
 	SpawnImpactDecal (&ctx, 1, superSpike);
+
+	const pinned_wall_impact_t wallImpact = {
+		org, dirHint, ctx.surfacePos, ctx.surfNormal, ctx.surfaceHit, superSpike,
+	};
+	if (!R_PinnedNails_TryStickWall (&wallImpact))
+		EmitSpikeRicochet (&ctx, superSpike);
 }
 
 void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalHint[3])
