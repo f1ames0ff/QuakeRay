@@ -183,6 +183,8 @@ void R_InitParticleTextures (void)
 	particletexture3 = TexMgr_LoadImage (
 		NULL,
 		NULL, "particle3", 64, 64, SRC_RGBA, particle3_data, "", (src_offset_t)particle3_data, TEXPREF_PERSIST | TEXPREF_ALPHA | TEXPREF_LINEAR);
+
+	R_GpuParticles_InitImpactDecals ();
 }
 
 /*
@@ -1232,6 +1234,7 @@ void R_DrawParticles (cb_context_t *cbx)
 {
 	R_BeginDebugUtilsLabel (cbx, "Particles");
 
+	R_GpuParticles_UploadDecals ();
 	R_DrawParticlesFaces (cbx);
 	R_EndDebugUtilsLabel (cbx);
 }

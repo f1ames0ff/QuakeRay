@@ -742,6 +742,17 @@ void CL_FinishRelink (void)
 #define PScript_EntParticleTrail(a, b, c) 1
 #endif
 
+static void CL_TrackFlyingSpike (int entnum, const entity_t *ent)
+{
+	if (ent->model->type != mod_alias)
+		return;
+
+	if (!strcmp (ent->model->name, "progs/spike.mdl"))
+		R_GpuParticles_TrackSpikeEntity (entnum, ent->origin, ent->msg_origins[1], ent->angles, 0);
+	else if (!strcmp (ent->model->name, "progs/s_spike.mdl"))
+		R_GpuParticles_TrackSpikeEntity (entnum, ent->origin, ent->msg_origins[1], ent->angles, 1);
+}
+
 static void CL_RelinkModelTrail (vec3_t oldorg, entity_t *ent)
 {
 	static const struct
@@ -863,6 +874,8 @@ void CL_RelinkEntities (void)
 				// can't draw it if we don't know where its parent is.
 				continue;
 			}
+
+		CL_TrackFlyingSpike (i, ent);
 
 		modelflags = (ent->effects >> 24) & 0xff;
 		modelflags |= ent->model->flags;
