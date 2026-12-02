@@ -25,6 +25,7 @@
 #include "quakedef.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
 #include "rt_pkz.h"
 #include "atomics.h"
 #include "qr_editor.h"
@@ -503,7 +504,7 @@ void RT_LIGHT_Emit(const rt_emitter_light_t *emitter)
 
     VectorAdd(emitter->position, resolved.offset, position);
     RT_FIXUP_LIGHT_INTENSITY(resolved.color, true);
-    RT_KeepEmissiveLightColor(resolved.color);
+    RT_KeepPointLightColor(resolved.color);
 
     if (light.spot && DotProduct(light.direction, light.direction) > 0.0f)
     {
@@ -2220,6 +2221,114 @@ static void RT_CustomParseFog(yaml_document_t *document, yaml_node_t *node)
     RT_CustomFogSet(&fog);
 }
 
+typedef struct rt_parsed_local_vol_s
+{
+    float    origin[3];
+    float    half_extents[3];
+    float    bounds;
+    qboolean has_origin;
+    qboolean has_half;
+    qboolean enabled;
+} rt_parsed_local_vol_t;
+
+static qboolean RT_ParseVec3Text(const char *val, float out_vec[3])
+{
+    char       *end = NULL;
+    const char *cur = val;
+
+    for (int axis = 0; axis < 3; axis++)
+    {
+        out_vec[axis] = strtof(cur, &end);
+        if (end == cur)
+            return false;
+        cur = end;
+    }
+    return true;
+}
+
+static void RT_CopyYamlScalarString(const yaml_node_t *node, char *dst, size_t dst_cap)
+{
+    size_t len = node->data.scalar.length;
+    if (len >= dst_cap)
+        len = dst_cap - 1u;
+    for (size_t i = 0u; i < len; i++)
+        dst[i] = (char)node->data.scalar.value[i];
+    dst[len] = 0;
+}
+
+static void RT_ApplyLocalVolumeField(const char *key, const char *val, rt_parsed_local_vol_t *out)
+{
+    if (!q_strcasecmp(key, "origin") && RT_ParseVec3Text(val, out->origin))
+        out->has_origin = true;
+    else if ((!q_strcasecmp(key, "half_extents") || !q_strcasecmp(key, "halfextents")) &&
+             RT_ParseVec3Text(val, out->half_extents))
+        out->has_half = true;
+    else if (!q_strcasecmp(key, "bounds"))
+        out->bounds = (float)atof(val);
+    else if (!q_strcasecmp(key, "enabled"))
+        (void)RT_CustomBoolFromString(val, &out->enabled);
+}
+
+static void RT_CustomParseLocalVolumeEntry(yaml_document_t *document, yaml_node_t *item)
+{
+    yaml_node_pair_t     *field;
+    rt_parsed_local_vol_t parsed = {
+        { 0.0f, 0.0f, 0.0f }, { 160.0f, 160.0f, 120.0f }, 0.0f, false, false, true
+    };
+
+    if (!item || item->type != YAML_MAPPING_NODE)
+        return;
+
+    for (field = item->data.mapping.pairs.start; field < item->data.mapping.pairs.top; field++)
+    {
+        yaml_node_t *fk = yaml_document_get_node(document, field->key);
+        yaml_node_t *fv = yaml_document_get_node(document, field->value);
+        char         fkb[64], fvb[256];
+
+        if (!fk || !fv || fk->type != YAML_SCALAR_NODE || fv->type != YAML_SCALAR_NODE)
+            continue;
+        if (fk->data.scalar.length >= sizeof(fkb) || fv->data.scalar.length >= sizeof(fvb))
+            continue;
+
+        RT_CopyYamlScalarString(fk, fkb, sizeof(fkb));
+        RT_CopyYamlScalarString(fv, fvb, sizeof(fvb));
+        RT_ApplyLocalVolumeField(fkb, fvb, &parsed);
+    }
+
+    if (!parsed.has_origin || !parsed.enabled)
+        return;
+
+    if (!parsed.has_half && parsed.bounds > 0.0f)
+        (void)RT_LightVolumeLocalAdd(parsed.origin, parsed.bounds);
+    else
+        (void)RT_LightVolumeLocalAddBox(parsed.origin, parsed.half_extents);
+}
+
+static void RT_CustomParseLocalVolumes(yaml_document_t *document, yaml_node_t *node)
+{
+    yaml_node_item_t *item;
+
+    RT_LightVolumeLocalSetHasSavedBlock(1);
+    if (!node || node->type != YAML_SEQUENCE_NODE)
+        return;
+
+    for (item = node->data.sequence.items.start; item < node->data.sequence.items.top; item++)
+        RT_CustomParseLocalVolumeEntry(document, yaml_document_get_node(document, *item));
+}
+
+static void RT_CustomDispatchLevelField(yaml_document_t *doc, const char *name, yaml_node_t *fv,
+                                        const char *level)
+{
+    if (!q_strcasecmp(name, "fog"))
+        RT_CustomParseFog(doc, fv);
+    else if (!q_strcasecmp(name, "sky"))
+        RT_CustomParseSky(doc, fv);
+    else if (!q_strcasecmp(name, "lights"))
+        RT_CustomParseLights(doc, fv, level);
+    else if (!q_strcasecmp(name, "local_volumes"))
+        RT_CustomParseLocalVolumes(doc, fv);
+}
+
 // A level section is either a mapping of "fog:" and "lights:" (the form the
 // editor writes) or, from the older files, a plain sequence of lights.
 static void RT_CustomLightsParse(const char *filebuf, int len, const char *level)
@@ -2276,13 +2385,7 @@ static void RT_CustomLightsParse(const char *filebuf, int len, const char *level
 
                     memcpy(fkb, fk->data.scalar.value, fk->data.scalar.length);
                     fkb[fk->data.scalar.length] = 0;
-
-                    if (!q_strcasecmp(fkb, "fog"))
-                        RT_CustomParseFog(&document, fv);
-                    else if (!q_strcasecmp(fkb, "sky"))
-                        RT_CustomParseSky(&document, fv);
-                    else if (!q_strcasecmp(fkb, "lights"))
-                        RT_CustomParseLights(&document, fv, level);
+                    RT_CustomDispatchLevelField(&document, fkb, fv, level);
                 }
             }
 
@@ -2301,7 +2404,10 @@ static qboolean rt_custom_load_text(const char *text, int len, const char *level
         return false;
 
     RT_CustomLightsParse(text, len, level);
-    return (rt_custom_light_count > 0 || rt_custom_fog.has_fog || rt_sky_parsed_count > 0) ? true : false;
+    return (rt_custom_light_count > 0 || rt_custom_fog.has_fog || rt_sky_parsed_count > 0 ||
+            RT_LightVolumeLocalHasSavedBlock())
+               ? true
+               : false;
 }
 
 static qboolean rt_custom_load_stream(FILE *f, const char *level)
@@ -2397,6 +2503,7 @@ void RT_CustomLights_ChangeMap(const char *mapname)
     RT_CustomFogSet(NULL);
     rt_custom_fog_applied = false;
     rt_sky_parsed_count = 0;
+    RT_LightVolumeLocalReset();
 
     if (!mapname || !mapname[0] || (!com_gamedir[0] && !com_searchpaths))
     {

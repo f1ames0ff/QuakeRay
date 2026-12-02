@@ -1944,15 +1944,46 @@ cascades. Positions and bounds stay in Quake units; qr_spatial_adapter converts 
 */
 static void RT_LightVolumeLocalAdd_f (void)
 {
-	float bounds = 512.0f;
+	const int argc = Cmd_Argc ();
+	float     origin[3] = { r_origin[0], r_origin[1], r_origin[2] };
+	int       slot = RT_LIGHT_VOLUME_LOCAL_ERR_BOUNDS;
 
-	if (Cmd_Argc () > 1)
-		bounds = (float)atof (Cmd_Argv (1));
+	if (argc >= 7)
+	{
+		float half_extents[3];
+		origin[0] = (float)atof (Cmd_Argv (1));
+		origin[1] = (float)atof (Cmd_Argv (2));
+		origin[2] = (float)atof (Cmd_Argv (3));
+		half_extents[0] = (float)atof (Cmd_Argv (4));
+		half_extents[1] = (float)atof (Cmd_Argv (5));
+		half_extents[2] = (float)atof (Cmd_Argv (6));
+		slot = RT_LightVolumeLocalAddBox (origin, half_extents);
+	}
+	else if (argc == 5)
+	{
+		origin[0] = (float)atof (Cmd_Argv (1));
+		origin[1] = (float)atof (Cmd_Argv (2));
+		origin[2] = (float)atof (Cmd_Argv (3));
+		slot = RT_LightVolumeLocalAdd (origin, (float)atof (Cmd_Argv (4)));
+	}
+	else if (argc == 4)
+	{
+		const float half_extents[3] = {
+			(float)atof (Cmd_Argv (1)),
+			(float)atof (Cmd_Argv (2)),
+			(float)atof (Cmd_Argv (3)),
+		};
+		slot = RT_LightVolumeLocalAddBox (origin, half_extents);
+	}
+	else
+	{
+		const float bounds = (argc > 1) ? (float)atof (Cmd_Argv (1)) : 512.0f;
+		slot = RT_LightVolumeLocalAdd (origin, bounds);
+	}
 
-	const int slot = RT_LightVolumeLocalAdd (r_origin, bounds);
 	if (slot == RT_LIGHT_VOLUME_LOCAL_ERR_BOUNDS)
 	{
-		Con_Printf ("rt_light_volume_local_add: bounds must be greater than 0\n");
+		Con_Printf ("rt_light_volume_local_add: bounds / half-extents must be greater than 0\n");
 		return;
 	}
 	if (slot == RT_LIGHT_VOLUME_LOCAL_ERR_FULL)
@@ -1968,9 +1999,10 @@ static void RT_LightVolumeLocalAdd_f (void)
 	}
 
 	const rt_light_volume_local_t *volume = RT_LightVolumeLocalGet (slot);
-	Con_Printf ("rt_light_volume_local: slot %d at %.1f %.1f %.1f, bounds %.1f\n",
+	Con_Printf ("rt_light_volume_local: slot %d at %.1f %.1f %.1f, half_extents %.1f %.1f %.1f\n",
 	            slot,
-	            volume->origin[0], volume->origin[1], volume->origin[2], volume->bounds);
+	            volume->origin[0], volume->origin[1], volume->origin[2],
+	            volume->half_extents[0], volume->half_extents[1], volume->half_extents[2]);
 }
 
 static void RT_LightVolumeLocalClear_f (void)
@@ -1991,8 +2023,10 @@ static void RT_LightVolumeLocalList_f (void)
 	for (int i = 0; i < count; i++)
 	{
 		const rt_light_volume_local_t *volume = RT_LightVolumeLocalGet (i);
-		Con_Printf ("  %d: %.1f %.1f %.1f bounds %.1f\n", i,
-		            volume->origin[0], volume->origin[1], volume->origin[2], volume->bounds);
+		Con_Printf ("  %d: %.1f %.1f %.1f half_extents %.1f %.1f %.1f (bounds %.1f)\n", i,
+		            volume->origin[0], volume->origin[1], volume->origin[2],
+		            volume->half_extents[0], volume->half_extents[1], volume->half_extents[2],
+		            volume->bounds);
 	}
 }
 

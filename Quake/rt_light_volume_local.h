@@ -32,10 +32,15 @@ typedef struct rt_light_volume_local_s
 {
 	float origin[3];
 	float bounds;
+	float half_extents[3];
 } rt_light_volume_local_t;
 
 int                            RT_LightVolumeLocalAdd (const float origin[3], float bounds);
+int                            RT_LightVolumeLocalAddBox (const float origin[3], const float half_extents[3]);
 void                           RT_LightVolumeLocalReset (void);
+void                           RT_LightVolumeLocalSetHasSavedBlock (int has_saved_block);
+int                            RT_LightVolumeLocalHasSavedBlock (void);
+int                            RT_LightVolumeLocalAutoGenerate (const QrLocalLightVolumeGenInfo *gen_info);
 int                            RT_LightVolumeLocalCount (void);
 const rt_light_volume_local_t *RT_LightVolumeLocalGet (int index);
 void                           RT_LightVolumeLocalFill (QrDrawFrameIlluminationParams *params);

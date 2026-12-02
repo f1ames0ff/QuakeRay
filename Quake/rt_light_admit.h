@@ -27,6 +27,9 @@ extern "C" {
 
 #define RT_LIGHT_RENDERER_KEEP_SUM 0.0001f
 #define RT_LIGHT_KEEP_SUM          0.0002f
+/* Spherical and spot lights pass through QuakeRelativePowerToMeters (/ 1600.0f) in
+   qr_spatial_adapter.cpp before LightManager checks kLightMinColorSum (0.0001f). */
+#define RT_LIGHT_KEEP_POINT_SUM    (RT_LIGHT_KEEP_SUM * 1600.0f)
 
 typedef struct rt_light_budget_s
 {
@@ -36,8 +39,10 @@ typedef struct rt_light_budget_s
 void RT_LightBudgetInit (rt_light_budget_t *budget);
 int  RT_LightBudgetRemaining (const rt_light_budget_t *budget);
 int  RT_LightBudgetClaim (rt_light_budget_t *budget, int count);
+void RT_LightBudgetRefund (rt_light_budget_t *budget, int count);
 
 void RT_KeepEmissiveLightColor (float color[3]);
+void RT_KeepPointLightColor (float color[3]);
 
 #ifdef __cplusplus
 }

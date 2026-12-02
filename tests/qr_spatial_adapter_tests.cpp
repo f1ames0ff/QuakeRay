@@ -68,6 +68,9 @@ struct CapturedState
     QrDrawFrameIlluminationParams illumination = {};
     bool hasSky = false;
     QrDrawFrameSkyParams sky = {};
+
+    std::vector<uint64_t> reachOverrideIds;
+    std::vector<float> reachOverrideMeters;
 };
 
 CapturedState g_captured;
@@ -155,6 +158,27 @@ QrResult QRCONV qrUploadTexturedAreaLight(QrInstance, const QrTexturedAreaLightU
 
 QrResult QRCONV qrUploadTexturedAreaLights(QrInstance, const QrTexturedAreaLightUploadInfo *, uint32_t)
 {
+    return QR_SUCCESS;
+}
+
+QrResult QRCONV qrSetLightGridReachOverrides(QrInstance, const uint64_t *pIds, const float *pReaches, uint32_t count)
+{
+    g_captured.reachOverrideIds.clear();
+    g_captured.reachOverrideMeters.clear();
+    if (pIds != nullptr && pReaches != nullptr && count > 0)
+    {
+        g_captured.reachOverrideIds.assign(pIds, pIds + count);
+        g_captured.reachOverrideMeters.assign(pReaches, pReaches + count);
+    }
+    return QR_SUCCESS;
+}
+
+QrResult QRCONV qrGenerateLocalLightVolumes(const QrLocalLightVolumeGenInfo *, QrLightVolumeLocal *, uint32_t *pOutCount)
+{
+    if (pOutCount != nullptr)
+    {
+        *pOutCount = 0u;
+    }
     return QR_SUCCESS;
 }
 
@@ -462,6 +486,30 @@ void TestLightVolumeLocalResetAndBoundsValidation()
     CHECK(RT_LightVolumeLocalCount() == 0, "RT_LightVolumeLocalReset must clear local count");
     CHECK(RT_LightVolumeLocalGet(0) == nullptr, "cleared store must return nullptr for slot 0");
 
+    const float boxOrigin[3] = { 160.0f, -80.0f, 120.0f };
+    const float boxHalf[3] = { 320.0f, 96.0f, 140.0f };
+    CHECK(RT_LightVolumeLocalAddBox(boxOrigin, boxHalf) == 0, "non-uniform AABB local volume add must succeed");
+    QrDrawFrameIlluminationParams boxIllum = {};
+    RT_LightVolumeLocalFill(&boxIllum);
+    ResetCaptured();
+    QrDrawFrameInfo boxFrame = {};
+    boxFrame.pIlluminationParams = &boxIllum;
+    QR_QuakeDrawFrame(nullptr, &boxFrame);
+    CHECK(g_captured.hasIllumination &&
+              ApproxEqual(g_captured.illumination.lightVolumeLocal[0].halfExtents.data[0], 320.0f * kUnit) &&
+              ApproxEqual(g_captured.illumination.lightVolumeLocal[0].halfExtents.data[1], 96.0f * kUnit) &&
+              ApproxEqual(g_captured.illumination.lightVolumeLocal[0].halfExtents.data[2], 140.0f * kUnit),
+          "non-uniform halfExtents must convert to meters through QR_QuakeDrawFrame");
+
+    const uint64_t overrideUids[2] = { 101ull, 202ull };
+    const float overrideReachesQuake[2] = { 480.0f, 960.0f };
+    QR_QuakeSetLightGridReachOverrides(nullptr, overrideUids, overrideReachesQuake, 2u);
+    CHECK(g_captured.reachOverrideMeters.size() == 2u &&
+              ApproxEqual(g_captured.reachOverrideMeters[0], 480.0f * kUnit) &&
+              ApproxEqual(g_captured.reachOverrideMeters[1], 960.0f * kUnit),
+          "QR_QuakeSetLightGridReachOverrides must scale Quake-unit reaches into meters");
+
+    RT_LightVolumeLocalReset();
     QrDrawFrameIlluminationParams afterMapChange = {};
     afterMapChange.lightVolumeLocalCount = 99u;
     RT_LightVolumeLocalFill(&afterMapChange);

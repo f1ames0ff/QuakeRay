@@ -23,10 +23,14 @@
 
 static rt_light_volume_local_t rt_light_volume_locals[QR_LIGHT_VOLUME_MAX_LOCAL];
 static int                     rt_light_volume_local_count;
+static int                     rt_light_volume_has_saved_block;
 
-int RT_LightVolumeLocalAdd (const float origin[3], float bounds)
+int RT_LightVolumeLocalAddBox (const float origin[3], const float half_extents[3])
 {
-	if (!isfinite (bounds) || !(bounds > 0.0f))
+	if (half_extents == NULL ||
+	    !isfinite (half_extents[0]) || !(half_extents[0] > 0.0f) ||
+	    !isfinite (half_extents[1]) || !(half_extents[1] > 0.0f) ||
+	    !isfinite (half_extents[2]) || !(half_extents[2] > 0.0f))
 	{
 		return RT_LIGHT_VOLUME_LOCAL_ERR_BOUNDS;
 	}
@@ -41,18 +45,73 @@ int RT_LightVolumeLocalAdd (const float origin[3], float bounds)
 		return RT_LIGHT_VOLUME_LOCAL_ERR_FULL;
 	}
 
+	float max_half = half_extents[0];
+	if (half_extents[1] > max_half)
+		max_half = half_extents[1];
+	if (half_extents[2] > max_half)
+		max_half = half_extents[2];
+
 	const int slot = rt_light_volume_local_count++;
 	rt_light_volume_locals[slot].origin[0] = origin[0];
 	rt_light_volume_locals[slot].origin[1] = origin[1];
 	rt_light_volume_locals[slot].origin[2] = origin[2];
-	rt_light_volume_locals[slot].bounds = bounds;
+	rt_light_volume_locals[slot].half_extents[0] = half_extents[0];
+	rt_light_volume_locals[slot].half_extents[1] = half_extents[1];
+	rt_light_volume_locals[slot].half_extents[2] = half_extents[2];
+	rt_light_volume_locals[slot].bounds = max_half * 2.0f;
 	return slot;
+}
+
+int RT_LightVolumeLocalAdd (const float origin[3], float bounds)
+{
+	if (!isfinite (bounds) || !(bounds > 0.0f))
+	{
+		return RT_LIGHT_VOLUME_LOCAL_ERR_BOUNDS;
+	}
+
+	const float half = bounds * 0.5f;
+	const float half_extents[3] = { half, half, half };
+	return RT_LightVolumeLocalAddBox (origin, half_extents);
 }
 
 void RT_LightVolumeLocalReset (void)
 {
 	rt_light_volume_local_count = 0;
+	rt_light_volume_has_saved_block = 0;
 	memset (rt_light_volume_locals, 0, sizeof (rt_light_volume_locals));
+}
+
+void RT_LightVolumeLocalSetHasSavedBlock (int has_saved_block)
+{
+	rt_light_volume_has_saved_block = has_saved_block ? 1 : 0;
+}
+
+int RT_LightVolumeLocalHasSavedBlock (void)
+{
+	return rt_light_volume_has_saved_block;
+}
+
+int RT_LightVolumeLocalAutoGenerate (const QrLocalLightVolumeGenInfo *gen_info)
+{
+	if (gen_info == NULL || rt_light_volume_has_saved_block || rt_light_volume_local_count > 0)
+	{
+		return rt_light_volume_local_count;
+	}
+
+	QrLightVolumeLocal generated[QR_LIGHT_VOLUME_MAX_LOCAL] = { { { { 0.0f, 0.0f, 0.0f } }, 0.0f, { { 0.0f, 0.0f, 0.0f } } } };
+	uint32_t           generated_count = 0u;
+
+	if (qrGenerateLocalLightVolumes (gen_info, generated, &generated_count) != QR_SUCCESS)
+	{
+		return 0;
+	}
+
+	for (uint32_t i = 0u; i < generated_count && rt_light_volume_local_count < QR_LIGHT_VOLUME_MAX_LOCAL; i++)
+	{
+		(void)RT_LightVolumeLocalAddBox (generated[i].origin.data, generated[i].halfExtents.data);
+	}
+
+	return rt_light_volume_local_count;
 }
 
 int RT_LightVolumeLocalCount (void)
@@ -92,5 +151,8 @@ void RT_LightVolumeLocalFill (QrDrawFrameIlluminationParams *params)
 		params->lightVolumeLocal[i].origin.data[1] = rt_light_volume_locals[i].origin[1];
 		params->lightVolumeLocal[i].origin.data[2] = rt_light_volume_locals[i].origin[2];
 		params->lightVolumeLocal[i].bounds = rt_light_volume_locals[i].bounds;
+		params->lightVolumeLocal[i].halfExtents.data[0] = rt_light_volume_locals[i].half_extents[0];
+		params->lightVolumeLocal[i].halfExtents.data[1] = rt_light_volume_locals[i].half_extents[1];
+		params->lightVolumeLocal[i].halfExtents.data[2] = rt_light_volume_locals[i].half_extents[2];
 	}
 }

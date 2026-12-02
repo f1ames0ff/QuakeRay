@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_dtal_groups.h"
 #include "rt_dtal_lod.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
 #include "gl_heap.h"
 
 extern cvar_t r_oldskyleaf;
@@ -1958,6 +1959,7 @@ static void RT_UploadEmissiveLight (const QrTexturedAreaLightUploadInfo *light_i
 			if (buried)
 			{
 				Atomic_AddUInt32 (&rt_emis_stats.buried, 1);
+				RT_LightBudgetRelease (1);
 				return;
 			}
 		}
@@ -2887,6 +2889,41 @@ static void RT_DtalLod_BuildEffective (void)
 	}
 }
 
+static qboolean RT_DtalGroupIsUnmergedNonProxy (int gi)
+{
+	if (rt_dtal_lod_group_merged != NULL && rt_dtal_lod_group_merged[gi])
+		return false;
+	if (rt_dtal_group_proxy != NULL && rt_dtal_group_proxy[gi] >= 0 &&
+	    rt_dtal_group_proxy[gi] < rt_wldlights_proxy_count)
+		return false;
+	return true;
+}
+
+static void RT_AppendUnmergedLodGroups (int groupCount)
+{
+	for (int gi = 0; gi < groupCount; gi++)
+	{
+		if (!RT_DtalGroupIsUnmergedNonProxy (gi))
+			continue;
+
+		const rt_dtal_group_t *group = &rt_dtal_build->groups[gi];
+		QrDtalGroupUploadInfo *parent = &rt_dtal_lod_upload_parents[rt_dtal_lod_upload_parent_count];
+
+		*parent = rt_dtal_parents[gi];
+		parent->memberBase = (uint32_t) rt_dtal_lod_upload_member_count;
+
+		for (uint32_t m = 0u; m < group->memberCount; m++)
+		{
+			rt_dtal_lod_upload_members[rt_dtal_lod_upload_member_count + (int)m] =
+			    rt_dtal_members[group->firstMember + m];
+		}
+
+		rt_dtal_lod_upload_member_count += (int) group->memberCount;
+		rt_dtal_lod_upload_parent_count++;
+		rt_dtal_lod_group_records++;
+	}
+}
+
 static int RT_DtalLod_BuildUpload (void)
 {
 	const uint32_t nodeCount = RT_Dtal_Lod_NodeCount (rt_dtal_lod_state);
@@ -2984,24 +3021,7 @@ static int RT_DtalLod_BuildUpload (void)
 		rt_dtal_lod_node_records++;
 	}
 
-	for (int gi = 0; gi < groupCount; gi++)
-	{
-		if (rt_dtal_lod_group_merged != NULL && rt_dtal_lod_group_merged[gi])
-			continue;
-
-		const rt_dtal_group_t *group = &rt_dtal_build->groups[gi];
-		QrDtalGroupUploadInfo *parent = &rt_dtal_lod_upload_parents[rt_dtal_lod_upload_parent_count];
-
-		*parent = rt_dtal_parents[gi];
-		parent->memberBase = (uint32_t) rt_dtal_lod_upload_member_count;
-
-		memcpy (&rt_dtal_lod_upload_members[rt_dtal_lod_upload_member_count], &rt_dtal_members[group->firstMember],
-		        (size_t) group->memberCount * sizeof (QrDtalMemberUpload));
-
-		rt_dtal_lod_upload_member_count += (int) group->memberCount;
-		rt_dtal_lod_upload_parent_count++;
-		rt_dtal_lod_group_records++;
-	}
+	RT_AppendUnmergedLodGroups (groupCount);
 
 	return 1;
 }
@@ -6195,6 +6215,53 @@ static void RT_RefreshStoredWorldProxyLights (void)
 	}
 }
 
+static int RT_CountNonProxyDtalGroups (void)
+{
+	int count = 0;
+	for (int gi = 0; gi < rt_dtal_build->groupCount; gi++)
+	{
+		if (rt_dtal_group_proxy == NULL || rt_dtal_group_proxy[gi] < 0 ||
+		    rt_dtal_group_proxy[gi] >= rt_wldlights_proxy_count)
+			count++;
+	}
+	return count;
+}
+
+static void RT_UploadActiveDtalGroupBatch (void)
+{
+	const qboolean lodUploaded = (rt_dtal_lod_active && rt_dtal_lod_state != NULL) &&
+	                             RT_DtalLod_BuildUpload () != 0;
+
+	if (rt_dtal_groups_rebuild_pending)
+		Atomic_StoreUInt32 (&rt_require_static_submit, true);
+
+	const int active_groups = lodUploaded ? rt_dtal_lod_upload_parent_count : RT_CountNonProxyDtalGroups ();
+	if (active_groups > 0 && RT_LightBudgetTake (active_groups))
+	{
+		const QrDtalGroupUploadBatch batch = {
+			.groupCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount),
+			.pGroups = lodUploaded ? rt_dtal_lod_upload_parents : rt_dtal_parents,
+			.memberCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_member_count : rt_dtal_build->memberCount),
+			.pMembers = lodUploaded ? rt_dtal_lod_upload_members : rt_dtal_members,
+		};
+
+		qboolean uploaded_ok = true;
+		if (batch.groupCount > 0 && batch.memberCount > 0)
+		{
+			QrResult r = qrUploadDtalGroups (vulkan_globals.instance, &batch);
+			QR_CHECK (r);
+			uploaded_ok = (r == QR_SUCCESS);
+		}
+
+		if (uploaded_ok)
+			RT_DtalGroups_Register (lodUploaded);
+		else
+			RT_LightBudgetRelease (active_groups);
+	}
+
+	RT_DtalGroupsDebugDraw ();
+}
+
 void RT_UploadAllWorldModelLights (void)
 {
 	/* Alias-model lights are counted while the parallel entity draws run; this runs after them
@@ -6226,34 +6293,7 @@ void RT_UploadAllWorldModelLights (void)
 
 	if (rt_dtal_groups_active && rt_dtal_build != NULL)
 	{
-		const qboolean lodUploaded = (rt_dtal_lod_active && rt_dtal_lod_state != NULL) &&
-		                             RT_DtalLod_BuildUpload () != 0;
-
-		if (rt_dtal_groups_rebuild_pending)
-		{
-			Atomic_StoreUInt32 (&rt_require_static_submit, true);
-		}
-
-		if (RT_LightBudgetTake (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount))
-		{
-			const QrDtalGroupUploadBatch batch = {
-				.groupCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount),
-				.pGroups = lodUploaded ? rt_dtal_lod_upload_parents : rt_dtal_parents,
-				.memberCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_member_count : rt_dtal_build->memberCount),
-				.pMembers = lodUploaded ? rt_dtal_lod_upload_members : rt_dtal_members,
-			};
-
-			if (batch.groupCount > 0 && batch.memberCount > 0)
-			{
-				QrResult r = qrUploadDtalGroups (vulkan_globals.instance, &batch);
-				QR_CHECK (r);
-			}
-
-			RT_DtalGroups_Register (lodUploaded);
-		}
-
-		RT_DtalGroupsDebugDraw ();
-
+		RT_UploadActiveDtalGroupBatch ();
 		return;
 	}
 
@@ -7963,6 +8003,28 @@ static void RT_FreeWorldLights (void)
 	memset (&rt_worldlights, 0, sizeof (rt_worldlights));
 }
 
+static void RT_AutoGenerateMapLocalLightVolumes (const qmodel_t *model)
+{
+	if (RT_LightVolumeLocalHasSavedBlock () || RT_LightVolumeLocalCount () > 0)
+		return;
+
+	QrLocalLightVolumeGenInfo gen_info = { 0 };
+	gen_info.numClusters = (uint32_t)rt_worldlights.num_clusters;
+	gen_info.pClusterMins = rt_worldclusters.cluster_mins;
+	gen_info.pClusterMaxs = rt_worldclusters.cluster_maxs;
+	gen_info.pClusterFlags = rt_worldclusters.cluster_flags;
+	gen_info.pClusterSkyVisibility = rt_worldclusters.sky_vis;
+	if (model != NULL)
+	{
+		gen_info.hasSceneBounds = QR_TRUE;
+		VectorCopy (model->mins, gen_info.sceneBoundsMin.data);
+		VectorCopy (model->maxs, gen_info.sceneBoundsMax.data);
+	}
+	gen_info.unitsPerMeter = 40.0f;
+	gen_info.maxVolumes = QR_LIGHT_VOLUME_MAX_LOCAL;
+	(void)RT_LightVolumeLocalAutoGenerate (&gen_info);
+}
+
 void RT_UploadWorldLights (void)
 {
 	qmodel_t *model = cl.worldmodel;
@@ -8076,6 +8138,7 @@ void RT_UploadWorldLights (void)
 
 	QrResult r = qrUploadWorldLights (vulkan_globals.instance, &info);
 	QR_CHECK (r);
+	RT_AutoGenerateMapLocalLightVolumes (model);
 }
 
 void RT_PrintEmissiveStats (void)

@@ -407,7 +407,9 @@ float RT_ClusterLightReachStatic (void);
 
 int RT_LightBudgetAvailable (void);
 qboolean RT_LightBudgetTake (int count);
+void RT_LightBudgetRelease (int count);
 void RT_KeepEmissiveLightColor (vec3_t color);
+void RT_KeepPointLightColor (vec3_t color);
 void RT_ClusterLightListsUpload (void);
 #define RT_CLUSTER_SLICES 16
 void RT_ClusterLightListsPrepare (uint32_t sliceCount);

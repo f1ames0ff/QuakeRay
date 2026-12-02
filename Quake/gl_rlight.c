@@ -1064,6 +1064,21 @@ qboolean RT_LightBudgetTake (int count)
 	return taken;
 }
 
+void RT_LightBudgetRelease (int count)
+{
+	if (count <= 0)
+		return;
+
+	if (rt_cluster_reg_mutex == NULL)
+		rt_cluster_reg_mutex = SDL_CreateMutex ();
+
+	SDL_LockMutex (rt_cluster_reg_mutex);
+
+	RT_LightBudgetRefund (&rt_light_budget, count);
+
+	SDL_UnlockMutex (rt_cluster_reg_mutex);
+}
+
 /* The reach a light of a moving entity is registered with, from rt_light_reach_dynamic: the
    distance the host promises such a light does not reach past, in Quake units. A light that moves
    is what makes the lists rebuild, so this is what keeps one entity from reaching every list of
@@ -1403,9 +1418,30 @@ static int       rt_leaf_cache_numleafs;
 static int       rt_leaf_cache_revision;
 
 static qboolean rt_cluster_pipeline_active;
+static qboolean rt_cluster_force_full_build;
 static double   rt_cluster_pipeline_start;
 static qboolean rt_cluster_publish_copy;
 static double   rt_cluster_publish_start;
+
+static void RT_PushLightGridReachOverridesOnly (void)
+{
+	static uint64_t grid_uids[RT_CLUSTER_MAX_LIGHTS];
+	static float    grid_reaches[RT_CLUSTER_MAX_LIGHTS];
+	const int       count = rt_cluster_light_count;
+
+	for (int li = 0; li < count; li++)
+	{
+		grid_uids[li] = rt_cluster_lights[li].uniqueID;
+		grid_reaches[li] = rt_cluster_lights[li].reach;
+	}
+
+	QrResult r = qrSetLightGridReachOverrides (
+		vulkan_globals.instance,
+		count > 0 ? grid_uids : NULL,
+		count > 0 ? grid_reaches : NULL,
+		(uint32_t)count);
+	QR_CHECK (r);
+}
 
 static void RT_BeginClusterLightUpload (uint32_t sliceCount)
 {
@@ -1429,24 +1465,8 @@ static void RT_BeginClusterLightUpload (uint32_t sliceCount)
 	QR_CHECK (r);
 }
 
-void RT_ClusterLightListsPrepare (uint32_t sliceCount)
+static qboolean RT_HandleClusterGridFastPath (const qmodel_t *wm)
 {
-	qmodel_t *wm = cl.worldmodel;
-
-	rt_cluster_pipeline_active = false;
-
-	if (!wm || wm->type != mod_brush || !wm->leafs || wm->numleafs < 2)
-		return;
-
-	rt_cluster_pipeline_active = true;
-	rt_cluster_pipeline_start = RT_Prof_Begin ();
-
-	/* The registry is what the lists are built from, so how many lights were accepted, how many
-	   additions were attempted and how many fell off the cap explain most of the churn. */
-	rt_cluster_last_lights = rt_cluster_light_count;
-	rt_cluster_last_attempts = rt_cluster_reg_attempts;
-	rt_cluster_last_dropped = rt_cluster_reg_dropped;
-
 	if (!rt_leaf_cache_map_valid || rt_leaf_cache_wm != wm || rt_leaf_cache_leafs != wm->leafs ||
 	    rt_leaf_cache_numleafs != wm->numleafs || rt_leaf_cache_revision != rt_elights_revision)
 	{
@@ -1459,6 +1479,38 @@ void RT_ClusterLightListsPrepare (uint32_t sliceCount)
 		for (int i = 0; i < RT_CLUSTER_MAX_LIGHTS; i++)
 			rt_leaf_cache[i].valid = false;
 	}
+
+	if (CVAR_TO_BOOL (rt_light_grid) && !rt_cluster_force_full_build)
+	{
+		RT_PushLightGridReachOverridesOnly ();
+		return true;
+	}
+
+	if (!CVAR_TO_BOOL (rt_light_grid))
+	{
+		(void)qrSetLightGridReachOverrides (vulkan_globals.instance, NULL, NULL, 0u);
+	}
+	return false;
+}
+
+void RT_ClusterLightListsPrepare (uint32_t sliceCount)
+{
+	qmodel_t *wm = cl.worldmodel;
+
+	rt_cluster_pipeline_active = false;
+
+	if (!wm || wm->type != mod_brush || !wm->leafs || wm->numleafs < 2)
+		return;
+
+	rt_cluster_last_lights = rt_cluster_light_count;
+	rt_cluster_last_attempts = rt_cluster_reg_attempts;
+	rt_cluster_last_dropped = rt_cluster_reg_dropped;
+
+	if (RT_HandleClusterGridFastPath (wm))
+		return;
+
+	rt_cluster_pipeline_active = true;
+	rt_cluster_pipeline_start = RT_Prof_Begin ();
 
 	const double prof_resolve = RT_Prof_Begin ();
 
@@ -1889,10 +1941,22 @@ void RT_WorldLightStats (rt_world_report_t *out)
 	out->demandP95 = rt_cluster_demand_p95;
 }
 
+static void RT_EnsureClusterReportBuilt (void)
+{
+	if (CVAR_TO_BOOL (rt_light_grid) && rt_cluster_light_count > 0 && vulkan_globals.instance != NULL)
+	{
+		rt_cluster_force_full_build = true;
+		RT_ClusterLightListsUpload ();
+		rt_cluster_force_full_build = false;
+	}
+}
+
 void RT_ClusterLightReport_f (void)
 {
 	const int maxLines = (rt_light_report_file != NULL) ? RT_CLUSTER_MAX_LIGHTS
 		: (Cmd_Argc () > 1) ? atoi (Cmd_Argv (1)) : 64;
+
+	RT_EnsureClusterReportBuilt ();
 
 	if (rt_light_diag_count <= 0)
 	{

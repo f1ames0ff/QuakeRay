@@ -584,7 +584,7 @@ static void RT_UploadAllDlights ()
 				intensity *= CLAMP (0.0f, (float)d_lightstylevalue[l->style] / 256.0f, 1.0f);
 			VectorScale (color, intensity, color);
 			RT_FIXUP_LIGHT_INTENSITY (color, true);
-			RT_KeepEmissiveLightColor (color);
+			RT_KeepPointLightColor (color);
 
 			QrSphericalLightUploadInfo info = {
 				.uniqueID = uid,
@@ -675,7 +675,7 @@ static void RT_UploadAllDlights ()
 		color[2] = 0.62f;
 		VectorScale (color, CVAR_TO_FLOAT (rt_dlight_intensity), color);
 		RT_FIXUP_LIGHT_INTENSITY (color, true);
-		RT_KeepEmissiveLightColor (color);
+		RT_KeepPointLightColor (color);
 
 		QrSphericalLightUploadInfo info = {
 			.uniqueID = (uint64_t)UINT32_MAX + 1 + RT_CUSTOM_LIGHTS_MAX,
