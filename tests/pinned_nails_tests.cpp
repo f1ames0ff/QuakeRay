@@ -264,6 +264,51 @@ void TestBrushLocalRoundTripAndDoorTrack ()
     Check(Near3(trackedDir, expectedDir1), "brush-attached nail direction rotates with rotating door");
 }
 
+void TestBrushDecalFrameOrthonormality ()
+{
+    const float orig0[3] = {50.0f, -20.0f, 12.0f};
+    const float ang0[3] = {15.0f, 30.0f, 0.0f};
+    const float pos0[3] = {56.0f, -18.0f, 20.0f};
+    const float norm0[3] = {0.0f, 0.0f, 1.0f};
+    const float tan0[3] = {1.0f, 0.0f, 0.0f};
+
+    float localPos[3] = {};
+    float localNorm[3] = {};
+    float localTan[3] = {};
+    float unusedPos[3] = {};
+    PinnedNail_WorldToBrushLocal(orig0, ang0, pos0, norm0, localPos, localNorm);
+    PinnedNail_WorldToBrushLocal(orig0, ang0, pos0, tan0, unusedPos, localTan);
+
+    const float orig1[3] = {90.0f, 40.0f, 36.0f};
+    const float ang1[3] = {15.0f, 120.0f, 0.0f};
+    float       worldPos[3] = {};
+    float       worldNorm[3] = {};
+    float       rawTan[3] = {};
+    PinnedNail_BrushLocalToWorld(orig1, ang1, localPos, localNorm, worldPos, worldNorm);
+    PinnedNail_BrushLocalToWorld(orig1, ang1, localPos, localTan, unusedPos, rawTan);
+
+    const float proj = rawTan[0] * worldNorm[0] + rawTan[1] * worldNorm[1] + rawTan[2] * worldNorm[2];
+    float       orthTan[3] = {
+        rawTan[0] - proj * worldNorm[0],
+        rawTan[1] - proj * worldNorm[1],
+        rawTan[2] - proj * worldNorm[2],
+    };
+    const float nLen = std::sqrt(worldNorm[0] * worldNorm[0] + worldNorm[1] * worldNorm[1] + worldNorm[2] * worldNorm[2]);
+    const float tLen = std::sqrt(orthTan[0] * orthTan[0] + orthTan[1] * orthTan[1] + orthTan[2] * orthTan[2]);
+    orthTan[0] /= tLen;
+    orthTan[1] /= tLen;
+    orthTan[2] /= tLen;
+
+    const float dotNT = orthTan[0] * worldNorm[0] + orthTan[1] * worldNorm[1] + orthTan[2] * worldNorm[2];
+    Check(Near(nLen, 1.0f, 1e-5f) && Near(tLen, 1.0f, 1e-5f) && std::fabs(dotNT) < 1e-5f,
+          "reconstructed decal normal and tangent stay unit-length and orthogonal");
+
+    const float expectedNorm[3] = {0.0f, 0.0f, 1.0f};
+    const float expectedTan[3] = {0.0f, 1.0f, 0.0f};
+    Check(Near3(worldNorm, expectedNorm), "rotated brush decal normal stays locked to brush face");
+    Check(Near3(orthTan, expectedTan), "rotated brush decal tangent rotates +90 deg in yaw with brush");
+}
+
 } // namespace
 
 int main ()
@@ -273,6 +318,7 @@ int main ()
     TestTriangleFrameInvarianceAndMorph();
     TestBuildSpikeTransformEmbedding();
     TestBrushLocalRoundTripAndDoorTrack();
+    TestBrushDecalFrameOrthonormality();
 
     if (g_failures != 0)
     {

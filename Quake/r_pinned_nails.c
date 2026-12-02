@@ -448,13 +448,16 @@ static void UpdateWallNailSlot (pinned_wall_nail_t *nail)
 	}
 
 	const entity_t *ent = &cl.entities[nail->brushEntNum];
+	if (ent->msgtime != cl.mtime[0])
+		return;
+
 	if (ent->model == NULL)
 	{
 		R_GpuParticles_EjectPinnedNail (nail->lastWorldPos, nail->lastWorldPos, nail->superSpike);
 		nail->active = false;
 		return;
 	}
-	if (ent->msgtime != cl.mtime[0] || ent->model != nail->brushModel)
+	if (ent->model != nail->brushModel)
 	{
 		nail->active = false;
 		return;

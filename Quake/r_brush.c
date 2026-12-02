@@ -219,6 +219,11 @@ texture_t *R_TextureForEntityFrame (texture_t *base, const entity_t *ent)
 	return R_TextureAnimation (base, ent != NULL ? ent->frame : 0);
 }
 
+static QrGeometryUploadFlags RT_PolyDecalUploadFlag (qboolean is_sky)
+{
+	return is_sky ? 0u : QR_GEOMETRY_UPLOAD_RECEIVE_DECALS_BIT;
+}
+
 /*
 ================
 DrawGLPoly
@@ -304,6 +309,7 @@ void DrawGLPoly (
 		QrGeometryUploadInfo info = {
 			.uniqueID = uniqueid,
 			.flags = QR_GEOMETRY_UPLOAD_GENERATE_NORMALS_BIT |
+			         RT_PolyDecalUploadFlag (is_sky) |
 			         (RT_UV_TRANSFORM_ACTIVE (tex) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0),
 			.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
 			.passThroughType = QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
