@@ -71,6 +71,7 @@ struct CapturedState
 
     std::vector<uint64_t> reachOverrideIds;
     std::vector<float> reachOverrideMeters;
+    bool mockGenLocalVolume = false;
 };
 
 CapturedState g_captured;
@@ -173,11 +174,21 @@ QrResult QRCONV qrSetLightGridReachOverrides(QrInstance, const uint64_t *pIds, c
     return QR_SUCCESS;
 }
 
-QrResult QRCONV qrGenerateLocalLightVolumes(const QrLocalLightVolumeGenInfo *, QrLightVolumeLocal *, uint32_t *pOutCount)
+QrResult QRCONV qrGenerateLocalLightVolumes(const QrLocalLightVolumeGenInfo *, QrLightVolumeLocal *pOutVolumes, uint32_t *pOutCount)
 {
     if (pOutCount != nullptr)
     {
-        *pOutCount = 0u;
+        if (g_captured.mockGenLocalVolume && pOutVolumes != nullptr)
+        {
+            pOutVolumes[0].origin = { { 16.0f, 32.0f, 48.0f } };
+            pOutVolumes[0].bounds = 128.0f;
+            pOutVolumes[0].halfExtents = { { 64.0f, 48.0f, 32.0f } };
+            *pOutCount = 1u;
+        }
+        else
+        {
+            *pOutCount = 0u;
+        }
     }
     return QR_SUCCESS;
 }
@@ -440,8 +451,8 @@ void TestDrawFrameIdTech8IlluminationConversion()
     CHECK(out.finalGatherEnabled == 1u && out.finalGatherQuality == 1u &&
               out.ssdoEnabled == 1u && ApproxEqual(out.ssdoStrength, 1.5f) &&
               ApproxEqual(out.ssdoRadius, 18.0f * kUnit) && out.asyncComputeEnabled == 1u,
-          "Wave 2 illumination params & ssdoRadius meter conversion mismatch");
-    CHECK(QR_LIGHT_VOLUME_MAX_LOCAL == 100u, "Wave 2 local light volume budget must be 100");
+          "Wave 3 illumination params & ssdoRadius meter conversion mismatch");
+    CHECK(QR_LIGHT_VOLUME_MAX_LOCAL == 100u, "Wave 3 local light volume budget must be 100");
 }
 
 void TestLightVolumeLocalResetAndBoundsValidation()
@@ -515,6 +526,21 @@ void TestLightVolumeLocalResetAndBoundsValidation()
     RT_LightVolumeLocalFill(&afterMapChange);
     CHECK(afterMapChange.lightVolumeLocalCount == 0u,
           "after map-change reset, illumination params must receive 0 local volumes");
+
+    g_captured.mockGenLocalVolume = true;
+    QrLocalLightVolumeGenInfo genInfo = {};
+    RT_LightVolumeLocalSetHasSavedBlock(1);
+    CHECK(RT_LightVolumeLocalHasSavedBlock() == 1,
+          "RT_LightVolumeLocalSetHasSavedBlock(1) must set saved-block flag");
+    CHECK(RT_LightVolumeLocalAutoGenerate(&genInfo) == 0 && RT_LightVolumeLocalCount() == 0,
+          "saved-block flag must suppress RT_LightVolumeLocalAutoGenerate overwrite");
+    RT_LightVolumeLocalReset();
+    CHECK(RT_LightVolumeLocalHasSavedBlock() == 0,
+          "RT_LightVolumeLocalReset must clear saved-block flag");
+    CHECK(RT_LightVolumeLocalAutoGenerate(&genInfo) == 1 && RT_LightVolumeLocalCount() == 1,
+          "RT_LightVolumeLocalAutoGenerate must populate when saved-block flag is cleared");
+    g_captured.mockGenLocalVolume = false;
+    RT_LightVolumeLocalReset();
 }
 
 } // namespace

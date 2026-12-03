@@ -52,6 +52,7 @@
 #include "gl_heap.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
 #include "rt_dtal_debug.h"
 #include "rt_pkz.h"
 #include "keys.h"
@@ -11019,6 +11020,29 @@ static void QRE_CustomWriteLevel (FILE *out, const char *level)
 		for (i = 0; i < count; i++)
 			RT_CustomLights_WriteEntry (out, &lights[i]);
 	}
+
+	{
+		int local_count = RT_LightVolumeLocalCount ();
+
+		if (local_count > 0)
+		{
+			fprintf (out, "  local_volumes:\n");
+			for (i = 0; i < local_count; i++)
+			{
+				const rt_light_volume_local_t *lv = RT_LightVolumeLocalGet (i);
+				if (lv == NULL)
+					continue;
+				fprintf (out, "    - origin: %.6g %.6g %.6g\n",
+				         lv->origin[0], lv->origin[1], lv->origin[2]);
+				fprintf (out, "      half_extents: %.6g %.6g %.6g\n",
+				         lv->half_extents[0], lv->half_extents[1], lv->half_extents[2]);
+			}
+		}
+		else if (RT_LightVolumeLocalHasSavedBlock ())
+		{
+			fprintf (out, "  local_volumes: []\n");
+		}
+	}
 }
 
 // Whether the lines indented under a just-read key form an emitter list. The
@@ -11971,6 +11995,8 @@ static void QRE_ResetAll (void)
 		RT_CustomLights_ChangeMap (cl.mapname);
 		Fog_NewMap ();
 		RT_CustomLights_ApplyFog ();
+		if (cl.worldmodel != NULL)
+			RT_UploadWorldLights ();
 	}
 	else
 	{
