@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "tasks.h"
 #include "qr_editor.h"
 #include "rt_weapon_fx.h"
+#include "qr_physics.h"
 #include <setjmp.h>
 
 /*
@@ -686,6 +687,7 @@ void Host_ClearMemory (void)
 
 	Con_DPrintf ("Clearing memory\n");
 	QR_Editor_OnNewMap ();
+	QR_Physics_ClearRagdolls ();
 	Mod_ClearAll ();
 	Sky_ClearAll ();
 	if (!isDedicated)
@@ -1146,6 +1148,7 @@ void Host_Init (void)
 		Sys_PrintSystemInfo ();
 		Sbar_Init ();
 		CL_Init ();
+		QR_Physics_Init ();
 	}
 
 #ifdef PSET_SCRIPT
@@ -1202,6 +1205,7 @@ void Host_Shutdown (void)
 		GL_SynchronizeEndRenderingTask ();
 
 	QR_Editor_Shutdown (); // releases the ImGui context and the font material
+	QR_Physics_Shutdown ();
 
 	Host_WriteConfiguration ();
 

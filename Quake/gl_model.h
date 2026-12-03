@@ -601,6 +601,7 @@ typedef struct qmodel_s
 	QrVertex *rtvertices;	// hdr->numposes * hdr->numverts_vbo
 	struct rt_dtal_cache_s *rt_dtal;	// DTAL emissive pieces, see RT_AddAliasEmissiveLights
 	struct rt_movable_model_s *rt_movable;
+	struct qr_rig_s *qr_rig;	// Unified skeleton/ragdoll rig (MD5 native or .qrig sidecar)
 
 	//
 	// additional model data
@@ -611,8 +612,13 @@ typedef struct qmodel_s
 
 //============================================================================
 
+struct qr_rig_surf_slice_s;
+
 void      Mod_Init (void);
 void      Mod_ClearAll (void);
+void      Mod_ClearAllRigs (void);
+void      Mod_TryLoadExternalRig (qmodel_t *mod, uint32_t num_vbo_verts, uint32_t num_surfaces,
+                                  const struct qr_rig_surf_slice_s *slices);
 void      Mod_ResetAll (void); // for gamedir changes (Host_Game_f)
 qmodel_t *Mod_ForName (const char *name, qboolean crash);
 void	 *Mod_Extradata (qmodel_t *mod); // handles caching

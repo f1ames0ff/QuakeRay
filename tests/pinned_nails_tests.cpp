@@ -309,6 +309,44 @@ void TestBrushDecalFrameOrthonormality ()
     Check(Near3(orthTan, expectedTan), "rotated brush decal tangent rotates +90 deg in yaw with brush");
 }
 
+void TestSeveredRagdollNullVertsGuard ()
+{
+    pinned_ragdoll_ref_t ref = {};
+    ref.i0 = 0u;
+    ref.i1 = 1u;
+    ref.i2 = 2u;
+    ref.bary[0] = 0.25f;
+    ref.bary[1] = 0.50f;
+    ref.bary[2] = 0.25f;
+    ref.localDir[2] = 1.0f;
+
+    QrTransform xf = {};
+    xf.matrix[0][0] = 1.0f;
+    xf.matrix[1][1] = 1.0f;
+    xf.matrix[2][2] = 1.0f;
+    xf.matrix[0][3] = 100.0f;
+
+    float pos[3] = {};
+    float dir[3] = {};
+    Check(PinnedNail_EvalRagdollPose(&ref, 3u, nullptr, &xf, pos, dir) == 0,
+          "severed ragdoll null vertices safely rejected");
+
+    QrVertex tri[3] = {};
+    tri[1].position[0] = 4.0f;
+    tri[2].position[1] = 4.0f;
+    pinned_ragdoll_ref_t badRef = ref;
+    badRef.i2 = 5u;
+    Check(PinnedNail_EvalRagdollPose(&badRef, 3u, tri, &xf, pos, dir) == 0,
+          "out-of-range ragdoll vertex index safely rejected");
+
+    Check(PinnedNail_EvalRagdollPose(&ref, 3u, tri, &xf, pos, dir) == 1,
+          "valid ragdoll vertices evaluate pinned nail pose");
+    const float expectedPos[3] = {102.0f, 1.0f, 0.0f};
+    const float expectedDir[3] = {0.0f, 0.0f, 1.0f};
+    Check(Near3(pos, expectedPos) && Near3(dir, expectedDir),
+          "pinned nail position and direction follow ragdoll transform");
+}
+
 } // namespace
 
 int main ()
@@ -319,6 +357,7 @@ int main ()
     TestBuildSpikeTransformEmbedding();
     TestBrushLocalRoundTripAndDoorTrack();
     TestBrushDecalFrameOrthonormality();
+    TestSeveredRagdollNullVertsGuard();
 
     if (g_failures != 0)
     {

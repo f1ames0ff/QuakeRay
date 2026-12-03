@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "photocam.h"
 #include "observer.h"
 #include "r_pinned_nails.h"
+#include "qr_physics.h"
 
 // we need to declare some mouse variables here, because the menu system
 // references them.
@@ -155,6 +156,7 @@ void CL_ClearState (void)
 
 	CL_ResetRtViewState ();
 	R_PinnedNails_Clear ();
+	QR_Physics_ClearRagdolls ();
 
 	// johnfitz -- cl_entities is now dynamically allocated
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
@@ -219,6 +221,7 @@ void CL_Disconnect (void)
 
 	CL_ResetRtViewState ();
 	R_PinnedNails_Clear ();
+	QR_Physics_ClearRagdolls ();
 }
 
 void CL_Disconnect_f (void)
@@ -1055,6 +1058,7 @@ void CL_RelinkEntities (void)
 	// johnfitz
 
 	R_PinnedNails_UpdateClient ();
+	QR_Physics_OnClientRelink ();
 }
 
 #ifdef PSET_SCRIPT

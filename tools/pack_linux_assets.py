@@ -67,13 +67,23 @@ def unpack_quake_pak(pak_path: Path, dest_dir: Path) -> None:
             out_path.write_bytes(stream.read(length))
 
 
+def _copy_baked_rigs(asset_root: Path, stage: Path) -> None:
+    rigs_src = asset_root / "rigs"
+    if rigs_src.is_dir():
+        stage_rigs = stage / "rigs"
+        stage_rigs.mkdir(parents=True, exist_ok=True)
+        for item in rigs_src.iterdir():
+            if item.is_file() and item.suffix == ".qrig":
+                shutil.copy2(item, stage_rigs / item.name)
+
+
 def pack_engine_assets(repo: Path, build_dir: Path, *, require_shaders: bool = False) -> bool:
     repo = repo.resolve()
     build_dir = build_dir.resolve()
     game_dir = build_dir / "id1"
     game_dir.mkdir(parents=True, exist_ok=True)
 
-    for stale in ("materials", "textures", "progs", "mdl_skins", "shaders", "gfx"):
+    for stale in ("materials", "textures", "progs", "mdl_skins", "shaders", "gfx", "rigs"):
         stale_path = game_dir / stale
         if stale_path.is_dir() and not stale_path.is_symlink():
             shutil.rmtree(stale_path)
@@ -131,6 +141,7 @@ def pack_engine_assets(repo: Path, build_dir: Path, *, require_shaders: bool = F
             for item in asset_root.iterdir():
                 if item.is_file():
                     shutil.copy2(item, stage_gfx / item.name)
+        _copy_baked_rigs(asset_root, stage)
         font_src = repo / "third_party/imgui/fonts/Roboto-Regular.ttf"
         if font_src.is_file():
             shutil.copy2(font_src, stage_gfx / "Roboto-Regular.ttf")

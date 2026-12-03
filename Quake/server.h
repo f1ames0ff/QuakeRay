@@ -310,6 +310,7 @@ void SV_SendClientMessages (void);
 void SV_ClearDatagram (void);
 
 int SV_ModelIndex (const char *name);
+struct qmodel_s *SV_ModelForIndex (int index);
 
 void SV_SetIdealPitch (void);
 

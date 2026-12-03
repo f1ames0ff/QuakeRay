@@ -25,5 +25,6 @@ void SV_Gibs_OnCall (dfunction_t *callee, dfunction_t *caller);
 void SV_Gibs_OnSpawn (edict_t *ed);
 void SV_Gibs_Apply (edict_t *ent);
 void SV_Gibs_OnNewMap (void);
+int  SV_Gibs_CrushCorpse (int entnum, const float pos_qu[3]);
 
 #endif /* SV_GIBS_H */

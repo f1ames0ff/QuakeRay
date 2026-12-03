@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "rt_lights.h"
 #include "rt_weapon_fx.h"
+#include "qr_physics.h"
 
 extern cvar_t r_lerpmodels, r_lerpmove; // johnfitz
 extern cvar_t scr_fov;
@@ -554,6 +555,238 @@ static void R_UpdateViewmodelDepthBounds (qboolean isfirstperson, const QrVertex
     }
 }
 
+typedef struct
+{
+	QrTransform     transform;
+	const QrVertex *rag_verts;
+	const QrVertex *p1_verts;
+	const QrVertex *p2_verts;
+	float           blend;
+	int             is_severed;
+	int             entnum;
+} r_alias_draw_state_t;
+
+static int R_AliasPrepareDrawState (const entity_t *e, const aliashdr_t *paliashdr, lerpdata_t *lerpdata,
+                                    float blend, r_alias_draw_state_t *out)
+{
+	const qboolean  isfirstperson = (e == &cl.viewent);
+	const qboolean  isviewer = (e == &cl.entities[cl.viewentity]) && !CVAR_TO_BOOL (chase_active);
+	const int       entnum = (!isfirstperson && !isviewer && cl.entities != NULL && e >= cl.entities &&
+	                    e < cl.entities + cl.max_edicts)
+	                             ? (int)(e - cl.entities)
+	                             : -1;
+	int             cluster = RT_ResolvePointCluster (lerpdata->origin);
+	const QrVertex *rag_verts = NULL;
+	int             rag_cluster = 0;
+
+	out->is_severed = 0;
+	out->entnum = entnum;
+
+	if (entnum > 0 && QR_Ragdoll_GetRenderState (entnum, e->model, &rag_verts, &out->transform, &rag_cluster))
+	{
+		if (QR_Ragdoll_IsSevered (entnum, e->model))
+		{
+			const QrVertex *sev0 = NULL;
+			QR_Ragdoll_GetSeveredSurface (entnum, e->model, 0u, &sev0, NULL, NULL, NULL);
+			if (sev0 == NULL)
+				sev0 = GetModelVerticesForPose (e->model, (aliashdr_t *)paliashdr, lerpdata->pose1);
+			out->is_severed = 1;
+			out->rag_verts = sev0;
+			out->p1_verts = sev0;
+			out->p2_verts = sev0;
+			out->blend = 0.0f;
+			return (rag_cluster > 0) ? rag_cluster : cluster;
+		}
+		out->rag_verts = rag_verts;
+		out->p1_verts = rag_verts;
+		out->p2_verts = rag_verts;
+		out->blend = 0.0f;
+		return (rag_cluster > 0) ? rag_cluster : cluster;
+	}
+
+	out->rag_verts = NULL;
+	out->transform = RT_GetAliasModelTransform (paliashdr, lerpdata, isfirstperson, e->model);
+	out->p1_verts = GetModelVerticesForPose (e->model, (aliashdr_t *)paliashdr, lerpdata->pose1);
+	out->p2_verts = GetModelVerticesForPose (e->model, (aliashdr_t *)paliashdr, lerpdata->pose2);
+	out->blend = blend;
+	return cluster;
+}
+
+static const QrVertex *R_AliasSelectPoseVerts (qmodel_t *model, aliashdr_t *paliashdr, const lerpdata_t *lerpdata,
+                                               const r_alias_draw_state_t *st, int cluster)
+{
+	if (st->rag_verts != NULL)
+		return st->rag_verts;
+	return GetPoseVertices (model, paliashdr, lerpdata->pose1, lerpdata->pose2, st->blend, cluster);
+}
+
+typedef struct
+{
+	const QrVertex       *verts;
+	const uint32_t       *indices;
+	uint32_t              num_verts;
+	uint32_t              num_indices;
+	QrGeometryUploadFlags flags;
+} r_alias_geom_view_t;
+
+static int R_AliasSelectLegacyGeom (const entity_t *e, aliashdr_t *paliashdr, const lerpdata_t *lerpdata,
+                                     const r_alias_draw_state_t *st, qboolean isfirstperson,
+                                     r_alias_geom_view_t *out)
+{
+	if (st->is_severed)
+		return QR_Ragdoll_GetSeveredSurface (st->entnum, e->model, 0u, &out->verts, &out->num_verts,
+		                                     &out->indices, &out->num_indices) &&
+		       out->num_verts > 0u && out->num_indices >= 3u;
+	out->verts = R_AliasSelectPoseVerts (e->model, paliashdr, lerpdata, st, 0);
+	out->num_verts = (uint32_t)paliashdr->numverts_vbo;
+	out->indices = e->model->rtindices;
+	out->num_indices = (uint32_t)paliashdr->numindexes;
+	R_AliasApplyWeaponHeat (isfirstperson, e->model, paliashdr, paliashdr->numverts_vbo, 0, &out->verts, &out->flags);
+	return (out->verts != NULL && out->num_verts > 0u && out->indices != NULL && out->num_indices >= 3u);
+}
+
+static int R_AliasSelectEnhancedSurf (const entity_t *e, aliashdr_t *paliashdr, const aliashdr_t *surf,
+                                      uint32_t surf_idx, const QrVertex *verts, const r_alias_draw_state_t *st,
+                                      r_alias_geom_view_t *out)
+{
+	if (st->is_severed)
+		return QR_Ragdoll_GetSeveredSurface (st->entnum, e->model, surf_idx, &out->verts, &out->num_verts,
+		                                     &out->indices, &out->num_indices) &&
+		       out->num_verts > 0u && out->num_indices >= 3u;
+	out->verts = verts + surf->firstvertex_vbo;
+	out->num_verts = (uint32_t)surf->numverts;
+	out->indices = e->model->rtindices + surf->firstindex;
+	out->num_indices = surf->numindices;
+	R_AliasApplyWeaponHeat ((e == &cl.viewent), e->model, paliashdr, surf->numverts, surf->firstvertex_vbo,
+	                        &out->verts, &out->flags);
+	return 1;
+}
+
+static void R_AliasUploadSeveredMeatCap (const r_alias_draw_state_t *st, const entity_t *e, int cluster,
+                                          uint64_t cap_uid, QrUploadLane lane)
+{
+	if (!st->is_severed)
+		return;
+
+	const QrVertex *cap_v = NULL;
+	const uint32_t *cap_idx = NULL;
+	uint32_t        cap_nv = 0u, cap_ni = 0u;
+
+	if (!QR_Ragdoll_GetSeveredCap (st->entnum, e->model, &cap_v, &cap_nv, &cap_idx, &cap_ni) ||
+	    cap_nv == 0u || cap_ni < 3u)
+		return;
+
+	gltexture_t *meat = r_lightmap_cheatsafe ? whitetexture : QR_Physics_GetMeatTexture ();
+	if (meat == NULL)
+		meat = notexture;
+
+	QrGeometryUploadInfo cap_info = {
+		.uniqueID = cap_uid,
+		.flags = QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT |
+		         (RT_UV_TRANSFORM_ACTIVE (meat) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0u),
+		.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
+		.passThroughType = QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+		.visibilityType = QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
+		.vertexCount = cap_nv,
+		.pVertices = cap_v,
+		.indexCount = cap_ni,
+		.pIndices = cap_idx,
+		.layerColors = {RT_COLOR_WHITE},
+		.layerBlendingTypes = {QR_GEOMETRY_MATERIAL_BLEND_TYPE_OPAQUE},
+		.texCoordScale = {meat->rtuvscale[0], meat->rtuvscale[1]},
+		.texCoordOffset = {meat->rtuvoffset[0], meat->rtuvoffset[1]},
+		.geomMaterial = {meat->rtmaterial, QR_NO_MATERIAL},
+		.defaultRoughness = CVAR_TO_FLOAT (rt_model_rough),
+		.defaultMetallicity = CVAR_TO_FLOAT (rt_model_metal),
+		.defaultEmission = 0,
+		.transform = st->transform,
+		.clusterOverride = RT_AliasClusterOverride (cluster),
+	};
+	TexMgr_FillSubsurfaceUpload (meat, &cap_info);
+
+	qrUploadLanePush (vulkan_globals.instance, lane);
+	const QrResult r = qrUploadGeometry (vulkan_globals.instance, &cap_info);
+	qrUploadLanePop (vulkan_globals.instance);
+	QR_CHECK (r);
+}
+
+static void R_AliasEmitLegacyDtal (const entity_t *e, aliashdr_t *paliashdr, const r_alias_draw_state_t *geom_state,
+                                   gltexture_t *tx, int entuniqueid, qboolean *out_dtal)
+{
+	if (e == &cl.viewent)
+		return;
+
+	const QrVertex *v1 = geom_state->p1_verts;
+	const QrVertex *v2 = geom_state->p2_verts;
+	float           blend = geom_state->blend;
+	int             nv = paliashdr->numverts_vbo;
+	const uint32_t *idx = e->model->rtindices;
+	int             ni = paliashdr->numindexes;
+
+	if (geom_state->is_severed)
+	{
+		const QrVertex *sev_v = NULL;
+		const uint32_t *sev_idx = NULL;
+		uint32_t        sev_nv = 0u, sev_ni = 0u;
+		if (!QR_Ragdoll_GetSeveredSurface (geom_state->entnum, e->model, 0u, &sev_v, &sev_nv, &sev_idx, &sev_ni) ||
+		    sev_v == NULL || sev_nv == 0u || sev_idx == NULL || sev_ni < 3u)
+			return;
+		v1 = sev_v;
+		v2 = sev_v;
+		blend = 0.0f;
+		nv = (int)sev_nv;
+		idx = sev_idx;
+		ni = (int)sev_ni;
+	}
+
+	RT_AddAliasEmissiveLights (e->model, tx, RT_GetAliasModelUniqueId (entuniqueid), v1, v2, blend, nv, idx, ni,
+	                           &geom_state->transform, out_dtal);
+}
+
+static void R_AliasEmitLegacyLights (const entity_t *e, aliashdr_t *paliashdr, const lerpdata_t *lerpdata,
+                                     const r_alias_draw_state_t *geom_state, gltexture_t *tx, int entuniqueid)
+{
+	const double prof_lights = RT_Prof_Begin ();
+	qboolean     dtal_qualifies = false;
+
+	R_AliasEmitLegacyDtal (e, paliashdr, geom_state, tx, entuniqueid, &dtal_qualifies);
+
+	if (!dtal_qualifies && tx && tx->rthaslightcolor && tx->rtislight && RT_AllowFakeLights ())
+	{
+		rt_emitter_light_t light = {0};
+
+		light.name = tx->name;
+		light.uniqueID = RT_GetAliasModelUniqueId (entuniqueid);
+		light.kind = RT_LIGHT_KIND_MATERIAL;
+		VectorCopy (lerpdata->origin, light.position);
+		VectorCopy (tx->rtlightcolor, light.color);
+		light.intensity = CVAR_TO_FLOAT (rt_dlight_intensity);
+		light.radius = CVAR_TO_FLOAT (rt_dlight_radius);
+		light.modelSize = RT_AliasModelLightSize (paliashdr, lerpdata, e->model);
+		light.style = -1;
+
+		RT_LIGHT_Emit (&light);
+	}
+	RT_Prof_End (RT_PROF_ALIAS_LIGHTS, prof_lights);
+}
+
+static gltexture_t *R_AliasResolveEnhancedSurfSkin (const entity_t *e, const aliashdr_t *surf, qboolean *io_rasterize,
+                                                    qboolean *io_alphatest)
+{
+	int          skinnum = (e->skinnum >= 0 && e->skinnum < surf->numskins) ? e->skinnum : 0;
+	gltexture_t *tx = surf->gltextures[skinnum][0];
+
+	if (!tx)
+		tx = notexture;
+	if (r_lightmap_cheatsafe)
+		tx = whitetexture;
+	if (tx && tx->rtalphatest)
+		*io_alphatest = true;
+	if (tx && tx->rtforcerasterize)
+		*io_rasterize = true;
+	return tx;
+}
+
 static void GL_DrawAliasFrame(
     cb_context_t* cbx, entity_t* e, aliashdr_t* paliashdr, lerpdata_t lerpdata, gltexture_t* tx, float entity_alpha,
     qboolean alphatest, int entuniqueid)
@@ -569,7 +802,8 @@ static void GL_DrawAliasFrame(
     if (tx && (tx->rtforcerasterize || (light_ov && light_ov->force_rasterize)))
         rasterize = true;
 
-    int cluster = RT_ResolvePointCluster (lerpdata.origin);
+    r_alias_draw_state_t geom_state;
+    int cluster = R_AliasPrepareDrawState (e, paliashdr, &lerpdata, blend, &geom_state);
 
     R_AliasTracePoseCache (e, paliashdr, &lerpdata, blend);
 
@@ -578,8 +812,7 @@ static void GL_DrawAliasFrame(
        the shared lerp scratch GetPoseVertices hands the geometry uploads: widening the window in
        which those uploads read it would let the parallel entity passes overwrite each other's
        pose. */
-    const QrTransform transform =
-        RT_GetAliasModelTransform (paliashdr, &lerpdata, isfirstperson, e->model);
+    const QrTransform transform = geom_state.transform;
 
     /* DTAL: the model lights the scene from its own geometry when its material says it is a
        light and carries an emissive mask. The fake dlight stays as the fallback for everything
@@ -588,36 +821,8 @@ static void GL_DrawAliasFrame(
        a light built from it would ride the camera, light the room from inside the viewer and
        churn the cluster lists every frame; a weapon that lights the room keeps its light_color
        and the dlight below. */
-    const double prof_lights = RT_Prof_Begin ();
-    qboolean dtal_qualifies = false;
-
     R_AliasCaptureViewmodelMuzzle (isfirstperson, e->model, paliashdr, &transform);
-
-    if (!isfirstperson)
-        RT_AddAliasEmissiveLights (e->model, tx, RT_GetAliasModelUniqueId (entuniqueid),
-                                   GetModelVerticesForPose (e->model, paliashdr, lerpdata.pose1),
-                                   GetModelVerticesForPose (e->model, paliashdr, lerpdata.pose2), blend,
-                                   paliashdr->numverts_vbo, e->model->rtindices, paliashdr->numindexes,
-                                   &transform, &dtal_qualifies);
-
-    if (!dtal_qualifies && tx && tx->rthaslightcolor && tx->rtislight && RT_AllowFakeLights ())
-    {
-        rt_emitter_light_t light;
-
-        memset (&light, 0, sizeof (light));
-        light.name = tx->name;
-        light.uniqueID = RT_GetAliasModelUniqueId (entuniqueid);
-        light.kind = RT_LIGHT_KIND_MATERIAL;
-        VectorCopy (lerpdata.origin, light.position);
-        VectorCopy (tx->rtlightcolor, light.color);
-        light.intensity = CVAR_TO_FLOAT (rt_dlight_intensity);
-        light.radius = CVAR_TO_FLOAT (rt_dlight_radius);
-        light.modelSize = RT_AliasModelLightSize (paliashdr, &lerpdata, e->model);
-        light.style = -1;
-
-        RT_LIGHT_Emit (&light);
-    }
-    RT_Prof_End (RT_PROF_ALIAS_LIGHTS, prof_lights);
+    R_AliasEmitLegacyLights (e, paliashdr, &lerpdata, &geom_state, tx, entuniqueid);
 
 assert(
     (!isviewer && !isfirstperson) ||
@@ -632,12 +837,16 @@ if
         return;
     }
 
+    r_alias_geom_view_t r_geom = {0};
+    if (!R_AliasSelectLegacyGeom (e, paliashdr, &lerpdata, &geom_state, isfirstperson, &r_geom))
+        return;
+
     QrRasterizedGeometryUploadInfo info = {
         .renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
-        .vertexCount = paliashdr->numverts_vbo,
-        .pVertices = GetPoseVertices(e->model, paliashdr, lerpdata.pose1, lerpdata.pose2, blend, cluster),
-        .indexCount = paliashdr->numindexes,
-        .pIndices = e->model->rtindices,
+        .vertexCount = r_geom.num_verts,
+        .pVertices = r_geom.verts,
+        .indexCount = r_geom.num_indices,
+        .pIndices = r_geom.indices,
         .transform = transform,
         .color = RT_COLOR_WHITE,
         .texCoordScale = {tx ? tx->rtuvscale[0] : 1.0f, tx ? tx->rtuvscale[1] : 1.0f},
@@ -667,59 +876,62 @@ else
 		qboolean is_watermat = tx && tx->rtwater;
 		qboolean exact_normals = tx ? tx->rtexactnormals : 0;
 
-		const QrVertex       *alias_verts = GetPoseVertices (e->model, paliashdr, lerpdata.pose1, lerpdata.pose2, blend, 0);
-		QrGeometryUploadFlags alias_flags =
-		    (is_invis ? QR_GEOMETRY_UPLOAD_IGNORE_REFRACT_AFTER_REFRACT_BIT : 0) |
-		    (tx && tx->rtalphatest ? QR_GEOMETRY_UPLOAD_ALPHA_TRANSMISSION_BIT : 0) |
-		    (is_glass && alphatest ? QR_GEOMETRY_UPLOAD_GLASS_CUTOUT_BIT : 0) |
-		    (RT_UV_TRANSFORM_ACTIVE (tx) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
-		    (exact_normals ? QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT : 0);
-
-		R_AliasApplyWeaponHeat (isfirstperson, e->model, paliashdr, paliashdr->numverts_vbo, 0,
-		                        &alias_verts, &alias_flags);
-
-		QrGeometryUploadInfo info = {
-			.uniqueID = RT_GetAliasModelUniqueId (entuniqueid),
-			.flags = alias_flags,
-			.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
-			.passThroughType =
-			    is_invis ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
-			    is_glass ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
-			    is_watermat ? QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT :
-			    // MF_HOLEY models (index 255 = transparent) must keep their alpha in the
-			    // traced path too, where the alpha test runs in the any-hit shader.
-			    alphatest ? QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED :
-		        QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
-			.visibilityType =
-			    isfirstperson ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON :
-		        isviewer ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON_VIEWER :
-		        QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
-			.vertexCount = paliashdr->numverts_vbo,
-			.pVertices = alias_verts,
-			.indexCount = paliashdr->numindexes,
-			.pIndices = e->model->rtindices,
-			.layerColors = {RT_COLOR_WHITE, {is_glass && tx ? tx->rtglasscolor[0] : 0.0f, is_glass && tx ? tx->rtglasscolor[1] : 0.0f, is_glass && tx ? tx->rtglasscolor[2] : 0.0f, 0.0f},
-			                {is_glass && tx ? tx->rtglassior : 0.0f,
-			                 is_glass && tx ? tx->rtglassthickness : 0.0f, 0.0f, 0.0f}},
-			.layerBlendingTypes = {QR_GEOMETRY_MATERIAL_BLEND_TYPE_OPAQUE},
-			.texCoordScale = {tx ? tx->rtuvscale[0] : 1.0f, tx ? tx->rtuvscale[1] : 1.0f},
-			.texCoordOffset = {tx ? tx->rtuvoffset[0] : 0.0f, tx ? tx->rtuvoffset[1] : 0.0f},
-			.geomMaterial = {tx ? tx->rtmaterial : QR_NO_MATERIAL, is_glass && tx ? tx->rtoverlaymaterial : QR_NO_MATERIAL},
-			.defaultRoughness = CVAR_TO_FLOAT(rt_model_rough),
-			.defaultMetallicity = CVAR_TO_FLOAT(rt_model_metal),
-			.defaultEmission = 0,
-			.transform = transform,
-			.clusterOverride = RT_AliasClusterOverride (cluster),
+		r_alias_geom_view_t alias_geom = {
+		    .flags = (is_invis ? QR_GEOMETRY_UPLOAD_IGNORE_REFRACT_AFTER_REFRACT_BIT : 0) |
+		             (tx && tx->rtalphatest ? QR_GEOMETRY_UPLOAD_ALPHA_TRANSMISSION_BIT : 0) |
+		             (is_glass && alphatest ? QR_GEOMETRY_UPLOAD_GLASS_CUTOUT_BIT : 0) |
+		             (RT_UV_TRANSFORM_ACTIVE (tx) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
+		             (exact_normals ? QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT : 0),
 		};
 
-		TexMgr_FillSubsurfaceUpload (tx, &info);
+		if (R_AliasSelectLegacyGeom (e, paliashdr, &lerpdata, &geom_state, isfirstperson, &alias_geom))
+		{
+			QrGeometryUploadInfo info = {
+				.uniqueID = RT_GetAliasModelUniqueId (entuniqueid),
+				.flags = alias_geom.flags,
+				.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
+				.passThroughType =
+				    is_invis ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
+				    is_glass ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
+				    is_watermat ? QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT :
+				    // MF_HOLEY models (index 255 = transparent) must keep their alpha in the
+				    // traced path too, where the alpha test runs in the any-hit shader.
+				    alphatest ? QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED :
+				        QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+				.visibilityType =
+				    isfirstperson ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON :
+				        isviewer ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON_VIEWER :
+				        QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
+				.vertexCount = alias_geom.num_verts,
+				.pVertices = alias_geom.verts,
+				.indexCount = alias_geom.num_indices,
+				.pIndices = alias_geom.indices,
+				.layerColors = {RT_COLOR_WHITE, {is_glass && tx ? tx->rtglasscolor[0] : 0.0f, is_glass && tx ? tx->rtglasscolor[1] : 0.0f, is_glass && tx ? tx->rtglasscolor[2] : 0.0f, 0.0f},
+				                {is_glass && tx ? tx->rtglassior : 0.0f,
+				                 is_glass && tx ? tx->rtglassthickness : 0.0f, 0.0f, 0.0f}},
+				.layerBlendingTypes = {QR_GEOMETRY_MATERIAL_BLEND_TYPE_OPAQUE},
+				.texCoordScale = {tx ? tx->rtuvscale[0] : 1.0f, tx ? tx->rtuvscale[1] : 1.0f},
+				.texCoordOffset = {tx ? tx->rtuvoffset[0] : 0.0f, tx ? tx->rtuvoffset[1] : 0.0f},
+				.geomMaterial = {tx ? tx->rtmaterial : QR_NO_MATERIAL, is_glass && tx ? tx->rtoverlaymaterial : QR_NO_MATERIAL},
+				.defaultRoughness = CVAR_TO_FLOAT(rt_model_rough),
+				.defaultMetallicity = CVAR_TO_FLOAT(rt_model_metal),
+				.defaultEmission = 0,
+				.transform = transform,
+				.clusterOverride = RT_AliasClusterOverride (cluster),
+			};
 
-		const double prof_upload = RT_Prof_Begin ();
-		qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_ALIAS);
-		QrResult r = qrUploadGeometry (vulkan_globals.instance, &info);
-		qrUploadLanePop (vulkan_globals.instance);
-		RT_Prof_End (RT_PROF_ALIAS_UPLOAD, prof_upload);
-		QR_CHECK(r);
+			TexMgr_FillSubsurfaceUpload (tx, &info);
+
+			const double prof_upload = RT_Prof_Begin ();
+			qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_ALIAS);
+			QrResult r = qrUploadGeometry (vulkan_globals.instance, &info);
+			qrUploadLanePop (vulkan_globals.instance);
+			RT_Prof_End (RT_PROF_ALIAS_UPLOAD, prof_upload);
+			QR_CHECK(r);
+		}
+		R_AliasUploadSeveredMeatCap (&geom_state, e, cluster,
+		                             RT_GetAliasModelUniqueId (entuniqueid) | (63ull << 32),
+		                             QR_UPLOAD_LANE_ALIAS);
 	}
 
 Atomic_AddUInt32(&rs_aliaspasses, paliashdr->numtris);
@@ -754,9 +966,10 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 	Atomic_AddUInt32 (&rs_aliaspolys, paliashdr->numtris);
 
 	blend = lerpdata.pose1 != lerpdata.pose2 ? lerpdata.blend : 0;
-	int cluster = RT_ResolvePointCluster (lerpdata.origin);
-	vertices = GetPoseVertices (e->model, paliashdr, lerpdata.pose1, lerpdata.pose2, blend, 0);
-	transform = RT_GetAliasModelTransform (paliashdr, &lerpdata, isfirstperson, e->model);
+	r_alias_draw_state_t geom_state;
+	int cluster = R_AliasPrepareDrawState (e, paliashdr, &lerpdata, blend, &geom_state);
+	transform = geom_state.transform;
+	vertices = R_AliasSelectPoseVerts (e->model, paliashdr, &lerpdata, &geom_state, 0);
 
 	R_AliasCaptureViewmodelMuzzle (isfirstperson, e->model, paliashdr, &transform);
 	R_UpdateViewmodelDepthBounds (isfirstperson, vertices, paliashdr->numverts_vbo, &transform);
@@ -765,34 +978,25 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 
 	for (aliashdr_t *surf = paliashdr; surf; surf = surf->nextsurface, ++surface_index)
 	{
-		int          skinnum = e->skinnum;
-		gltexture_t *tx;
 		qboolean     rasterize = entalpha < 1.0f;
 		qboolean     alphatest = !!(e->model->flags & MF_HOLEY);
-
-		if (skinnum < 0 || skinnum >= surf->numskins)
-			skinnum = 0;
-		tx = surf->gltextures[skinnum][0];
-		if (!tx)
-			tx = notexture;
-		if (r_lightmap_cheatsafe)
-			tx = whitetexture;
-		if (tx && tx->rtalphatest)
-			alphatest = true;
-		if (tx && tx->rtforcerasterize)
-			rasterize = true;
+		gltexture_t *tx = R_AliasResolveEnhancedSurfSkin (e, surf, &rasterize, &alphatest);
 
 		if (rasterize)
 		{
 			if (isviewer)
 				continue;
 
+			r_alias_geom_view_t r_geom = {0};
+			if (!R_AliasSelectEnhancedSurf (e, paliashdr, surf, surface_index, vertices, &geom_state, &r_geom))
+				continue;
+
 			QrRasterizedGeometryUploadInfo info = {
 				.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
-				.vertexCount = (uint32_t)surf->numverts,
-				.pVertices = vertices + surf->firstvertex_vbo,
-				.indexCount = surf->numindices,
-				.pIndices = e->model->rtindices + surf->firstindex,
+				.vertexCount = r_geom.num_verts,
+				.pVertices = r_geom.verts,
+				.indexCount = r_geom.num_indices,
+				.pIndices = r_geom.indices,
 				.transform = transform,
 				.color = RT_COLOR_WHITE,
 				.texCoordScale = {tx ? tx->rtuvscale[0] : 1.0f, tx ? tx->rtuvscale[1] : 1.0f},
@@ -819,20 +1023,20 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 			qboolean is_watermat = tx && tx->rtwater;
 			qboolean exact_normals = tx ? tx->rtexactnormals : 0;
 
-			const QrVertex       *surf_verts = vertices + surf->firstvertex_vbo;
-			QrGeometryUploadFlags surf_flags =
-			    (is_invis ? QR_GEOMETRY_UPLOAD_IGNORE_REFRACT_AFTER_REFRACT_BIT : 0) |
-			    ((tx && tx->rtalphatest) ? QR_GEOMETRY_UPLOAD_ALPHA_TRANSMISSION_BIT : 0) |
-			    (is_glass && alphatest ? QR_GEOMETRY_UPLOAD_GLASS_CUTOUT_BIT : 0) |
-			    (RT_UV_TRANSFORM_ACTIVE (tx) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
-			    (exact_normals ? QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT : 0);
+			r_alias_geom_view_t surf_geom = {
+			    .flags = (is_invis ? QR_GEOMETRY_UPLOAD_IGNORE_REFRACT_AFTER_REFRACT_BIT : 0) |
+			             ((tx && tx->rtalphatest) ? QR_GEOMETRY_UPLOAD_ALPHA_TRANSMISSION_BIT : 0) |
+			             (is_glass && alphatest ? QR_GEOMETRY_UPLOAD_GLASS_CUTOUT_BIT : 0) |
+			             (RT_UV_TRANSFORM_ACTIVE (tx) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
+			             (exact_normals ? QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT : 0),
+			};
 
-			R_AliasApplyWeaponHeat (isfirstperson, e->model, paliashdr, surf->numverts, surf->firstvertex_vbo,
-			                        &surf_verts, &surf_flags);
+			if (!R_AliasSelectEnhancedSurf (e, paliashdr, surf, surface_index, vertices, &geom_state, &surf_geom))
+				continue;
 
 			QrGeometryUploadInfo info = {
 				.uniqueID = baseid | ((uint64_t)surface_index << 32),
-				.flags = surf_flags,
+				.flags = surf_geom.flags,
 				.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
 				.passThroughType =
 				    is_invis ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
@@ -844,10 +1048,10 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 				    isfirstperson ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON :
 				    isviewer ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON_VIEWER :
 				               QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
-				.vertexCount = (uint32_t)surf->numverts,
-				.pVertices = surf_verts,
-				.indexCount = surf->numindices,
-				.pIndices = e->model->rtindices + surf->firstindex,
+				.vertexCount = surf_geom.num_verts,
+				.pVertices = surf_geom.verts,
+				.indexCount = surf_geom.num_indices,
+				.pIndices = surf_geom.indices,
 				.layerColors = {RT_COLOR_WHITE, {is_glass && tx ? tx->rtglasscolor[0] : 0.0f, is_glass && tx ? tx->rtglasscolor[1] : 0.0f, is_glass && tx ? tx->rtglasscolor[2] : 0.0f, 0.0f},
 				                {is_glass && tx ? tx->rtglassior : 0.0f,
 				                 is_glass && tx ? tx->rtglassthickness : 0.0f, 0.0f, 0.0f}},
@@ -872,6 +1076,8 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 			QR_CHECK (r);
 		}
 	}
+
+	R_AliasUploadSeveredMeatCap (&geom_state, e, cluster, baseid | (63ull << 32), QR_UPLOAD_LANE_ALIAS_SURF);
 
 	Atomic_AddUInt32 (&rs_aliaspasses, paliashdr->numtris);
 }
@@ -1029,13 +1235,48 @@ void R_SetupEntityTransform(entity_t* e, lerpdata_t* lerpdata)
 R_DrawAliasModel -- johnfitz -- almost completely rewritten
 =================
 */
+static qboolean R_AliasIsCorpseHidden (const entity_t *e)
+{
+    return (cl.entities != NULL && e >= cl.entities + 1 && e < cl.entities + cl.num_entities &&
+            QR_Ragdoll_IsCorpseHidden ((int)(e - cl.entities), e->model))
+               ? true
+               : false;
+}
+
+static gltexture_t *R_AliasSelectLegacySkin (const entity_t *e, const aliashdr_t *paliashdr, qboolean *io_alphatest)
+{
+    const int   anim = (int)(cl.time * 10) & 3;
+    int         skinnum = e->skinnum;
+    gltexture_t *tx;
+
+    if ((skinnum >= paliashdr->numskins) || (skinnum < 0))
+    {
+        Con_DPrintf ("R_DrawAliasModel: no such skin # %d for '%s'\n", skinnum, e->model->name);
+        skinnum = 0;
+    }
+    tx = paliashdr->gltextures[skinnum][anim];
+    if (e->colormap != vid.colormap && !gl_nocolors.value &&
+        (uintptr_t)e >= (uintptr_t)&cl.entities[1] && (uintptr_t)e <= (uintptr_t)&cl.entities[cl.maxclients])
+        tx = playertextures[e - cl.entities - 1];
+
+    if (r_lightmap_cheatsafe)
+        tx = whitetexture;
+
+    if (tx && tx->rtalphatest)
+        *io_alphatest = true;
+
+    return tx;
+}
+
 void R_DrawAliasModel(cb_context_t* cbx, entity_t* e, int entuniqueid)
 {
     aliashdr_t* paliashdr;
-    int anim, skinnum;
     gltexture_t* tx;
     lerpdata_t lerpdata;
     qboolean alphatest = !!(e->model->flags & MF_HOLEY);
+
+    if (R_AliasIsCorpseHidden (e))
+        return;
 
     //
     // setup pose/lerp data -- do it first so we don't miss updates due to culling
@@ -1063,11 +1304,7 @@ void R_DrawAliasModel(cb_context_t* cbx, entity_t* e, int entuniqueid)
     //
     // set up for alpha blending
     //
-    float entalpha;
-    if (r_lightmap_cheatsafe)
-        entalpha = 1;
-    else
-        entalpha = ENTALPHA_DECODE(e->alpha);
+    float entalpha = r_lightmap_cheatsafe ? 1.0f : ENTALPHA_DECODE(e->alpha);
     if (entalpha == 0)
         return;
 
@@ -1076,29 +1313,7 @@ void R_DrawAliasModel(cb_context_t* cbx, entity_t* e, int entuniqueid)
     // The per-entity light trace is gone: nothing in the RT renderer reads the shade vector or the
     // light color it produced, and the cheatsafe modes only overrode that light color.
 
-    //
-    // set up textures
-    //
-    anim = (int)(cl.time * 10) & 3;
-    skinnum = e->skinnum;
-    if ((skinnum >= paliashdr->numskins) || (skinnum < 0))
-    {
-        Con_DPrintf("R_DrawAliasModel: no such skin # %d for '%s'\n", skinnum, e->model->name);
-        // ericw -- display skin 0 for winquake compatibility
-        skinnum = 0;
-    }
-    tx = paliashdr->gltextures[skinnum][anim];
-    if (e->colormap != vid.colormap && !gl_nocolors.value)
-        if ((uintptr_t)e >= (uintptr_t)&cl.entities[1] && (uintptr_t)e <= (uintptr_t)&cl.entities[cl.maxclients])
-            tx = playertextures[e - cl.entities - 1];
-
-    if (r_lightmap_cheatsafe)
-    {
-        tx = whitetexture;
-    }
-
-    if (tx && tx->rtalphatest)
-        alphatest = true;
+    tx = R_AliasSelectLegacySkin (e, paliashdr, &alphatest);
 
     //
     // draw it
@@ -1191,6 +1406,13 @@ static qboolean RT_StaticAliasIsEntityValid (const entity_t *e)
 		return false;
 	if (e->eflags & EFLAGS_EXTERIORMODEL)
 		return false;
+	if (cl.entities != NULL && e >= cl.entities + 1 && e < cl.entities + cl.num_entities)
+	{
+		const int entnum = (int)(e - cl.entities);
+		if (QR_Ragdoll_IsCorpseHidden (entnum, e->model) ||
+		    QR_Ragdoll_GetRenderState (entnum, e->model, NULL, NULL, NULL))
+			return false;
+	}
 	if (ENTALPHA_DECODE (e->alpha) < 1.0f)
 		return false;
 	if ((e->effects & (EF_BRIGHTFIELD | EF_MUZZLEFLASH | EF_DIMLIGHT | EF_BRIGHTLIGHT)) != 0)

@@ -19,6 +19,7 @@
 #include "r_pinned_nails.h"
 #include "r_pinned_nails_math.h"
 #include "r_gpu_part.h"
+#include "qr_physics.h"
 
 #include <float.h>
 #include <math.h>
@@ -365,22 +366,14 @@ static void TransformLocalPoint (const QrTransform *mat, const float localPt[3],
 	}
 }
 
-static int EvalMonsterNailWorldPoseRO (const pinned_monster_nail_t *nail, float outPos[3], float outDir[3])
+static int EvalStandardNailWorldPoseRO (const pinned_monster_nail_t *nail, const entity_t *ent,
+                                        const aliashdr_t *hdr, float outPos[3], float outDir[3])
 {
-	if (nail->entnum <= 0 || nail->entnum >= cl.num_entities || cl.entities == NULL)
-		return 0;
+	const uint32_t triIdx[3] = {nail->i0, nail->i1, nail->i2};
+	float          triWorld[3][3];
+	int            pose1 = 0, pose2 = 0;
+	float          blend = 0.0f;
 
-	const entity_t *ent = &cl.entities[nail->entnum];
-	if (ent->model != nail->model || ent->model == NULL || ent->model->type != mod_alias ||
-	    ent->model->extradata == NULL || ent->model->rtvertices == NULL || ent->msgtime != cl.mtime[0])
-		return 0;
-
-	const aliashdr_t *hdr = (const aliashdr_t *)ent->model->extradata;
-	if (hdr->numverts_vbo <= 0 || hdr->numposes <= 0)
-		return 0;
-
-	int   pose1 = 0, pose2 = 0;
-	float blend = 0.0f;
 	ResolveAliasPoseRO (ent, hdr, &pose1, &pose2, &blend);
 
 	QrTransform entityTransform;
@@ -388,8 +381,6 @@ static int EvalMonsterNailWorldPoseRO (const pinned_monster_nail_t *nail, float 
 
 	const QrVertex *p1Verts = &ent->model->rtvertices[(size_t)pose1 * (size_t)hdr->numverts_vbo];
 	const QrVertex *p2Verts = &ent->model->rtvertices[(size_t)pose2 * (size_t)hdr->numverts_vbo];
-	const uint32_t  triIdx[3] = {nail->i0, nail->i1, nail->i2};
-	float           triWorld[3][3];
 
 	for (int v = 0; v < 3; v++)
 	{
@@ -405,6 +396,41 @@ static int EvalMonsterNailWorldPoseRO (const pinned_monster_nail_t *nail, float 
 
 	PinnedNail_EvalTriangleHit (triWorld[0], triWorld[1], triWorld[2], nail->bary, nail->localDir, outPos, outDir);
 	return 1;
+}
+
+static int EvalRagdollNailPose (const pinned_monster_nail_t *nail, const aliashdr_t *hdr, const QrVertex *ragVerts,
+                                const QrTransform *ragTransform, float outPos[3], float outDir[3])
+{
+	pinned_ragdoll_ref_t ref = {
+		.i0 = nail->i0,
+		.i1 = nail->i1,
+		.i2 = nail->i2,
+		.bary = {nail->bary[0], nail->bary[1], nail->bary[2]},
+		.localDir = {nail->localDir[0], nail->localDir[1], nail->localDir[2]},
+	};
+	return PinnedNail_EvalRagdollPose (&ref, (uint32_t)hdr->numverts_vbo, ragVerts, ragTransform, outPos, outDir);
+}
+
+static int EvalMonsterNailWorldPoseRO (const pinned_monster_nail_t *nail, float outPos[3], float outDir[3])
+{
+	if (nail->entnum <= 0 || nail->entnum >= cl.num_entities || cl.entities == NULL)
+		return 0;
+
+	const entity_t *ent = &cl.entities[nail->entnum];
+	if (ent->model != nail->model || ent->model == NULL || ent->model->type != mod_alias ||
+	    ent->model->extradata == NULL || ent->model->rtvertices == NULL || ent->msgtime != cl.mtime[0])
+		return 0;
+
+	const aliashdr_t *hdr = (const aliashdr_t *)ent->model->extradata;
+	if (hdr->numverts_vbo <= 0 || hdr->numposes <= 0)
+		return 0;
+
+	const QrVertex *ragVerts = NULL;
+	QrTransform     ragTransform;
+	if (QR_Ragdoll_GetRenderState (nail->entnum, ent->model, &ragVerts, &ragTransform, NULL))
+		return EvalRagdollNailPose (nail, hdr, ragVerts, &ragTransform, outPos, outDir);
+
+	return EvalStandardNailWorldPoseRO (nail, ent, hdr, outPos, outDir);
 }
 
 static void BrushEntityToWorldPose (const entity_t *ent, const pinned_wall_nail_t *nail,
@@ -467,6 +493,19 @@ static void UpdateWallNailSlot (pinned_wall_nail_t *nail)
 	BrushEntityToWorldPose (ent, nail, nail->lastWorldPos, unusedDir);
 }
 
+static int ShouldEjectRagdollNail (int entnum, const qmodel_t *mod)
+{
+	if (QR_Ragdoll_IsCorpseHidden (entnum, mod))
+		return 1;
+	if (QR_Ragdoll_IsSevered (entnum, mod))
+	{
+		const QrVertex *ragVerts = NULL;
+		if (!QR_Ragdoll_GetRenderState (entnum, mod, &ragVerts, NULL, NULL) || ragVerts == NULL)
+			return 1;
+	}
+	return 0;
+}
+
 static void UpdateMonsterNailSlot (pinned_monster_nail_t *nail)
 {
 	if (!nail->active)
@@ -493,10 +532,24 @@ static void UpdateMonsterNailSlot (pinned_monster_nail_t *nail)
 		nail->active = false;
 		return;
 	}
+	if (ShouldEjectRagdollNail (nail->entnum, ent->model))
+	{
+		R_GpuParticles_EjectPinnedNail (nail->lastWorldPos, nail->lastWorldPos, nail->superSpike);
+		nail->active = false;
+		return;
+	}
 
 	vec3_t curPos, curDir;
 	if (EvalMonsterNailWorldPoseRO (nail, curPos, curDir))
+	{
+		if (VecDistSq3 (curPos, nail->lastWorldPos) > 22.0f * 22.0f)
+		{
+			R_GpuParticles_EjectPinnedNail (nail->lastWorldPos, nail->lastWorldPos, nail->superSpike);
+			nail->active = false;
+			return;
+		}
 		VecCopy3 (curPos, nail->lastWorldPos);
+	}
 }
 
 void R_PinnedNails_UpdateClient (void)
@@ -710,6 +763,20 @@ static int BuildMonsterWorldVerts (const entity_t *ent, const aliashdr_t *hdr)
 	if (hdr->numverts_vbo <= 0 || !EnsureMonsterVertScratch ((uint32_t)hdr->numverts_vbo))
 		return 0;
 
+	const QrVertex *ragVerts = NULL;
+	QrTransform     ragTransform;
+	const int       entnum = (cl.entities != NULL && ent >= cl.entities && ent < cl.entities + cl.max_edicts)
+	                             ? (int)(ent - cl.entities)
+	                             : -1;
+	if (entnum > 0 && QR_Ragdoll_GetRenderState (entnum, ent->model, &ragVerts, &ragTransform, NULL))
+	{
+		if (ragVerts == NULL)
+			return 0;
+		for (int v = 0; v < hdr->numverts_vbo; v++)
+			TransformLocalPoint (&ragTransform, ragVerts[v].position, &s_monsterWorldVerts[(size_t)v * 3u]);
+		return 1;
+	}
+
 	int   pose1 = 0, pose2 = 0;
 	float blend = 0.0f;
 	ResolveAliasPoseRO (ent, hdr, &pose1, &pose2, &blend);
@@ -866,9 +933,20 @@ static void FindBestMonsterTarget (const pinned_ray_query_t *query, monster_best
 			continue;
 
 		const aliashdr_t *hdr = (const aliashdr_t *)ent->model->extradata;
-		const float       rad = (hdr->boundingradius > 0.0f) ? (hdr->boundingradius + 40.0f) : 96.0f;
+		float             rad = (hdr->boundingradius > 0.0f) ? (hdr->boundingradius + 40.0f) : 96.0f;
 		vec3_t            entOrg, entAng;
-		ResolveAliasOriginAnglesRO (ent, entOrg, entAng);
+		QrTransform       ragTransform;
+		if (QR_Ragdoll_GetRenderState (entnum, ent->model, NULL, &ragTransform, NULL))
+		{
+			entOrg[0] = ragTransform.matrix[0][3];
+			entOrg[1] = ragTransform.matrix[1][3];
+			entOrg[2] = ragTransform.matrix[2][3];
+			rad += 48.0f;
+		}
+		else
+		{
+			ResolveAliasOriginAnglesRO (ent, entOrg, entAng);
+		}
 		if (SegmentPointDistSq (entOrg, segA, segB) > (rad * rad))
 			continue;
 

@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "gl_heap.h"
+#include "qr_rig.h"
 
 /*
 =================================================================
@@ -445,6 +446,12 @@ void GLMesh_DeleteVertexBuffer (qmodel_t *m)
 {
 	RT_ModelLightsCacheFree (m);
 
+	if (m->qr_rig != NULL)
+	{
+		QR_Rig_Free (m->qr_rig);
+		m->qr_rig = NULL;
+	}
+
 	if (m->rtvertices != NULL)
 	{
 	    Mem_Free (m->rtvertices);
@@ -542,6 +549,18 @@ static void GLMesh_LoadVertexBuffer (qmodel_t *m, const aliashdr_t *hdr)
 	/* The DTAL piece cache is sized once, here, and not from the draw path: the entity passes
 	   that use it run in parallel. */
 	RT_ModelLightsCacheAlloc (m);
+
+	if (hdr->nextsurface == NULL && m->qr_rig == NULL && m->rtindices != NULL && hdr->numverts_vbo > 0 &&
+	    hdr->numindexes > 0)
+	{
+		const qr_rig_surf_slice_t rig_slice = {
+			0u,
+			(uint32_t)hdr->numverts_vbo,
+			(uint32_t)hdr->numindexes,
+			m->rtindices,
+		};
+		Mod_TryLoadExternalRig (m, (uint32_t)hdr->numverts_vbo, 1u, &rig_slice);
+	}
 }
 
 /*

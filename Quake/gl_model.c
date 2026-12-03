@@ -26,6 +26,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "rt_material.h"
+#include "qr_rig.h"
+#include "qr_monster_rules.h"
 
 static void      Mod_LoadSpriteModel (qmodel_t *mod, void *buffer);
 static void      Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffer);
@@ -75,7 +77,7 @@ static short ReadShortUnaligned (byte *ptr)
 ReadLongUnaligned
 ===============
 */
-static int ReadLongUnaligned (byte *ptr)
+static int ReadLongUnaligned (const byte *ptr)
 {
 	int temp;
 	memcpy (&temp, ptr, sizeof (int));
@@ -337,6 +339,11 @@ static void Mod_FreeModelMemory (qmodel_t *mod)
 		SAFE_FREE (mod->lightdata);
 		SAFE_FREE (mod->entities);
 		SAFE_FREE (mod->extradata);
+		if (mod->qr_rig != NULL)
+		{
+			QR_Rig_Free (mod->qr_rig);
+			mod->qr_rig = NULL;
+		}
 	}
 	if (!isDedicated)
 		TexMgr_FreeTexturesForOwner (mod);
@@ -398,6 +405,88 @@ void Mod_ClearAll (void)
 	InvalidateTraceLineCache ();
 }
 
+void Mod_ClearAllRigs (void)
+{
+	for (int i = 0; i < mod_numknown; i++)
+	{
+		if (mod_known[i].qr_rig != NULL)
+		{
+			QR_Rig_Free (mod_known[i].qr_rig);
+			mod_known[i].qr_rig = NULL;
+		}
+	}
+}
+
+static void ExtractRigStemLower (const char *name, char *out_stem, size_t out_cap)
+{
+	char        base[MAX_QPATH];
+	const char *slash;
+	size_t      len = 0u;
+
+	if (!name || !out_stem || out_cap == 0u)
+		return;
+	COM_StripExtension (name, base, (int)sizeof (base));
+	slash = base;
+	for (const char *p = base; *p != '\0'; p++)
+	{
+		if (*p == '/' || *p == '\\')
+			slash = p + 1;
+	}
+	while (slash[len] != '\0' && len + 1u < out_cap)
+	{
+		unsigned char ch = (unsigned char)slash[len];
+		if (ch >= 'A' && ch <= 'Z')
+			ch = (unsigned char)(ch + ('a' - 'A'));
+		out_stem[len++] = (char)ch;
+	}
+	out_stem[len] = '\0';
+}
+
+void Mod_TryLoadExternalRig (qmodel_t *mod, uint32_t num_vbo_verts, uint32_t num_surfaces,
+                             const qr_rig_surf_slice_t *slices)
+{
+	char        stripped[MAX_QPATH];
+	char        stem[64];
+	char        rig_path[MAX_QPATH];
+	uint64_t    topo_hash;
+	byte       *buf = NULL;
+	const char *candidates[2];
+
+	if (!mod || mod->qr_rig != NULL || num_vbo_verts == 0u || num_surfaces == 0u || !slices)
+		return;
+	if (!QR_Model_CanUseRagdoll (mod->name, mod->flags) || QR_Monster_IsExcludedBoss (mod->name, NULL, 0))
+		return;
+
+	topo_hash = QR_Rig_ComputeTopologyHash (num_vbo_verts, num_surfaces, slices);
+	COM_StripExtension (mod->name, stripped, (int)sizeof (stripped));
+	ExtractRigStemLower (mod->name, stem, sizeof (stem));
+
+	char path_local[MAX_QPATH];
+	q_snprintf (path_local, sizeof (path_local), "%s.qrig", stripped);
+	q_snprintf (rig_path, sizeof (rig_path), "rigs/%s_%016llx.qrig", stem, (unsigned long long)topo_hash);
+	candidates[0] = path_local;
+	candidates[1] = rig_path;
+
+	for (int attempt = 0; attempt < 2; attempt++)
+	{
+		buf = COM_LoadFile (candidates[attempt], NULL);
+		if (buf != NULL)
+		{
+			if (com_filesize > 0)
+			{
+				mod->qr_rig = QR_Rig_Deserialize (buf, (size_t)com_filesize, topo_hash, num_vbo_verts);
+				if (mod->qr_rig != NULL)
+				{
+					Mem_Free (buf);
+					return;
+				}
+			}
+			Mem_Free (buf);
+			buf = NULL;
+		}
+	}
+}
+
 /*
 ===================
 Mod_ResetAll
@@ -423,6 +512,12 @@ void Mod_ResetAll (void)
 		   model loaded outside it (a teleport's, a beam's) would keep its DTAL cache: free it
 		   here, before the memset drops the pointer. */
 		RT_ModelLightsCacheFree (mod);
+
+		if (mod->qr_rig != NULL)
+		{
+			QR_Rig_Free (mod->qr_rig);
+			mod->qr_rig = NULL;
+		}
 
 		memset (mod, 0, sizeof (qmodel_t));
 	}
@@ -3506,22 +3601,121 @@ static void Mod_LoadAliasModel (qmodel_t *mod, void *buffer)
 	mod->extradata = (byte *)pheader;
 }
 
-static void Mod_ApplyEnhancedFlags (qmodel_t *mod)
+static size_t Mod_SkipMdlSkins (const byte *buf, size_t size, size_t off, int numskins, int skin_bytes)
 {
-	char mdlname[MAX_QPATH];
+	for (int i = 0; i < numskins; i++)
+	{
+		if (off + sizeof (daliasskintype_t) > size)
+			return size + 1u;
+		const int stype = ReadLongUnaligned (buf + off + offsetof (daliasskintype_t, type));
+		off += sizeof (daliasskintype_t);
+		if (stype == ALIAS_SKIN_SINGLE)
+		{
+			off += (size_t)skin_bytes;
+		}
+		else
+		{
+			if (off + sizeof (daliasskingroup_t) > size)
+				return size + 1u;
+			const int g = ReadLongUnaligned (buf + off + offsetof (daliasskingroup_t, numskins));
+			if (g < 0 || g > 1024)
+				return size + 1u;
+			off += sizeof (daliasskingroup_t) + (size_t)g * sizeof (daliasskininterval_t) + (size_t)g * (size_t)skin_bytes;
+		}
+		if (off > size)
+			return size + 1u;
+	}
+	return off;
+}
+
+static void Mod_ReadMdlFrameNames (const byte *buf, size_t size, size_t off, int numframes, int numverts,
+                                   char (*out_names)[16], size_t max_poses)
+{
+	size_t pose_idx = 0u;
+
+	for (int f = 0; f < numframes && pose_idx < max_poses; f++)
+	{
+		if (off + sizeof (daliasframetype_t) > size)
+			return;
+		const int ftype = ReadLongUnaligned (buf + off + offsetof (daliasframetype_t, type));
+		off += sizeof (daliasframetype_t);
+		if (ftype == ALIAS_SINGLE)
+		{
+			if (off + sizeof (daliasframe_t) + (size_t)numverts * sizeof (trivertx_t) > size)
+				return;
+			q_strlcpy (out_names[pose_idx++], (const char *)(buf + off + offsetof (daliasframe_t, name)), 16);
+			off += sizeof (daliasframe_t) + (size_t)numverts * sizeof (trivertx_t);
+		}
+		else
+		{
+			if (off + sizeof (daliasgroup_t) > size)
+				return;
+			const int g = ReadLongUnaligned (buf + off + offsetof (daliasgroup_t, numframes));
+			if (g < 0 || g > MAXALIASFRAMES)
+				return;
+			off += sizeof (daliasgroup_t) + (size_t)g * sizeof (daliasinterval_t);
+			for (int k = 0; k < g && pose_idx < max_poses; k++)
+			{
+				if (off + sizeof (daliasframe_t) + (size_t)numverts * sizeof (trivertx_t) > size)
+					return;
+				q_strlcpy (out_names[pose_idx++], (const char *)(buf + off + offsetof (daliasframe_t, name)), 16);
+				off += sizeof (daliasframe_t) + (size_t)numverts * sizeof (trivertx_t);
+			}
+		}
+	}
+}
+
+static void Mod_TryExtractMdlFrameNames (const byte *buffer, size_t fsize, char (*out_names)[16], size_t max_poses)
+{
+	const int numskins = ReadLongUnaligned (buffer + offsetof (mdl_t, numskins));
+	const int sw = ReadLongUnaligned (buffer + offsetof (mdl_t, skinwidth));
+	const int sh = ReadLongUnaligned (buffer + offsetof (mdl_t, skinheight));
+	const int nv = ReadLongUnaligned (buffer + offsetof (mdl_t, numverts));
+	const int nt = ReadLongUnaligned (buffer + offsetof (mdl_t, numtris));
+	const int nf = ReadLongUnaligned (buffer + offsetof (mdl_t, numframes));
+	size_t    off;
+
+	if (numskins <= 0 || sw <= 0 || sh <= 0 || nv <= 0 || nt < 0 || nf <= 0)
+		return;
+
+	off = Mod_SkipMdlSkins (buffer, fsize, sizeof (mdl_t), numskins, sw * sh);
+	off += (size_t)nv * sizeof (stvert_t) + (size_t)nt * sizeof (dtriangle_t);
+	if (off <= fsize)
+		Mod_ReadMdlFrameNames (buffer, fsize, off, nf, nv, out_names, max_poses);
+}
+
+static void Mod_ApplyEnhancedMdlMetadata (qmodel_t *mod, char (*out_names)[16], size_t max_poses)
+{
+	char  mdlname[MAX_QPATH];
 	byte *buffer;
+
+	if (out_names && max_poses > 0u)
+	{
+		for (size_t i = 0; i < max_poses; i++)
+			out_names[i][0] = '\0';
+	}
 
 	COM_StripExtension (mod->name, mdlname, sizeof (mdlname));
 	COM_AddExtension (mdlname, ".mdl", sizeof (mdlname));
 	buffer = COM_LoadFile (mdlname, NULL);
 	if (buffer)
 	{
-		if (com_filesize >= (int)sizeof (mdl_t) && ReadLongUnaligned (buffer + offsetof (mdl_t, ident)) == IDPOLYHEADER &&
-			ReadLongUnaligned (buffer + offsetof (mdl_t, version)) == ALIAS_VERSION)
+		const size_t fsize = (size_t)com_filesize;
+		if (fsize >= sizeof (mdl_t) && ReadLongUnaligned (buffer + offsetof (mdl_t, ident)) == IDPOLYHEADER &&
+		    ReadLongUnaligned (buffer + offsetof (mdl_t, version)) == ALIAS_VERSION)
+		{
 			mod->flags = ReadLongUnaligned (buffer + offsetof (mdl_t, flags));
+			if (out_names && max_poses > 0u)
+				Mod_TryExtractMdlFrameNames (buffer, fsize, out_names, max_poses);
+		}
 		Mem_Free (buffer);
 	}
 	Mod_SetExtraFlags (mod);
+}
+
+static void Mod_ApplyEnhancedFlags (qmodel_t *mod)
+{
+	Mod_ApplyEnhancedMdlMetadata (mod, NULL, 0u);
 }
 
 /*
@@ -3612,6 +3806,31 @@ static gltexture_t *Mod_LoadEnhancedTexture (qmodel_t *mod, const char *shaderna
 	}
 
 	return NULL;
+}
+
+static void Mod_AttachMD3ExternalRig (qmodel_t *mod, aliashdr_t *surfaces, int numsurfs, int totalverts)
+{
+	if (mod->rtindices == NULL || numsurfs <= 0 || totalverts <= 0)
+		return;
+
+	qr_rig_surf_slice_t  stack_slices[32];
+	qr_rig_surf_slice_t *rig_slices =
+	    (numsurfs <= 32) ? stack_slices
+	                     : (qr_rig_surf_slice_t *)Mem_Alloc ((size_t)numsurfs * sizeof (qr_rig_surf_slice_t));
+	aliashdr_t *s_it = surfaces;
+	uint32_t    s_idx = 0u;
+	while (s_it != NULL && s_idx < (uint32_t)numsurfs)
+	{
+		rig_slices[s_idx].first_vert = (uint32_t)s_it->firstvertex_vbo;
+		rig_slices[s_idx].num_verts = (uint32_t)s_it->numverts;
+		rig_slices[s_idx].num_indices = (uint32_t)s_it->numindices;
+		rig_slices[s_idx].local_indices = mod->rtindices + s_it->firstindex;
+		s_it = s_it->nextsurface;
+		s_idx++;
+	}
+	Mod_TryLoadExternalRig (mod, (uint32_t)totalverts, s_idx, rig_slices);
+	if (rig_slices != stack_slices)
+		Mem_Free (rig_slices);
 }
 
 /*
@@ -3799,10 +4018,12 @@ static void Mod_LoadMD3Model (qmodel_t *mod, const void *buffer)
 		mod->rmins[k] = -radius;
 		mod->rmaxs[k] = radius;
 	}
+
 	mod->ymins[0] = mod->ymins[1] = -yawradius;
 	mod->ymaxs[0] = mod->ymaxs[1] = yawradius;
 	mod->ymins[2] = mins[2];
 	mod->ymaxs[2] = maxs[2];
+	Mod_AttachMD3ExternalRig (mod, surfaces, numsurfs, totalverts);
 }
 
 typedef struct md5joint_s
@@ -4139,6 +4360,137 @@ error:
 	return false;
 }
 
+static void Mod_ApplyMdlFrameNamesToSurfaces (aliashdr_t *surfaces, size_t hdrsize, size_t nummeshes,
+                                            size_t numposes, char (*mdl_names)[16], const char **pose_names)
+{
+	for (size_t p = 0; p < numposes; p++)
+		pose_names[p] = mdl_names[p][0] ? mdl_names[p] : surfaces->frames[p].name;
+
+	for (size_t m = 0; m < nummeshes; m++)
+	{
+		aliashdr_t *surf = (aliashdr_t *)((byte *)surfaces + m * hdrsize);
+		for (size_t p = 0; p < numposes; p++)
+		{
+			if (mdl_names[p][0])
+				q_strlcpy (surf->frames[p].name, mdl_names[p], sizeof (surf->frames[p].name));
+		}
+	}
+}
+
+static void Mod_FillMD5SurfBuildInputs (const md5meshtmp_t *mesh, const float *bindabs, qr_md5_vert_in_t *v_in,
+                                        qr_md5_weight_in_t *w_in)
+{
+	for (size_t wi = 0; wi < mesh->numweights; wi++)
+	{
+		w_in[wi].joint = mesh->weights[wi].joint;
+		w_in[wi].bias = mesh->weights[wi].bias;
+	}
+
+	for (size_t vi = 0; vi < mesh->numverts; vi++)
+	{
+		const md5vertinfo_t *info = &mesh->verts[vi];
+		float                acc[3] = {0.0f, 0.0f, 0.0f};
+
+		for (unsigned int w = 0; w < info->numweights; w++)
+		{
+			const md5weight_t *weight = &mesh->weights[info->firstweight + w];
+			const float       *mat = bindabs + (size_t)weight->joint * 12u;
+
+			acc[0] += weight->bias * (mat[0] * weight->pos[0] + mat[1] * weight->pos[1] + mat[2] * weight->pos[2] + mat[3]);
+			acc[1] += weight->bias * (mat[4] * weight->pos[0] + mat[5] * weight->pos[1] + mat[6] * weight->pos[2] + mat[7]);
+			acc[2] += weight->bias * (mat[8] * weight->pos[0] + mat[9] * weight->pos[1] + mat[10] * weight->pos[2] + mat[11]);
+		}
+
+		v_in[vi].first_weight = info->firstweight;
+		v_in[vi].num_weights = info->numweights;
+		VectorCopy (acc, v_in[vi].bind_pos);
+	}
+}
+
+typedef struct
+{
+	const md5joint_t   *joints;
+	size_t              numjoints;
+	const md5meshtmp_t *meshes;
+	size_t              nummeshes;
+	aliashdr_t         *surfaces;
+	size_t              hdrsize;
+	size_t              totalverts;
+	size_t              numposes;
+	const float        *bindabs;
+	const float        *poses;
+} md5_rig_ctx_t;
+
+typedef struct
+{
+	qr_md5_vert_in_t   *verts;
+	qr_md5_weight_in_t *weights;
+} qr_md5_surf_mem_t;
+
+static void Mod_BuildMD5RagdollRig (qmodel_t *mod, const md5_rig_ctx_t *ctx)
+{
+	char        mdl_names[MAXALIASFRAMES][16];
+	const char *pose_names[MAXALIASFRAMES];
+
+	Mod_ApplyEnhancedMdlMetadata (mod, mdl_names, q_min (ctx->numposes, (size_t)MAXALIASFRAMES));
+	Mod_ApplyMdlFrameNamesToSurfaces (ctx->surfaces, ctx->hdrsize, ctx->nummeshes,
+	                                  q_min (ctx->numposes, (size_t)MAXALIASFRAMES), mdl_names, pose_names);
+
+	if (isDedicated || mod->rtindices == NULL || !QR_Model_CanUseRagdoll (mod->name, mod->flags) ||
+	    QR_Monster_IsExcludedBoss (mod->name, NULL, 0) || ctx->numjoints > QR_MAX_RIG_BONES)
+		return;
+
+	qr_md5_joint_in_t *j_in = (qr_md5_joint_in_t *)Mem_Alloc (ctx->numjoints * sizeof (*j_in));
+	qr_md5_surf_in_t  *s_in = (qr_md5_surf_in_t *)Mem_Alloc (ctx->nummeshes * sizeof (*s_in));
+	qr_md5_surf_mem_t *surf_mem = (qr_md5_surf_mem_t *)Mem_Alloc (ctx->nummeshes * sizeof (*surf_mem));
+
+	for (size_t j = 0; j < ctx->numjoints; j++)
+	{
+		j_in[j].name = ctx->joints[j].name;
+		j_in[j].parent = (int)ctx->joints[j].parent;
+		j_in[j].bind_mat12 = ctx->joints[j].loc;
+	}
+
+	for (size_t m = 0; m < ctx->nummeshes; m++)
+	{
+		const md5meshtmp_t *mesh = &ctx->meshes[m];
+		const aliashdr_t   *surf = (const aliashdr_t *)((const byte *)ctx->surfaces + m * ctx->hdrsize);
+
+		surf_mem[m].verts = (qr_md5_vert_in_t *)Mem_Alloc (mesh->numverts * sizeof (*surf_mem[m].verts));
+		surf_mem[m].weights = (qr_md5_weight_in_t *)Mem_Alloc (mesh->numweights * sizeof (*surf_mem[m].weights));
+		Mod_FillMD5SurfBuildInputs (mesh, ctx->bindabs, surf_mem[m].verts, surf_mem[m].weights);
+
+		s_in[m].first_vert = (uint32_t)surf->firstvertex_vbo;
+		s_in[m].num_verts = (uint32_t)surf->numverts;
+		s_in[m].num_indices = (uint32_t)surf->numindices;
+		s_in[m].local_indices = mod->rtindices + surf->firstindex;
+		s_in[m].verts = surf_mem[m].verts;
+		s_in[m].num_weights = (uint32_t)mesh->numweights;
+		s_in[m].weights = surf_mem[m].weights;
+	}
+
+	qr_md5_build_desc_t desc = {
+		.num_joints = (uint32_t)ctx->numjoints,
+		.joints = j_in,
+		.num_surfaces = (uint32_t)ctx->nummeshes,
+		.surfaces = s_in,
+		.num_vbo_verts = (uint32_t)ctx->totalverts,
+		.num_poses = (uint32_t)ctx->numposes,
+		.pose_mats12 = ctx->poses,
+		.pose_names = (ctx->numposes <= MAXALIASFRAMES) ? pose_names : NULL,
+	};
+	mod->qr_rig = QR_Rig_BuildFromMD5 (&desc);
+
+	for (size_t m = 0; m < ctx->nummeshes; m++)
+	{
+		Mem_Free (surf_mem[m].verts);
+		Mem_Free (surf_mem[m].weights);
+	}
+	Mem_Free (surf_mem);
+	Mem_Free (s_in);
+	Mem_Free (j_in);
+}
+
 static qboolean Mod_LoadMD5Model (qmodel_t *mod, const void *buffer)
 {
 	const char   *fname = mod->name;
@@ -4453,7 +4805,7 @@ static qboolean Mod_LoadMD5Model (qmodel_t *mod, const void *buffer)
 	mod->type = mod_alias;
 	mod->numframes = (int)numposes;
 	mod->extradata = (byte *)surfaces;
-	Mod_ApplyEnhancedFlags (mod);
+	Mod_BuildMD5RagdollRig (mod, &(md5_rig_ctx_t){joints, numjoints, meshes, nummeshes, surfaces, hdrsize, totalverts, numposes, bindabs, poses});
 
 	for (int k = 0; k < 3; k++)
 	{
