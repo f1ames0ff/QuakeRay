@@ -880,13 +880,15 @@ const char *RT_ProfSlotName (int slot);
 // rt_stats_dump never disagree about which frame they are showing.
 typedef struct
 {
-	qboolean         haveGpu;
-	qboolean         haveProfile;
-	unsigned int     panels;
-	QrFrameStats     gpu;
-	rt_prof_report_t profile;
-	rt_world_report_t world;
-	qboolean          haveWorld;
+	qboolean            haveGpu;
+	qboolean            haveIdTech8Timings;
+	qboolean            haveProfile;
+	unsigned int        panels;
+	QrFrameStats        gpu;
+	QrIdTech8GpuTimings idTech8Timings;
+	rt_prof_report_t    profile;
+	rt_world_report_t   world;
+	qboolean            haveWorld;
 } rt_stats_snapshot_t;
 
 void RT_StatsCapture (rt_stats_snapshot_t *snap);

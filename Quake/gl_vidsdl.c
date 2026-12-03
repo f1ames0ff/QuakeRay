@@ -1917,7 +1917,11 @@ void RT_StatsCapture (rt_stats_snapshot_t *snap)
 	snap->panels = CVAR_TO_UINT32 (rt_stats_panels);
 
 	if (vulkan_globals.instance != NULL)
+	{
 		snap->haveGpu = (qrGetFrameStatsEx (vulkan_globals.instance, &snap->gpu) == QR_SUCCESS);
+		snap->haveIdTech8Timings =
+			(qrGetIdTech8GpuTimings (vulkan_globals.instance, &snap->idTech8Timings) == QR_SUCCESS);
+	}
 
 	if (rt_prof_report.valid)
 	{
@@ -2132,6 +2136,36 @@ static void RT_StatsDumpCacheRays (FILE *f, const rt_stats_snapshot_t *snap)
 	}
 }
 
+static void RT_StatsDumpIdTech8 (FILE *f, const rt_stats_snapshot_t *snap)
+{
+	if (!snap->haveIdTech8Timings)
+		return;
+
+	const QrIdTech8GpuTimings *t = &snap->idTech8Timings;
+	fprintf (f, "%-11s %-17s %u\n", "gpu.idtech8", "async compute", t->asyncComputeActive);
+	fprintf (f, "%-11s %-17s %.2f\n", "gpu.idtech8", "fb vram mib",
+	         (double)t->framebufferAllocatedBytes / (1024.0 * 1024.0));
+	if (!t->valid)
+		return;
+
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "light grid", t->lightGridMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "lv trace", t->lightVolumeTraceMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "lv shade", t->lightVolumeShadeMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "lv integrate", t->lightVolumeIntegrateMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "wrc warmup", t->wrcWarmupMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "final gather", t->finalGatherMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "gi denoise", t->giDenoiseMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "gi upscale", t->giUpscaleMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "spec hiz", t->indSpecHiZMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "spec trace", t->indSpecTraceMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "spec upscale", t->indSpecUpscaleMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "ssdo trace", t->ssdoTraceMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "ssdo denoise", t->ssdoDenoiseMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "froxels", t->froxelsMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "direct restir", t->directRestirMs);
+	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "compose", t->streamlinedComposeMs);
+}
+
 static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 {
 	const rt_stats_snapshot_t *snap = &job->snap;
@@ -2148,6 +2182,8 @@ static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 				fprintf (f, "%-11s %-17s %.2f\n", "gpu.pass", qrGetGpuPassName (i), snap->gpu.gpuPassMs[i]);
 		else
 			fprintf (f, "%-11s %-17s %s\n", "gpu.pass", "timings", "unavailable, the GPU timer queries did not run");
+
+		RT_StatsDumpIdTech8 (f, snap);
 
 		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "total", snap->gpu.raysTotal);
 		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "primary", snap->gpu.raysPerCategory[0]);

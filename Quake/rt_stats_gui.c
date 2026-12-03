@@ -217,6 +217,29 @@ static void RT_StatsOverlayGpu (const rt_stats_snapshot_t *snap)
 
 	for (i = 0; i < QR_GPU_PASS_COUNT; i++)
 		RT_StatsOverlayMs (qrGetGpuPassName (i), snap->gpu.gpuPassMs[i], &rt_stats_series_gpu_pass[i]);
+
+	if (snap->haveIdTech8Timings)
+	{
+		const QrIdTech8GpuTimings *t = &snap->idTech8Timings;
+		char                       vramSt[32];
+
+		q_snprintf (vramSt, sizeof (vramSt), "%.1f MiB",
+		            (double)t->framebufferAllocatedBytes / (1024.0 * 1024.0));
+		QR_GUI_OverlayRow ("FB VRAM", vramSt, NULL, 0, RT_STATS_COLOR_NEUTRAL);
+		QR_GUI_OverlayRow ("ASYNC COMP", t->asyncComputeActive ? "on" : "off", NULL, 0,
+		                   RT_STATS_COLOR_NEUTRAL);
+		if (t->valid)
+		{
+			RT_StatsOverlayNeutralMs (" grid build", t->lightGridMs, NULL);
+			RT_StatsOverlayNeutralMs (" lv trace", t->lightVolumeTraceMs, NULL);
+			RT_StatsOverlayNeutralMs (" lv shade", t->lightVolumeShadeMs, NULL);
+			RT_StatsOverlayNeutralMs (" lv integ", t->lightVolumeIntegrateMs, NULL);
+			RT_StatsOverlayNeutralMs (" fg trace", t->finalGatherMs, NULL);
+			RT_StatsOverlayNeutralMs (" fg filter", t->giDenoiseMs + t->giUpscaleMs, NULL);
+			RT_StatsOverlayNeutralMs (" ind spec", t->indSpecHiZMs + t->indSpecTraceMs + t->indSpecUpscaleMs, NULL);
+			RT_StatsOverlayNeutralMs (" ssdo", t->ssdoTraceMs + t->ssdoDenoiseMs, NULL);
+		}
+	}
 }
 
 static void RT_StatsOverlayCpuSlotRow (const rt_stats_snapshot_t *snap, int slot)

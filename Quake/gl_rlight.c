@@ -2134,4 +2134,21 @@ void RT_LightGridReport_f (void)
 
 	if (requestedCell >= 0)
 		RT_LightGridDumpCell ((uint32_t)requestedCell);
+
+	QrIdTech8GpuTimings timings = {0};
+	if (qrGetIdTech8GpuTimings (vulkan_globals.instance, &timings) == QR_SUCCESS)
+	{
+		Con_Printf ("idtech8 gpu: valid=%u async=%u fb_vram=%.1f MiB frame=%.2f grid=%.2f "
+		            "lv=%.2f+%.2f+%.2f wrc=%.2f fg=%.2f+%.2f+%.2f spec=%.2f+%.2f+%.2f "
+		            "ssdo=%.2f+%.2f froxels=%.2f direct=%.2f compose=%.2f ms\n",
+		            timings.valid, timings.asyncComputeActive,
+		            (double)timings.framebufferAllocatedBytes / (1024.0 * 1024.0),
+		            timings.frameTotalMs, timings.lightGridMs,
+		            timings.lightVolumeTraceMs, timings.lightVolumeShadeMs, timings.lightVolumeIntegrateMs,
+		            timings.wrcWarmupMs,
+		            timings.finalGatherMs, timings.giDenoiseMs, timings.giUpscaleMs,
+		            timings.indSpecHiZMs, timings.indSpecTraceMs, timings.indSpecUpscaleMs,
+		            timings.ssdoTraceMs, timings.ssdoDenoiseMs,
+		            timings.froxelsMs, timings.directRestirMs, timings.streamlinedComposeMs);
+	}
 }
