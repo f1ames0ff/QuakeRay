@@ -78,7 +78,16 @@ void RT_LightVolumeLocalReset (void)
 {
 	rt_light_volume_local_count = 0;
 	rt_light_volume_has_saved_block = 0;
-	memset (rt_light_volume_locals, 0, sizeof (rt_light_volume_locals));
+	for (int i = 0; i < QR_LIGHT_VOLUME_MAX_LOCAL; i++)
+	{
+		rt_light_volume_locals[i].origin[0] = 0.0f;
+		rt_light_volume_locals[i].origin[1] = 0.0f;
+		rt_light_volume_locals[i].origin[2] = 0.0f;
+		rt_light_volume_locals[i].bounds = 0.0f;
+		rt_light_volume_locals[i].half_extents[0] = 0.0f;
+		rt_light_volume_locals[i].half_extents[1] = 0.0f;
+		rt_light_volume_locals[i].half_extents[2] = 0.0f;
+	}
 }
 
 void RT_LightVolumeLocalSetHasSavedBlock (int has_saved_block)

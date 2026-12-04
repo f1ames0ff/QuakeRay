@@ -52,25 +52,25 @@ bool ApproxEqual(float a, float b, float eps = 1e-6f)
 
 struct CapturedState
 {
-    int dtalCalls = 0;
     std::vector<QrDtalGroupUploadInfo> dtalGroups;
     std::vector<QrDtalMemberUpload> dtalMembers;
+    std::vector<QrClusterLightSource> clusterLights;
+    std::vector<uint64_t> reachOverrideIds;
+    std::vector<float> reachOverrideMeters;
 
+    QrClusterLightSourcesUploadInfo clusterInfo = {};
+    QrDrawFrameInfo drawInfo = {};
+    QrDrawFrameIlluminationParams illumination = {};
+
+    int dtalCalls = 0;
     int clusterUploadCalls = 0;
     int clusterBeginCalls = 0;
     uint32_t clusterSliceCount = 0;
-    QrClusterLightSourcesUploadInfo clusterInfo = {};
-    std::vector<QrClusterLightSource> clusterLights;
-
     int drawFrameCalls = 0;
-    QrDrawFrameInfo drawInfo = {};
-    bool hasIllumination = false;
-    QrDrawFrameIlluminationParams illumination = {};
-    bool hasSky = false;
-    QrDrawFrameSkyParams sky = {};
 
-    std::vector<uint64_t> reachOverrideIds;
-    std::vector<float> reachOverrideMeters;
+    QrDrawFrameSkyParams sky = {};
+    bool hasIllumination = false;
+    bool hasSky = false;
     bool mockGenLocalVolume = false;
 };
 

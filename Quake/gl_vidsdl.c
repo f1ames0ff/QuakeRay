@@ -2142,28 +2142,43 @@ static void RT_StatsDumpIdTech8 (FILE *f, const rt_stats_snapshot_t *snap)
 		return;
 
 	const QrIdTech8GpuTimings *t = &snap->idTech8Timings;
-	fprintf (f, "%-11s %-17s %u\n", "gpu.idtech8", "async compute", t->asyncComputeActive);
-	fprintf (f, "%-11s %-17s %.2f\n", "gpu.idtech8", "fb vram mib",
-	         (double)t->framebufferAllocatedBytes / (1024.0 * 1024.0));
+	char line[128];
+
+	q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.idtech8", "async compute", t->asyncComputeActive);
+	fputs (line, f);
+	q_snprintf (line, sizeof (line), "%-11s %-17s %.2f\n", "gpu.idtech8", "fb vram mib",
+	            (double)t->framebufferAllocatedBytes / (1024.0 * 1024.0));
+	fputs (line, f);
 	if (!t->valid)
 		return;
 
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "light grid", t->lightGridMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "lv trace", t->lightVolumeTraceMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "lv shade", t->lightVolumeShadeMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "lv integrate", t->lightVolumeIntegrateMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "wrc warmup", t->wrcWarmupMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "final gather", t->finalGatherMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "gi denoise", t->giDenoiseMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "gi upscale", t->giUpscaleMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "spec hiz", t->indSpecHiZMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "spec trace", t->indSpecTraceMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "spec upscale", t->indSpecUpscaleMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "ssdo trace", t->ssdoTraceMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "ssdo denoise", t->ssdoDenoiseMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "froxels", t->froxelsMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "direct restir", t->directRestirMs);
-	fprintf (f, "%-11s %-17s %.3f\n", "gpu.idtech8", "compose", t->streamlinedComposeMs);
+	const struct
+	{
+		const char *label;
+		float       ms;
+	} entries[] = {
+		{ "light grid", t->lightGridMs },
+		{ "lv trace", t->lightVolumeTraceMs },
+		{ "lv shade", t->lightVolumeShadeMs },
+		{ "lv integrate", t->lightVolumeIntegrateMs },
+		{ "wrc warmup", t->wrcWarmupMs },
+		{ "final gather", t->finalGatherMs },
+		{ "gi denoise", t->giDenoiseMs },
+		{ "gi upscale", t->giUpscaleMs },
+		{ "spec hiz", t->indSpecHiZMs },
+		{ "spec trace", t->indSpecTraceMs },
+		{ "spec upscale", t->indSpecUpscaleMs },
+		{ "ssdo trace", t->ssdoTraceMs },
+		{ "ssdo denoise", t->ssdoDenoiseMs },
+		{ "froxels", t->froxelsMs },
+		{ "direct restir", t->directRestirMs },
+		{ "compose", t->streamlinedComposeMs },
+	};
+	for (size_t i = 0; i < countof (entries); i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %.3f\n", "gpu.idtech8", entries[i].label, entries[i].ms);
+		fputs (line, f);
+	}
 }
 
 static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)

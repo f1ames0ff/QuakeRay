@@ -10976,6 +10976,33 @@ static int QRE_WriteMergedSession (char (*touched)[MAX_QPATH], int touched_count
 	return QRE_WRITE_WROTE;
 }
 
+static void QRE_CustomWriteLocalVolumes (FILE *out)
+{
+	int  local_count = RT_LightVolumeLocalCount ();
+	char line[160];
+
+	if (local_count > 0)
+	{
+		fputs ("  local_volumes:\n", out);
+		for (int i = 0; i < local_count; i++)
+		{
+			const rt_light_volume_local_t *lv = RT_LightVolumeLocalGet (i);
+			if (lv == NULL)
+				continue;
+			q_snprintf (line, sizeof (line), "    - origin: %.6g %.6g %.6g\n",
+			            lv->origin[0], lv->origin[1], lv->origin[2]);
+			fputs (line, out);
+			q_snprintf (line, sizeof (line), "      half_extents: %.6g %.6g %.6g\n",
+			            lv->half_extents[0], lv->half_extents[1], lv->half_extents[2]);
+			fputs (line, out);
+		}
+	}
+	else if (RT_LightVolumeLocalHasSavedBlock ())
+	{
+		fputs ("  local_volumes: []\n", out);
+	}
+}
+
 // The current level's section: the fog that is in effect and the live custom
 // lights, in the form RT_CustomLightsParse reads back (the key is the map's own
 // level name).
@@ -10983,11 +11010,13 @@ static void QRE_CustomWriteLevel (FILE *out, const char *level)
 {
 	int                count = 0;
 	rt_custom_light_t *lights = RT_CustomLights (&count);
-	rt_custom_fog_t    fog;
+	rt_custom_fog_t    fog = { 0 };
 	float              color[4];
+	char               line[256];
 	int                i;
 
-	fprintf (out, "%s:\n", level);
+	q_snprintf (line, sizeof (line), "%s:\n", level);
+	fputs (line, out);
 
 	// The level's own sky settings, when the Global tab is in level scope: the
 	// entries that differ from the globals, so the rest of the level keeps
@@ -10998,7 +11027,6 @@ static void QRE_CustomWriteLevel (FILE *out, const char *level)
 	// The fog block is always part of the section: the Global tab authors the
 	// level's fog, so the session has to carry it even when only a light
 	// changed. (The color getter fills four floats, hence the local.)
-	memset (&fog, 0, sizeof (fog));
 	fog.has_fog = true;
 	Fog_GetColor (color);
 	fog.color[0] = color[0];
@@ -11006,43 +11034,25 @@ static void QRE_CustomWriteLevel (FILE *out, const char *level)
 	fog.color[2] = color[2];
 	fog.density = Fog_GetDensity ();
 
-	fprintf (out, "  fog:\n");
-	fprintf (out, "    color: %02x%02x%02x\n",
-	         (int)(CLAMP (0.0f, fog.color[0], 1.0f) * 255.0f + 0.5f) & 0xff,
-	         (int)(CLAMP (0.0f, fog.color[1], 1.0f) * 255.0f + 0.5f) & 0xff,
-	         (int)(CLAMP (0.0f, fog.color[2], 1.0f) * 255.0f + 0.5f) & 0xff);
-	fprintf (out, "    density: %.6g\n", fog.density);
-	fprintf (out, "    enabled: %s\n", Fog_Enabled () ? "true" : "false");
+	fputs ("  fog:\n", out);
+	q_snprintf (line, sizeof (line), "    color: %02x%02x%02x\n",
+	            (int)(CLAMP (0.0f, fog.color[0], 1.0f) * 255.0f + 0.5f) & 0xff,
+	            (int)(CLAMP (0.0f, fog.color[1], 1.0f) * 255.0f + 0.5f) & 0xff,
+	            (int)(CLAMP (0.0f, fog.color[2], 1.0f) * 255.0f + 0.5f) & 0xff);
+	fputs (line, out);
+	q_snprintf (line, sizeof (line), "    density: %.6g\n", fog.density);
+	fputs (line, out);
+	q_snprintf (line, sizeof (line), "    enabled: %s\n", Fog_Enabled () ? "true" : "false");
+	fputs (line, out);
 
 	if (count > 0)
 	{
-		fprintf (out, "  lights:\n");
+		fputs ("  lights:\n", out);
 		for (i = 0; i < count; i++)
 			RT_CustomLights_WriteEntry (out, &lights[i]);
 	}
 
-	{
-		int local_count = RT_LightVolumeLocalCount ();
-
-		if (local_count > 0)
-		{
-			fprintf (out, "  local_volumes:\n");
-			for (i = 0; i < local_count; i++)
-			{
-				const rt_light_volume_local_t *lv = RT_LightVolumeLocalGet (i);
-				if (lv == NULL)
-					continue;
-				fprintf (out, "    - origin: %.6g %.6g %.6g\n",
-				         lv->origin[0], lv->origin[1], lv->origin[2]);
-				fprintf (out, "      half_extents: %.6g %.6g %.6g\n",
-				         lv->half_extents[0], lv->half_extents[1], lv->half_extents[2]);
-			}
-		}
-		else if (RT_LightVolumeLocalHasSavedBlock ())
-		{
-			fprintf (out, "  local_volumes: []\n");
-		}
-	}
+	QRE_CustomWriteLocalVolumes (out);
 }
 
 // Whether the lines indented under a just-read key form an emitter list. The
