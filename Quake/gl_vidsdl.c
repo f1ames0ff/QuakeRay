@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_material.h"
 #include "rt_lights.h"
 #include "rt_light_volume_local.h"
+#include "rt_idtech8_policy.h"
 #include "rt_distortions.h"
 #include "qr_editor.h"
 #include "snd_eq.h"
@@ -4719,8 +4720,11 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	ResolutionToQray (&resolution_params, winsize);
 	UpscaleCvarsToQray (&resolution_params);
 
-	const float q2_lightstats_value = CVAR_TO_FLOAT (rt_q2_lightstats);
-	const uint32_t q2_lightstats_mode = (q2_lightstats_value < 0.0f || q2_lightstats_value > 4.0f) ? 1u : (uint32_t)q2_lightstats_value;
+	// Only the non-ReSTIR direct NEE and the legacy traced indirect pass accumulate the Q2RTX
+	// light statistics; with ReSTIR and final gather on, mode 0 skips their 144 MiB allocation
+	// and 48 MiB/frame clear without changing the image (rt_idtech8_policy.h).
+	const uint32_t q2_lightstats_mode = RT_EffectiveQ2LightStatsMode (
+		CVAR_TO_FLOAT (rt_q2_lightstats), CVAR_TO_BOOL (rt_restir), CVAR_TO_BOOL (rt_final_gather));
 
 	// Single- vs double-sample NEE in the direct pass. The estimator divides by
 	// the count, so both values are unbiased; the range cannot go above 2 because

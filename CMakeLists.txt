@@ -405,6 +405,7 @@ set(CORE_SOURCES
     Quake/rt_dtal_lod.c
     Quake/rt_light_admit.c
     Quake/rt_light_volume_local.c
+    Quake/rt_idtech8_policy.c
     Quake/rt_material.c
     Quake/rt_lights.c
     Quake/rt_distortions.c
@@ -665,6 +666,24 @@ if(BUILD_TESTING)
     endif()
 
     add_test(NAME rt_light_admit_tests COMMAND rt_light_admit_tests)
+
+    add_executable(rt_idtech8_policy_tests
+        tests/rt_idtech8_policy_tests.c
+        Quake/rt_idtech8_policy.c
+    )
+    target_include_directories(rt_idtech8_policy_tests PRIVATE ${CMAKE_SOURCE_DIR}/Quake)
+
+    if(MSVC)
+        target_compile_options(rt_idtech8_policy_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_idtech8_policy_tests PRIVATE -Wall -Wextra)
+        target_link_libraries(rt_idtech8_policy_tests PRIVATE m)
+    endif()
+
+    # The source tree is the argument: the suite checks the shipped and benchmark configs against
+    # the cvar defaults of gl_vidsdl.c and the menu exposure of the final gather.
+    add_test(NAME rt_idtech8_policy_tests COMMAND rt_idtech8_policy_tests ${CMAKE_SOURCE_DIR})
+    set_tests_properties(rt_idtech8_policy_tests PROPERTIES TIMEOUT 30)
 
     add_executable(vid_texfilter_tests
         tests/vid_texfilter_tests.c

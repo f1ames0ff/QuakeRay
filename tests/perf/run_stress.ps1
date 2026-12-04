@@ -31,7 +31,7 @@ param(
     [string[]]$Overrides = @(),
     [ValidateSet(1, 2, 3)][int]$ExpectedVsync = 1,
     [ValidateSet(1)][int]$ExpectedMaxFrameLatency = 1,
-    [ValidateSet(0, 1)][int]$ExpectedRestir = 0,
+    [ValidateSet(0, 1)][int]$ExpectedRestir = 1,
     [ValidateRange(0, 3)][int]$StatsLevel = 0,
     [switch]$NoSound,
     [switch]$EnableStatsAfterWarmup,

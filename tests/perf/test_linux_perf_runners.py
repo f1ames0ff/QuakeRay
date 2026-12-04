@@ -165,19 +165,19 @@ class LinuxPerfRunnerTests(unittest.TestCase):
     def test_validate_settings_line_and_profiler_windows(self) -> None:
         base_settings = (
             "settings rt_upscale_fsr31=3 rt_sky_clouds_quality=1 vid=3840x2160@144 "
-            "vsync=1 vid_maxframelatency=1 fov=90 rt_enable_pvs=0 sv_novis=1 rt_restir=0 "
+            "vsync=1 vid_maxframelatency=1 fov=90 rt_enable_pvs=0 sv_novis=1 rt_restir=1 "
             "rt_nee_samples=2 rt_restir_candidates=8 rt_reflrefr_depth=8 rt_dtal_groups=0 "
             "rt_dtal_spacing=128 r_fteparticles=0 rt_gi_level=1 rt_sky_godrays=1 "
             "rt_sky_godrays_quality=1 rt_sky_clouds=1 rt_physical_sky=1 rt_physical_sun=1 "
             "rt_sky_nee=1 rt_denoiser=1 r_particles=1 r_smoke=1 rt_renderscale=0 "
             "rt_upscale_dlss=0 rt_dtal_lod=0 rt_q2_lightstats=1"
         )
-        validate_settings_line(base_settings, 3, "medium", 1, 1, 0, False)
+        validate_settings_line(base_settings, 3, "medium", 1, 1, 1, False)
         with self.assertRaises(ValueError):
-            validate_settings_line(base_settings.replace("vid=3840x2160@144", "vid=1920x1080@144"), 3, "medium", 1, 1, 0, False)
+            validate_settings_line(base_settings.replace("vid=3840x2160@144", "vid=1920x1080@144"), 3, "medium", 1, 1, 1, False)
         with self.assertRaises(ValueError):
-            validate_settings_line(base_settings.replace("rt_gi_level=1", "rt_gi_level=0"), 3, "medium", 1, 1, 0, False)
-        validate_settings_line(base_settings.replace("rt_gi_level=1", "rt_gi_level=0"), 3, "medium", 1, 1, 0, True)
+            validate_settings_line(base_settings.replace("rt_gi_level=1", "rt_gi_level=0"), 3, "medium", 1, 1, 1, False)
+        validate_settings_line(base_settings.replace("rt_gi_level=1", "rt_gi_level=0"), 3, "medium", 1, 1, 1, True)
 
         with tempfile.TemporaryDirectory() as tmp:
             dump = Path(tmp) / "stats-1.dump"
