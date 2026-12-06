@@ -21,7 +21,7 @@ uint32_t RT_Q2LightStatsCvarMode (float cvar_value)
 {
 	/* NaN fails both comparisons below and must not reach the cast. */
 	if (!(cvar_value >= 0.0f) || cvar_value > (float)RT_Q2_LIGHTSTATS_MODE_MAX)
-		return 1u;
+		return 0u;
 
 	return (uint32_t)cvar_value;
 }

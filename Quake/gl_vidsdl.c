@@ -186,20 +186,15 @@ atomic_uint32_t rt_end_task_running;
 	   rt_light_reach_static and rt_light_reach_dynamic now. */ \
 	CVAR_DEF_T (rt_light_reach, "25") \
 	CVAR_DEF_T (rt_light_reach_max, "10") \
-	CVAR_DEF_T (rt_cluster_dlights, "1") \
-	/* 1 takes back only the slots of the lights that moved and hands them out again from where \
-	   those lights stand now: every other list of the scene keeps what the composition left, so \
-	   a moving lamp costs the lists by the rooms it covers rather than by the map. 0 keeps the \
-	   lists all or nothing, a light that moves takes every list of the scene with it, which is \
-	   what a lava ball was measured to cost. */ \
-	CVAR_DEF_T (rt_cluster_incremental, "1") \
+	CVAR_DEF_T (rt_cluster_dlights, "0") \
+	/* Legacy incremental cluster list toggle (off by default when Light Grid is active; \
+	   when enabled, updates only slots for moved lights). */ \
+	CVAR_DEF_T (rt_cluster_incremental, "0") \
 	CVAR_DEF_T (rt_particle_resolve_cache, "1") \
-	CVAR_DEF_T (rt_cluster_sampling, "1") \
+	CVAR_DEF_T (rt_cluster_sampling, "0") \
 	CVAR_DEF_T (rt_cluster_assert, "0") \
-	/* A map's vis closes a liquid surface, and the cluster light lists are built from it, so a \
-	   light is also handed the clusters on the other side of the water that its reach covers. 0 \
-	   restores the historical lists, in which a lamp above a pool lit nothing under it. */ \
-	CVAR_DEF_T (rt_cluster_water_cross, "1") \
+	/* Legacy liquid-vis cluster list expansion (off by default when Light Grid is active). */ \
+	CVAR_DEF_T (rt_cluster_water_cross, "0") \
 	CVAR_DEF_T (rt_truelight, "1") \
 	CVAR_DEF_T (rt_materials_only, "0") \
 	CVAR_DEF_T (rt_light_styles, "1") \
@@ -474,7 +469,7 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_debugflags, "0") \
 	CVAR_DEF_T (rt_dtal_debug, "0") \
 	CVAR_DEF_T (rt_q2_depthgrad, "1") \
-	CVAR_DEF_T (rt_q2_lightstats, "1") \
+	CVAR_DEF_T (rt_q2_lightstats, "0") \
 	CVAR_DEF_T (rt_reflrefr_earlyout, "1") \
 	CVAR_DEF_T (rt_nee_samples, "2") \
 	CVAR_DEF_T (rt_restir, "1") \
@@ -2137,6 +2132,39 @@ static void RT_StatsDumpCacheRays (FILE *f, const rt_stats_snapshot_t *snap)
 	}
 }
 
+static void RT_StatsDumpGpuCounts (FILE *f, const rt_stats_snapshot_t *snap)
+{
+	static const char *const ray_names[5] = {"primary", "refl refr", "indirect", "shadow dir", "shadow ind"};
+	const uint32_t           other_calls =
+		snap->gpu.apiCalls - snap->gpu.apiCallsGeometry - snap->gpu.apiCallsRasterized - snap->gpu.apiCallsLights;
+	const struct
+	{
+		const char *label;
+		uint32_t    value;
+	} calls[5] = {
+		{"rg entry points", snap->gpu.apiCalls},
+		{"geometry", snap->gpu.apiCallsGeometry},
+		{"raster", snap->gpu.apiCallsRasterized},
+		{"lights", snap->gpu.apiCallsLights},
+		{"other", other_calls},
+	};
+	char line[96];
+
+	q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.rays", "total", snap->gpu.raysTotal);
+	fputs (line, f);
+	for (int i = 0; i < 5; i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.rays", ray_names[i], snap->gpu.raysPerCategory[i]);
+		fputs (line, f);
+	}
+	RT_StatsDumpCacheRays (f, snap);
+	for (size_t i = 0; i < countof (calls); i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.calls", calls[i].label, calls[i].value);
+		fputs (line, f);
+	}
+}
+
 static void RT_StatsDumpIdTech8 (FILE *f, const rt_stats_snapshot_t *snap)
 {
 	if (!snap->haveIdTech8Timings)
@@ -2200,20 +2228,7 @@ static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 			fprintf (f, "%-11s %-17s %s\n", "gpu.pass", "timings", "unavailable, the GPU timer queries did not run");
 
 		RT_StatsDumpIdTech8 (f, snap);
-
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "total", snap->gpu.raysTotal);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "primary", snap->gpu.raysPerCategory[0]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "refl refr", snap->gpu.raysPerCategory[1]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "indirect", snap->gpu.raysPerCategory[2]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "shadow dir", snap->gpu.raysPerCategory[3]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "shadow ind", snap->gpu.raysPerCategory[4]);
-		RT_StatsDumpCacheRays (f, snap);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "rg entry points", snap->gpu.apiCalls);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "geometry", snap->gpu.apiCallsGeometry);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "raster", snap->gpu.apiCallsRasterized);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "lights", snap->gpu.apiCallsLights);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "other",
-			snap->gpu.apiCalls - snap->gpu.apiCallsGeometry - snap->gpu.apiCallsRasterized - snap->gpu.apiCallsLights);
+		RT_StatsDumpGpuCounts (f, snap);
 	}
 	else
 	{
@@ -5649,11 +5664,7 @@ void VID_Init (void)
 
 		Cvar_RegisterVariable (&rt_upload_trace);
 
-		/* Read-only: the incremental composition is the only mode the renderer selects. The
-		   legacy non-incremental path (0) composes every list of the scene on every frame, and
-		   the light a scene keeps was measured to flicker in it; an engine-side Cvar_SetROM is
-		   the only way to select it. A saved 0 in a configuration is ignored. */
-		rt_cluster_incremental.flags |= CVAR_ROM;
+		/* Legacy cluster list toggles are unlocked and default OFF while id Tech 8 Light Grid is active. */
 
 		Cvar_SetROM ("rt_globallight_mult", "10");
 

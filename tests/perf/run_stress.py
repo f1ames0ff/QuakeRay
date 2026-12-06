@@ -84,7 +84,7 @@ MEDIUM_PROFILE_SETTINGS = (
     "rt_renderscale=0",
     "rt_upscale_dlss=0",
     "rt_dtal_lod=0",
-    "rt_q2_lightstats=1",
+    "rt_q2_lightstats=0",
 )
 
 

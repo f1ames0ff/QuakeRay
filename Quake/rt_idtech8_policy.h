@@ -30,7 +30,7 @@ extern "C" {
 #define RT_Q2_LIGHTSTATS_MODE_MAX 4u
 
 /* Raw rt_q2_lightstats cvar value -> SDK q2LightStatsMode, without the gating below: values out of
-   [0, 4] fall back to the default mode 1, as the renderer always did. */
+   [0, 4] fall back to 0 (disabled). */
 uint32_t RT_Q2LightStatsCvarMode (float cvar_value);
 
 /* The q2LightStatsMode the renderer has to receive. The Q2RTX per-light hit/miss counters are only

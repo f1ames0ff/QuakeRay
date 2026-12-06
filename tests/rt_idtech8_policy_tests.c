@@ -72,15 +72,15 @@ static size_t AppendStr (char *dst, size_t dst_size, size_t pos, const char *src
 
 static void TestLightStatsGating (void)
 {
-	/* Raw cvar mapping keeps the historic clamp: out-of-range values fall back to mode 1. */
+	/* Raw cvar mapping passes valid [0, 4] modes through; out-of-range values fall back to 0. */
 	CHECK (RT_Q2LightStatsCvarMode (0.0f) == 0u, "mode 0");
 	CHECK (RT_Q2LightStatsCvarMode (1.0f) == 1u, "mode 1");
 	CHECK (RT_Q2LightStatsCvarMode (3.0f) == 3u, "mode 3");
 	CHECK (RT_Q2LightStatsCvarMode (4.0f) == 4u, "mode 4");
 	CHECK (RT_Q2LightStatsCvarMode (2.5f) == 2u, "fractional truncates");
-	CHECK (RT_Q2LightStatsCvarMode (-1.0f) == 1u, "negative falls back to 1");
-	CHECK (RT_Q2LightStatsCvarMode (5.0f) == 1u, "above 4 falls back to 1");
-	CHECK (RT_Q2LightStatsCvarMode (NAN) == 1u, "NaN falls back to 1");
+	CHECK (RT_Q2LightStatsCvarMode (-1.0f) == 0u, "negative falls back to 0");
+	CHECK (RT_Q2LightStatsCvarMode (5.0f) == 0u, "above 4 falls back to 0");
+	CHECK (RT_Q2LightStatsCvarMode (NAN) == 0u, "NaN falls back to 0");
 
 	/* Shipped id Tech 8 stack: nothing accumulates the statistics, so the renderer gets 0. */
 	for (int mode = 0; mode <= 4; mode++)
@@ -205,10 +205,84 @@ static const char *const kIdTech8StackCvars[] = {
 	"rt_light_grid",
 	"rt_light_volume",
 	"rt_radiance_cache",
+	"rt_radiance_cache_split",
 	"rt_ssdo",
 	"rt_async_compute",
+	"rt_transparency_froxel",
 	"rt_q2_lightstats",
+	"rt_cluster_dlights",
+	"rt_cluster_incremental",
+	"rt_cluster_sampling",
+	"rt_cluster_water_cross",
+	"rt_cluster_assert",
 };
+
+typedef struct cvar_expectation_s
+{
+	const char *name;
+	const char *expected;
+} cvar_expectation_t;
+
+static void TestShippedDefaultsAndVersion (const char *root, const char *vidsdl, const char *defcfg)
+{
+	static const cvar_expectation_t kExpectedDefaults[] = {
+		{"rt_restir", "1"},
+		{"rt_light_grid", "1"},
+		{"rt_light_volume", "1"},
+		{"rt_radiance_cache", "1"},
+		{"rt_radiance_cache_split", "1"},
+		{"rt_final_gather", "1"},
+		{"rt_final_gather_quality", "0"},
+		{"rt_ssdo", "1"},
+		{"rt_async_compute", "1"},
+		{"rt_transparency_froxel", "1"},
+		{"rt_restir_gi", "0"},
+		{"rt_worldclusters_grid", "1"},
+		{"rt_cluster_dlights", "0"},
+		{"rt_cluster_incremental", "0"},
+		{"rt_cluster_sampling", "0"},
+		{"rt_cluster_water_cross", "0"},
+		{"rt_cluster_assert", "0"},
+		{"rt_q2_lightstats", "0"},
+	};
+	char value[128];
+	char cfg_value[128];
+
+	for (size_t i = 0; i < sizeof (kExpectedDefaults) / sizeof (kExpectedDefaults[0]); i++)
+	{
+		const char *name = kExpectedDefaults[i].name;
+		const char *want = kExpectedDefaults[i].expected;
+		CHECK (
+			FindCvarDefault (vidsdl, name, value, sizeof (value)) && SameNumber (value, want),
+			"%s engine default must be %s", name, want);
+		CHECK (
+			FindCfgValue (defcfg, name, cfg_value, sizeof (cfg_value)) && SameNumber (cfg_value, want),
+			"Misc/default.cfg must set %s to %s", name, want);
+	}
+
+	char *qdef = ReadFile (root, "Quake/quakedef.h");
+	if (qdef)
+	{
+		CHECK (strstr (qdef, "#define ENGINE_VERSION   0.70") != NULL, "quakedef.h must bump ENGINE_VERSION to 0.70");
+		CHECK (strstr (qdef, "#define ENGINE_VER_PATCH 0") != NULL, "quakedef.h must set ENGINE_VER_PATCH 0");
+		free (qdef);
+	}
+
+	char *rc = ReadFile (root, "Windows/QuakeRay.rc");
+	if (rc)
+	{
+		CHECK (strstr (rc, "FILEVERSION 0,70,0,0") != NULL, "QuakeRay.rc FILEVERSION must be 0,70,0,0");
+		CHECK (strstr (rc, "\"0.70.0\"") != NULL, "QuakeRay.rc FileVersion/ProductVersion must be 0.70.0");
+		free (rc);
+	}
+}
+
+static void CheckCfgZero (const char *name, const char *cfg, const char *key)
+{
+	char cfg_value[128];
+	if (FindCfgValue (cfg, key, cfg_value, sizeof (cfg_value)))
+		CHECK (SameNumber (cfg_value, "0"), "%s must set %s 0 (found %s)", name, key, cfg_value);
+}
 
 static void TestPerfProfileParity (const char *root)
 {
@@ -232,6 +306,14 @@ static void TestPerfProfileParity (const char *root)
 			CHECK (SameNumber (cfg_value, "1"), "%s sets rt_restir %s, the shipped stack is 1", kPerfProfiles[i], cfg_value);
 		if (FindCfgValue (cfg, "rt_final_gather", cfg_value, sizeof (cfg_value)))
 			CHECK (SameNumber (cfg_value, "1"), "%s turns final gather off", kPerfProfiles[i]);
+		if (i < 2)
+		{
+			CheckCfgZero (kPerfProfiles[i], cfg, "rt_q2_lightstats");
+			CheckCfgZero (kPerfProfiles[i], cfg, "rt_cluster_dlights");
+			CheckCfgZero (kPerfProfiles[i], cfg, "rt_cluster_incremental");
+			CheckCfgZero (kPerfProfiles[i], cfg, "rt_cluster_sampling");
+			CheckCfgZero (kPerfProfiles[i], cfg, "rt_cluster_water_cross");
+		}
 
 		free (cfg);
 	}
@@ -252,19 +334,17 @@ static void TestConfigParity (const char *root)
 	char cfg_value[128];
 
 	/* The engine defaults are the shipped stack. */
-	CHECK (FindCvarDefault (vidsdl, "rt_restir", value, sizeof (value)) && SameNumber (value, "1"), "rt_restir default must be 1");
-	CHECK (FindCvarDefault (vidsdl, "rt_final_gather", value, sizeof (value)) && SameNumber (value, "1"), "rt_final_gather default must be 1");
-	CHECK (
-		FindCvarDefault (vidsdl, "rt_final_gather_quality", value, sizeof (value)) && SameNumber (value, "0"),
-		"rt_final_gather_quality default must be 0 (half resolution)");
+	TestShippedDefaultsAndVersion (root, vidsdl, defcfg);
 
 	for (size_t i = 0; i < sizeof (kIdTech8StackCvars) / sizeof (kIdTech8StackCvars[0]); i++)
 	{
 		const char *name = kIdTech8StackCvars[i];
 		const int	has_default = FindCvarDefault (vidsdl, name, value, sizeof (value));
+		const int	has_cfg = FindCfgValue (defcfg, name, cfg_value, sizeof (cfg_value));
 		CHECK (has_default, "%s has no CVAR_DEF_T default", name);
+		CHECK (has_cfg, "Misc/default.cfg must define %s", name);
 
-		if (has_default && FindCfgValue (defcfg, name, cfg_value, sizeof (cfg_value)))
+		if (has_default && has_cfg)
 			CHECK (SameNumber (cfg_value, value), "Misc/default.cfg sets %s \"%s\" but the engine default is \"%s\"", name, cfg_value, value);
 	}
 

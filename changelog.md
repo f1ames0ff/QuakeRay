@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.70.0
+
+### Added
+- **Synchronized `0.70.0` engine and `QuakeRaySDK` release with id Tech 8 real-time lighting** — integrates the cascaded world-space GPU Light Grid (15-axis SAT oriented bounding-box culling + power-weighted tail reservoir), 2-pass temporal/spatial Direct ReSTIR (`rt_restir 1` by default), cascaded and active-streaming local Irradiance Volumes, 16-byte hash World Radiance Cache with same-frame warmup, 3-tier Final Gather GI (`rt_final_gather 1` with `rt_final_gather_quality` half/quarter toggle in the Lighting menu), Relief POM SSDO + contact shadows, merged single-pass Wronski transparency froxels, and multi-window Async Compute overlap.
+
+### Changed
+- **id Tech 8 lighting enabled by default; legacy cluster light lists disabled** — `rt_restir`, `rt_light_grid`, `rt_light_volume`, `rt_radiance_cache`, `rt_radiance_cache_split`, `rt_final_gather`, `rt_ssdo`, `rt_transparency_froxel`, and `rt_async_compute` default ON, while legacy cluster light-list/stats cvars (`rt_cluster_dlights`, `rt_cluster_incremental`, `rt_cluster_sampling`, `rt_cluster_water_cross`, `rt_q2_lightstats`) default OFF (`0`) and `QuakeRaySDK` reclaims unused stats/cluster staging memory.
+
 ## v0.60.0
 
 ### Added
