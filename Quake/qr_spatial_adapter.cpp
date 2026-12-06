@@ -83,6 +83,7 @@ void QuakeParticleBurstToMeters(QrParticleBurstInfo &burst)
     burst.sizeStartMin *= QR_QUAKE_UNIT_IN_METERS;
     burst.sizeStartMax *= QR_QUAKE_UNIT_IN_METERS;
     QuakePointToMeters(burst.spawnBoxHalfExtents);
+    burst.stain.radius *= QR_QUAKE_UNIT_IN_METERS;
 }
 
 void QuakeViewProjectionToMeters(const float source[16], float destination[16])

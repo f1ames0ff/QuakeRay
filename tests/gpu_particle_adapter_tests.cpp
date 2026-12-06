@@ -145,6 +145,8 @@ void TestParticleBurstAdapter ()
     burst.emission = 18.0f;
     burst.renderMode = QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
     burst.flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
+    burst.stain.kind = QR_SURFACE_STAIN_BLOOD;
+    burst.stain.radius = 20.0f;
 
     g_burstCalls = 0u;
     Check(qrSpawnParticleBurst(nullptr, &burst) == QR_SUCCESS, "qrSpawnParticleBurst returns QR_SUCCESS");
@@ -160,6 +162,8 @@ void TestParticleBurstAdapter ()
           "burst size scales to meters");
     Check(Near(g_lastBurst.sizeEndScale, 0.25f) && Near(g_lastBurst.emission, 18.0f),
           "dimensionless sizeEndScale and emission stay invariant");
+    Check(Near(g_lastBurst.stain.radius, 0.5f), "burst stain.radius scales to meters");
+    Check(g_lastBurst.stain.kind == QR_SURFACE_STAIN_BLOOD, "burst stain.kind preserved");
 
     QrParticleEmitterInfo emitter = {};
     emitter.uniqueID = 42ull;
