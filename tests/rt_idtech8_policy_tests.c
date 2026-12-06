@@ -21,6 +21,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,17 +31,43 @@
 static int g_failures = 0;
 static int g_checks = 0;
 
-#define CHECK(condition, ...)                          \
-	do                                                 \
-	{                                                  \
-		g_checks++;                                    \
-		if (!(condition))                              \
-		{                                              \
-			g_failures++;                              \
-			fprintf (stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
-			fprintf (stderr, __VA_ARGS__);             \
-			fputc ('\n', stderr);                      \
-		}                                              \
+static void ReportFailure (const char *file, int line, const char *fmt, ...)
+{
+	va_list ap;
+	printf ("FAIL %s:%d: ", file, line);
+	va_start (ap, fmt);
+	vprintf (fmt, ap);
+	va_end (ap);
+	putchar ('\n');
+}
+
+static size_t CopySlice (char *dst, size_t dst_size, const char *src, size_t len)
+{
+	if (dst_size == 0)
+		return 0;
+	const size_t n = len < dst_size - 1 ? len : dst_size - 1;
+	for (size_t i = 0; i < n; i++)
+		dst[i] = src[i];
+	dst[n] = '\0';
+	return n;
+}
+
+static size_t AppendStr (char *dst, size_t dst_size, size_t pos, const char *src)
+{
+	if (pos >= dst_size)
+		return pos;
+	return pos + CopySlice (dst + pos, dst_size - pos, src, strlen (src));
+}
+
+#define CHECK(condition, ...)                                 \
+	do                                                        \
+	{                                                         \
+		g_checks++;                                           \
+		if (!(condition))                                     \
+		{                                                     \
+			g_failures++;                                     \
+			ReportFailure (__FILE__, __LINE__, __VA_ARGS__);  \
+		}                                                     \
 	} while (0)
 
 static void TestLightStatsGating (void)
@@ -82,8 +109,10 @@ static void TestMenuPolicy (void)
 
 static char *ReadFile (const char *root, const char *relative)
 {
-	char path[4096];
-	snprintf (path, sizeof (path), "%s/%s", root, relative);
+	char   path[4096];
+	size_t pos = AppendStr (path, sizeof (path), 0, root);
+	pos = AppendStr (path, sizeof (path), pos, "/");
+	AppendStr (path, sizeof (path), pos, relative);
 
 	FILE *f = fopen (path, "rb");
 	if (!f)
@@ -106,8 +135,10 @@ static char *ReadFile (const char *root, const char *relative)
 /* Value of CVAR_DEF_T (name, "value") in gl_vidsdl.c. */
 static int FindCvarDefault (const char *source, const char *name, char *out, size_t out_size)
 {
-	char needle[256];
-	snprintf (needle, sizeof (needle), "CVAR_DEF_T (%s, \"", name);
+	char   needle[256];
+	size_t pos = AppendStr (needle, sizeof (needle), 0, "CVAR_DEF_T (");
+	pos = AppendStr (needle, sizeof (needle), pos, name);
+	AppendStr (needle, sizeof (needle), pos, ", \"");
 
 	const char *hit = strstr (source, needle);
 	if (!hit)
@@ -118,9 +149,20 @@ static int FindCvarDefault (const char *source, const char *name, char *out, siz
 	if (!end || (size_t)(end - hit) >= out_size)
 		return 0;
 
-	memcpy (out, hit, (size_t)(end - hit));
-	out[end - hit] = '\0';
+	CopySlice (out, out_size, hit, (size_t)(end - hit));
 	return 1;
+}
+
+static void ExtractCfgToken (const char *v, char *out, size_t out_size)
+{
+	while (*v == ' ' || *v == '\t' || *v == '"')
+		v++;
+
+	size_t n = 0;
+	while (v[n] && v[n] != '"' && v[n] != '\n' && v[n] != '\r' && !isspace ((unsigned char)v[n]) && n + 1 < out_size)
+		n++;
+
+	CopySlice (out, out_size, v, n);
 }
 
 /* Last value a config assigns to name ("name value" or "name \"value\""); 0 when absent. */
@@ -137,16 +179,7 @@ static int FindCfgValue (const char *cfg, const char *name, char *out, size_t ou
 
 		if (strncmp (line, name, name_len) == 0 && (line[name_len] == ' ' || line[name_len] == '\t'))
 		{
-			const char *v = line + name_len;
-			while (*v == ' ' || *v == '\t' || *v == '"')
-				v++;
-
-			size_t n = 0;
-			while (v[n] && v[n] != '"' && v[n] != '\n' && v[n] != '\r' && !isspace ((unsigned char)v[n]) && n + 1 < out_size)
-				n++;
-
-			memcpy (out, v, n);
-			out[n] = '\0';
+			ExtractCfgToken (line + name_len, out, out_size);
 			found = 1;
 		}
 
@@ -176,6 +209,33 @@ static const char *const kIdTech8StackCvars[] = {
 	"rt_async_compute",
 	"rt_q2_lightstats",
 };
+
+static void TestPerfProfileParity (const char *root)
+{
+	/* Benchmark profiles must measure the shipped direct-lighting path. */
+	static const char *const kPerfProfiles[] = {
+		"tests/perf/qr_medium.cfg",
+		"tests/perf/qr_audit_max.cfg",
+		"tests/perf/qr_perf_common.cfg",
+		"tests/perf/qr_perf_gpumax.cfg",
+		"tests/perf/qr_perf_cpumax.cfg",
+	};
+	char cfg_value[128];
+
+	for (size_t i = 0; i < sizeof (kPerfProfiles) / sizeof (kPerfProfiles[0]); i++)
+	{
+		char *cfg = ReadFile (root, kPerfProfiles[i]);
+		if (!cfg)
+			continue;
+
+		if (FindCfgValue (cfg, "rt_restir", cfg_value, sizeof (cfg_value)))
+			CHECK (SameNumber (cfg_value, "1"), "%s sets rt_restir %s, the shipped stack is 1", kPerfProfiles[i], cfg_value);
+		if (FindCfgValue (cfg, "rt_final_gather", cfg_value, sizeof (cfg_value)))
+			CHECK (SameNumber (cfg_value, "1"), "%s turns final gather off", kPerfProfiles[i]);
+
+		free (cfg);
+	}
+}
 
 static void TestConfigParity (const char *root)
 {
@@ -208,28 +268,7 @@ static void TestConfigParity (const char *root)
 			CHECK (SameNumber (cfg_value, value), "Misc/default.cfg sets %s \"%s\" but the engine default is \"%s\"", name, cfg_value, value);
 	}
 
-	/* Benchmark profiles must measure the shipped direct-lighting path. */
-	static const char *const kPerfProfiles[] = {
-		"tests/perf/qr_medium.cfg",
-		"tests/perf/qr_audit_max.cfg",
-		"tests/perf/qr_perf_common.cfg",
-		"tests/perf/qr_perf_gpumax.cfg",
-		"tests/perf/qr_perf_cpumax.cfg",
-	};
-
-	for (size_t i = 0; i < sizeof (kPerfProfiles) / sizeof (kPerfProfiles[0]); i++)
-	{
-		char *cfg = ReadFile (root, kPerfProfiles[i]);
-		if (!cfg)
-			continue;
-
-		if (FindCfgValue (cfg, "rt_restir", cfg_value, sizeof (cfg_value)))
-			CHECK (SameNumber (cfg_value, "1"), "%s sets rt_restir %s, the shipped stack is 1", kPerfProfiles[i], cfg_value);
-		if (FindCfgValue (cfg, "rt_final_gather", cfg_value, sizeof (cfg_value)))
-			CHECK (SameNumber (cfg_value, "1"), "%s turns final gather off", kPerfProfiles[i]);
-
-		free (cfg);
-	}
+	TestPerfProfileParity (root);
 
 	/* The benchmark validators expect the same ReSTIR state the profiles set. */
 	static const char *const kRunners[] = {"tests/perf/run_stress.py", "tests/perf/run_map_suite.py"};
