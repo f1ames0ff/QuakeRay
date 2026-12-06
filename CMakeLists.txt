@@ -402,10 +402,11 @@ set(CORE_SOURCES
     Quake/r_sprite.c
     Quake/r_world.c
     Quake/rt_dtal_debug.cpp
-    Quake/rt_cluster_select.c
     Quake/rt_dtal_groups.c
     Quake/rt_dtal_lod.c
     Quake/rt_light_admit.c
+    Quake/rt_light_volume_local.c
+    Quake/rt_idtech8_policy.c
     Quake/rt_material.c
     Quake/rt_lights.c
     Quake/rt_distortions.c
@@ -631,7 +632,6 @@ if(BUILD_TESTING)
 
     add_executable(rt_lighting_tests
         tests/rt_lighting_tests.c
-        Quake/rt_cluster_select.c
         Quake/rt_dtal_groups.c
         Quake/rt_dtal_lod.c
     )
@@ -667,6 +667,24 @@ if(BUILD_TESTING)
 
     add_test(NAME rt_light_admit_tests COMMAND rt_light_admit_tests)
 
+    add_executable(rt_idtech8_policy_tests
+        tests/rt_idtech8_policy_tests.c
+        Quake/rt_idtech8_policy.c
+    )
+    target_include_directories(rt_idtech8_policy_tests PRIVATE ${CMAKE_SOURCE_DIR}/Quake)
+
+    if(MSVC)
+        target_compile_options(rt_idtech8_policy_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_idtech8_policy_tests PRIVATE -Wall -Wextra)
+        target_link_libraries(rt_idtech8_policy_tests PRIVATE m)
+    endif()
+
+    # The source tree is the argument: the suite checks the shipped and benchmark configs against
+    # the cvar defaults of gl_vidsdl.c and the menu exposure of the final gather.
+    add_test(NAME rt_idtech8_policy_tests COMMAND rt_idtech8_policy_tests ${CMAKE_SOURCE_DIR})
+    set_tests_properties(rt_idtech8_policy_tests PROPERTIES TIMEOUT 30)
+
     add_executable(vid_texfilter_tests
         tests/vid_texfilter_tests.c
     )
@@ -701,23 +719,6 @@ if(BUILD_TESTING)
 
     add_test(NAME rt_cosmic_sky_tests COMMAND rt_cosmic_sky_tests)
 
-    add_executable(qray_cluster_lists_tests
-        tests/qray_cluster_lists_tests.cpp
-        Quake/rt_light_admit.c
-    )
-    target_compile_features(qray_cluster_lists_tests PRIVATE cxx_std_20)
-    target_include_directories(qray_cluster_lists_tests PRIVATE
-        ${CMAKE_SOURCE_DIR}/renderer/Source
-        ${CMAKE_SOURCE_DIR}/renderer/Include
-        ${CMAKE_SOURCE_DIR}/Quake
-    )
-    target_link_libraries(qray_cluster_lists_tests PRIVATE renderer nvrhi nvrhi_vk)
-    if(WIN32)
-        target_link_libraries(qray_cluster_lists_tests PRIVATE user32)
-    endif()
-    add_test(NAME qray_cluster_lists_tests COMMAND qray_cluster_lists_tests)
-    set_tests_properties(qray_cluster_lists_tests PROPERTIES TIMEOUT 300 ENVIRONMENT "VK_LOADER_LAYERS_DISABLE=~implicit~")
-
     add_executable(gui_draw_tests tests/gui_draw_tests.cpp Quake/qr_gui.cpp)
     target_include_directories(gui_draw_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/Quake
@@ -730,6 +731,25 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME gui_draw_tests COMMAND gui_draw_tests)
     set_tests_properties(gui_draw_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(qr_spatial_adapter_tests
+        tests/qr_spatial_adapter_tests.cpp
+        Quake/qr_spatial_adapter.cpp
+        Quake/rt_light_volume_local.c
+    )
+    target_compile_features(qr_spatial_adapter_tests PRIVATE cxx_std_20)
+    target_include_directories(qr_spatial_adapter_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(qr_spatial_adapter_tests PRIVATE QR_STATIC)
+    if(MSVC)
+        target_compile_options(qr_spatial_adapter_tests PRIVATE /W4 /EHsc)
+    else()
+        target_compile_options(qr_spatial_adapter_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME qr_spatial_adapter_tests COMMAND qr_spatial_adapter_tests)
+    set_tests_properties(qr_spatial_adapter_tests PROPERTIES TIMEOUT 30)
 
     add_executable(gpu_particle_adapter_tests
         tests/gpu_particle_adapter_tests.cpp

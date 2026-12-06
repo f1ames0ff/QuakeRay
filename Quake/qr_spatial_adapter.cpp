@@ -82,6 +82,8 @@ void QuakeParticleBurstToMeters(QrParticleBurstInfo &burst)
     burst.speedMax *= QR_QUAKE_UNIT_IN_METERS;
     burst.sizeStartMin *= QR_QUAKE_UNIT_IN_METERS;
     burst.sizeStartMax *= QR_QUAKE_UNIT_IN_METERS;
+    QuakePointToMeters(burst.spawnBoxHalfExtents);
+    burst.stain.radius *= QR_QUAKE_UNIT_IN_METERS;
 }
 
 void QuakeViewProjectionToMeters(const float source[16], float destination[16])
@@ -106,39 +108,6 @@ void QuakeTransmittancePerUnitToMeters(QrFloat3D &transmittance)
     {
         channel = std::pow(channel, kQuakeUnitsPerMeter);
     }
-}
-
-QrResult UploadClusterLightSources(QrInstance instance,
-                                   const QrClusterLightSourcesUploadInfo *uploadInfo,
-                                   uint32_t sliceCount, bool begin)
-{
-    if (uploadInfo == nullptr)
-    {
-        return begin ? qrBeginClusterLightSources(instance, uploadInfo, sliceCount)
-                     : qrUploadClusterLightSources(instance, uploadInfo);
-    }
-
-    QrClusterLightSourcesUploadInfo converted = *uploadInfo;
-    std::vector<QrClusterLightSource> &sources = ThreadScratch<QrClusterLightSource>();
-
-    converted.topUpReach *= QR_QUAKE_UNIT_IN_METERS;
-
-    if (uploadInfo->pLights != nullptr && uploadInfo->numLights > 0)
-    {
-        sources.assign(uploadInfo->pLights, uploadInfo->pLights + uploadInfo->numLights);
-
-        for (QrClusterLightSource &source : sources)
-        {
-            QuakePointToMeters(source.origin);
-            source.reach *= QR_QUAKE_UNIT_IN_METERS;
-            source.radius *= QR_QUAKE_UNIT_IN_METERS;
-        }
-
-        converted.pLights = sources.data();
-    }
-
-    return begin ? qrBeginClusterLightSources(instance, &converted, sliceCount)
-                 : qrUploadClusterLightSources(instance, &converted);
 }
 
 }
@@ -444,6 +413,7 @@ extern "C" QrResult QRCONV QR_QuakeUploadDtalGroups(QrInstance instance,
         QuakePointToMeters(group.boundsMax);
         group.area *= QR_QUAKE_UNIT_IN_METERS * QR_QUAKE_UNIT_IN_METERS;
         group.reach *= QR_QUAKE_UNIT_IN_METERS;
+        group.estimatedPower *= QR_QUAKE_UNIT_IN_METERS * QR_QUAKE_UNIT_IN_METERS;
         group.boundsRadius *= QR_QUAKE_UNIT_IN_METERS;
     }
 
@@ -461,57 +431,22 @@ extern "C" QrResult QRCONV QR_QuakeUploadDtalGroups(QrInstance instance,
     return qrUploadDtalGroups(instance, &converted);
 }
 
-extern "C" QrResult QRCONV QR_QuakeUploadClusterLightSources(
-    QrInstance instance, const QrClusterLightSourcesUploadInfo *uploadInfo)
+extern "C" QrResult QRCONV QR_QuakeSetLightGridReachOverrides(
+    QrInstance instance, const uint64_t *lightUniqueIds, const float *reaches, uint32_t count)
 {
-    return UploadClusterLightSources(instance, uploadInfo, 1, false);
-}
-
-extern "C" QrResult QRCONV QR_QuakeBeginClusterLightSources(
-    QrInstance instance, const QrClusterLightSourcesUploadInfo *uploadInfo, uint32_t sliceCount)
-{
-    return UploadClusterLightSources(instance, uploadInfo, sliceCount, true);
-}
-
-extern "C" QrResult QRCONV QR_QuakeUploadWorldLights(
-    QrInstance instance, const QrWorldLightsUploadInfo *uploadInfo)
-{
-    if (uploadInfo == nullptr)
+    if (count == 0 || lightUniqueIds == nullptr || reaches == nullptr)
     {
-        return qrUploadWorldLights(instance, uploadInfo);
+        return qrSetLightGridReachOverrides(instance, lightUniqueIds, reaches, count);
     }
 
-    QrWorldLightsUploadInfo converted = *uploadInfo;
-    std::vector<QrFloat3D> &clusterMins = ThreadScratch<QrFloat3D, 0>();
-    std::vector<QrFloat3D> &clusterMaxs = ThreadScratch<QrFloat3D, 1>();
-    std::vector<QrVertex> &faceVertices = ThreadScratch<QrVertex>();
-
-    if (uploadInfo->pClusterMins != nullptr && uploadInfo->pClusterMaxs != nullptr &&
-        uploadInfo->numClusters > 0)
+    std::vector<float> &converted = ThreadScratch<float>();
+    converted.assign(reaches, reaches + count);
+    for (float &reach : converted)
     {
-        clusterMins.assign(uploadInfo->pClusterMins, uploadInfo->pClusterMins + uploadInfo->numClusters);
-        clusterMaxs.assign(uploadInfo->pClusterMaxs, uploadInfo->pClusterMaxs + uploadInfo->numClusters);
-
-        for (QrFloat3D &point : clusterMins)
-        {
-            QuakePointToMeters(point);
-        }
-        for (QrFloat3D &point : clusterMaxs)
-        {
-            QuakePointToMeters(point);
-        }
-
-        converted.pClusterMins = clusterMins.data();
-        converted.pClusterMaxs = clusterMaxs.data();
+        reach *= QR_QUAKE_UNIT_IN_METERS;
     }
 
-    if (uploadInfo->pFaceVertices != nullptr && uploadInfo->numFaceVertices > 0)
-    {
-        QuakeVerticesToMeters(faceVertices, uploadInfo->pFaceVertices, uploadInfo->numFaceVertices);
-        converted.pFaceVertices = faceVertices.data();
-    }
-
-    return qrUploadWorldLights(instance, &converted);
+    return qrSetLightGridReachOverrides(instance, lightUniqueIds, converted.data(), count);
 }
 
 extern "C" QrResult QRCONV QR_QuakeSetFogVolumes(QrInstance instance, uint32_t count,
@@ -581,6 +516,20 @@ extern "C" QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFr
         illumination = *drawInfo->pIlluminationParams;
         illumination.cellWorldSize *= QR_QUAKE_UNIT_IN_METERS;
         illumination.sunBounceRange *= QR_QUAKE_UNIT_IN_METERS;
+        illumination.radianceCacheCellSize *= QR_QUAKE_UNIT_IN_METERS;
+        illumination.radianceCacheLodDistance *= QR_QUAKE_UNIT_IN_METERS;
+        illumination.ssdoRadius *= QR_QUAKE_UNIT_IN_METERS;
+        const uint32_t localCount = illumination.lightVolumeLocalCount < QR_LIGHT_VOLUME_MAX_LOCAL
+                                        ? illumination.lightVolumeLocalCount
+                                        : QR_LIGHT_VOLUME_MAX_LOCAL;
+        for (uint32_t i = 0; i < localCount; ++i)
+        {
+            QuakePointToMeters(illumination.lightVolumeLocal[i].origin);
+            illumination.lightVolumeLocal[i].bounds *= QR_QUAKE_UNIT_IN_METERS;
+            illumination.lightVolumeLocal[i].halfExtents.data[0] *= QR_QUAKE_UNIT_IN_METERS;
+            illumination.lightVolumeLocal[i].halfExtents.data[1] *= QR_QUAKE_UNIT_IN_METERS;
+            illumination.lightVolumeLocal[i].halfExtents.data[2] *= QR_QUAKE_UNIT_IN_METERS;
+        }
         converted.pIlluminationParams = &illumination;
     }
 
@@ -617,6 +566,7 @@ extern "C" QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFr
     {
         sky = *drawInfo->pSkyParams;
         QuakePointToMeters(sky.skyViewerPosition);
+        sky.lightShaftsDensity *= kQuakeUnitsPerMeter;
 
         if (sky.skyType == QR_SKY_TYPE_PROCEDURAL)
         {

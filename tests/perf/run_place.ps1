@@ -104,19 +104,11 @@ function Show-Blocks([int]$fromLine, [string]$printTag) {
             Write-Host ("== demo={0} frames={1} seconds={2} fps={3} interrupted={4}" -f $Matches[2], $Matches[3], $Matches[4], $Matches[5], $Matches[6])
             continue
         }
-        if ($line -match '^settings\s+.*?rt_cluster_sampling=(\d+)') {
-            Write-Host ("   sampling={0}" -f $Matches[1])
-            continue
-        }
         if ($line -match '^cpu\.slot\s+(.+?)\s+avg_ms=([0-9.]+)\s+max_ms=([0-9.]+)') {
             $slotName = $Matches[1].Trim()
-            if (@('frame', 'clusters', 'clust lists', 'clust resolve', 'clust vis', 'clust topup', 'clust fill', 'clust tail', 'clust upload', 'clust publish') -contains $slotName) {
+            if (@('frame', 'qrDrawFrame') -contains $slotName) {
                 Write-Host ("   {0,-12} avg={1,8} max={2,8}" -f $slotName, $Matches[2], $Matches[3])
             }
-            continue
-        }
-        if ($line -match '^cpu\.cluster\s+lists\s+hits=(\d+)\s+misses=(\d+)\s+set=(\d+)\s+move=(\d+)\s+other=(\d+)') {
-            Write-Host ("   hits={0} misses={1} set={2} move={3} other={4}" -f $Matches[1], $Matches[2], $Matches[3], $Matches[4], $Matches[5])
             continue
         }
     }
@@ -132,8 +124,7 @@ foreach ($m in $modes) {
     $benchFrom = if (Test-Path $bench) { @(Get-Content $bench).Count } else { 0 }
 
     $runCfg = (Get-Content $template -Raw) + "`nload $saveName`necho ==== SAVE_LOADED`n" +
-              "bind F4 `"rt_cluster_sampling 1; load $saveName; echo ==== RELOAD_S1`"`n" +
-              "bind F5 `"rt_cluster_sampling 0; load $saveName; echo ==== RELOAD_S0`"`n"
+              "bind F4 `"load $saveName; echo ==== RELOAD`"`n"
     Set-Content -Path (Join-Path $gameDir ("qr_perf_{0}.cfg" -f $m)) -Value $runCfg
     Copy-Item (Join-Path $PSScriptRoot 'qr_perf_common.cfg') (Join-Path $gameDir 'qr_perf_common.cfg') -Force
 
@@ -165,7 +156,7 @@ foreach ($m in $modes) {
     Write-Host ("[{0}] save loaded: {1}" -f $m, $loaded)
     Start-Sleep -Seconds (2 + $Warmup)
 
-    foreach ($arm in @('F4', 'F5')) {
+    foreach ($arm in @('F4')) {
         $before = Count-Text $console 'In the beginning'
         Send-Key $hwnd $arm
 

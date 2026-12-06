@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_dtal_groups.h"
 #include "rt_dtal_lod.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
 #include "gl_heap.h"
 
 extern cvar_t r_oldskyleaf;
@@ -43,7 +44,6 @@ extern cvar_t rt_enable_pvs;
 extern cvar_t rt_reflrefr_depth;
 extern cvar_t rt_teleport_portals;
 extern cvar_t rt_emis_light_intensity;
-extern cvar_t rt_cluster_dlights;
 extern cvar_t rt_light_styles;
 extern cvar_t rt_light_styles_reach;
 extern cvar_t rt_wmodel_lights_batch;
@@ -81,7 +81,6 @@ extern cvar_t rt_materials_only;
 extern cvar_t rt_dtal_debug;
 extern cvar_t rt_light_report_filter;
 extern cvar_t rt_worldcensus;
-extern cvar_t rt_worldlights_stats;
 extern cvar_t rt_worldclusters_grid;
 extern cvar_t rt_particle_volume;
 extern cvar_t rt_particle_volume_check;
@@ -1992,22 +1991,13 @@ static void RT_UploadEmissiveLight (const QrTexturedAreaLightUploadInfo *light_i
 			if (buried)
 			{
 				Atomic_AddUInt32 (&rt_emis_stats.buried, 1);
+				RT_LightBudgetRelease (1);
 				return;
 			}
 		}
 
 		QrResult r = qrUploadTexturedAreaLight (vulkan_globals.instance, &li);
 		QR_CHECK (r);
-
-		/* The geometry moved to get here, so the light is only promised the reach of a light of
-		   a moving entity. */
-		if (CVAR_TO_FLOAT (rt_cluster_dlights) != 0)
-		{
-			const float power = li.area * li.meanEmiss *
-			                    (li.color.data[0] * 0.2125f + li.color.data[1] * 0.7154f + li.color.data[2] * 0.0721f);
-
-			RT_ClusterLightAddPower (li.uniqueID, center, RT_ClusterLightReach (), power);
-		}
 
 		if (CVAR_TO_FLOAT (rt_dtal_debug) == 1.0f)
 		{
@@ -2505,15 +2495,6 @@ static int                    rt_dtal_parent_source_capacity;
 static int                   *rt_dtal_group_proxy;
 static int                    rt_dtal_group_proxy_capacity;
 
-typedef struct rt_dtal_group_cluster_s
-{
-	uint32_t count;
-	uint32_t clusters[QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS];
-} rt_dtal_group_cluster_t;
-
-static rt_dtal_group_cluster_t *rt_dtal_group_clusters;
-static int                      rt_dtal_group_cluster_capacity;
-
 static qboolean rt_dtal_groups_active;
 static qboolean rt_dtal_groups_failed;
 static qboolean rt_dtal_groups_rebuild_pending;
@@ -2521,7 +2502,6 @@ static qboolean rt_dtal_groups_rebuild_pending;
 static int rt_dtal_group_inputs;
 static int rt_dtal_group_oversized;
 static int rt_dtal_group_budget_refused;
-static int rt_dtal_group_coverage_refused;
 static int rt_dtal_group_builds;
 static int rt_dtal_group_reuses;
 
@@ -2600,8 +2580,6 @@ typedef struct
 	uint64_t uid;
 	uint64_t stamp;
 	uint32_t buried;
-	uint32_t coverage_count;
-	uint32_t coverage[QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS];
 	uint32_t effective;
 } rt_dtal_lod_node_state_t;
 
@@ -2620,7 +2598,6 @@ static int                    rt_dtal_lod_upload_member_count;
 
 static int rt_dtal_lod_node_records;
 static int rt_dtal_lod_group_records;
-static int rt_dtal_lod_coverage_refused;
 static int rt_dtal_lod_buried_refused;
 
 void RT_DtalLodRequestRebuild (void)
@@ -2681,7 +2658,6 @@ static void RT_DtalLod_ResetState (void)
 
 	rt_dtal_lod_node_records = 0;
 	rt_dtal_lod_group_records = 0;
-	rt_dtal_lod_coverage_refused = 0;
 	rt_dtal_lod_buried_refused = 0;
 	rt_dtal_lod_node_generation++;
 }
@@ -2834,56 +2810,21 @@ static void RT_DtalLod_BuildEffective (void)
 	if (groupCount > 0)
 		memset (rt_dtal_lod_group_merged, 0, (size_t) groupCount * sizeof (uint8_t));
 
-	rt_dtal_lod_coverage_refused = 0;
 	rt_dtal_lod_buried_refused = 0;
 
 	const rt_dtal_lod_node_t *nodes = RT_Dtal_Lod_Nodes (rt_dtal_lod_state);
 	const uint32_t           *members = RT_Dtal_Lod_Members (rt_dtal_lod_state);
 	const float               clearance = CVAR_TO_FLOAT (rt_dtal_clearance);
 
+	(void)members;
 	for (uint32_t n = 0; n < nodeCount; n++)
 	{
 		const rt_dtal_lod_node_t *node = &nodes[n];
 		rt_dtal_lod_node_state_t *state = &rt_dtal_lod_node_states[n];
 
-		state->coverage_count = 0;
 		state->effective = 1;
 
-		for (uint32_t m = 0; m < node->memberCount && state->effective; m++)
-		{
-			const uint32_t                 gi = members[node->firstMember + m];
-			const rt_dtal_group_cluster_t *coverage = &rt_dtal_group_clusters[gi];
-
-			for (uint32_t k = 0; k < coverage->count && state->effective; k++)
-			{
-				qboolean seen = false;
-
-				for (uint32_t c = 0; c < state->coverage_count; c++)
-				{
-					if (state->coverage[c] == coverage->clusters[k])
-					{
-						seen = true;
-						break;
-					}
-				}
-
-				if (seen)
-					continue;
-
-				if (state->coverage_count >= QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS)
-				{
-					state->effective = 0;
-					break;
-				}
-
-				state->coverage[state->coverage_count++] = coverage->clusters[k];
-			}
-		}
-
-		if (!state->effective)
-			rt_dtal_lod_coverage_refused++;
-
-		if (state->effective && clearance > 0.0f)
+		if (clearance > 0.0f)
 		{
 			const qboolean traceCached = state->stamp == rt_dtal_lod_node_generation && state->uid == node->uid;
 			qboolean       buried = 0;
@@ -2918,6 +2859,41 @@ static void RT_DtalLod_BuildEffective (void)
 			for (uint32_t m = 0; m < node->memberCount; m++)
 				rt_dtal_lod_group_merged[members[node->firstMember + m]] = 1;
 		}
+	}
+}
+
+static qboolean RT_DtalGroupIsUnmergedNonProxy (int gi)
+{
+	if (rt_dtal_lod_group_merged != NULL && rt_dtal_lod_group_merged[gi])
+		return false;
+	if (rt_dtal_group_proxy != NULL && rt_dtal_group_proxy[gi] >= 0 &&
+	    rt_dtal_group_proxy[gi] < rt_wldlights_proxy_count)
+		return false;
+	return true;
+}
+
+static void RT_AppendUnmergedLodGroups (int groupCount)
+{
+	for (int gi = 0; gi < groupCount; gi++)
+	{
+		if (!RT_DtalGroupIsUnmergedNonProxy (gi))
+			continue;
+
+		const rt_dtal_group_t *group = &rt_dtal_build->groups[gi];
+		QrDtalGroupUploadInfo *parent = &rt_dtal_lod_upload_parents[rt_dtal_lod_upload_parent_count];
+
+		*parent = rt_dtal_parents[gi];
+		parent->memberBase = (uint32_t) rt_dtal_lod_upload_member_count;
+
+		for (int32_t m = 0; m < group->memberCount; m++)
+		{
+			rt_dtal_lod_upload_members[rt_dtal_lod_upload_member_count + m] =
+			    rt_dtal_members[group->firstMember + m];
+		}
+
+		rt_dtal_lod_upload_member_count += (int) group->memberCount;
+		rt_dtal_lod_upload_parent_count++;
+		rt_dtal_lod_group_records++;
 	}
 }
 
@@ -3018,24 +2994,7 @@ static int RT_DtalLod_BuildUpload (void)
 		rt_dtal_lod_node_records++;
 	}
 
-	for (int gi = 0; gi < groupCount; gi++)
-	{
-		if (rt_dtal_lod_group_merged != NULL && rt_dtal_lod_group_merged[gi])
-			continue;
-
-		const rt_dtal_group_t *group = &rt_dtal_build->groups[gi];
-		QrDtalGroupUploadInfo *parent = &rt_dtal_lod_upload_parents[rt_dtal_lod_upload_parent_count];
-
-		*parent = rt_dtal_parents[gi];
-		parent->memberBase = (uint32_t) rt_dtal_lod_upload_member_count;
-
-		memcpy (&rt_dtal_lod_upload_members[rt_dtal_lod_upload_member_count], &rt_dtal_members[group->firstMember],
-		        (size_t) group->memberCount * sizeof (QrDtalMemberUpload));
-
-		rt_dtal_lod_upload_member_count += (int) group->memberCount;
-		rt_dtal_lod_upload_parent_count++;
-		rt_dtal_lod_group_records++;
-	}
+	RT_AppendUnmergedLodGroups (groupCount);
 
 	return 1;
 }
@@ -3202,7 +3161,6 @@ static void RT_DtalGroups_BeginCollect (void)
 	rt_dtal_group_inputs = 0;
 	rt_dtal_group_oversized = 0;
 	rt_dtal_group_budget_refused = 0;
-	rt_dtal_group_coverage_refused = 0;
 	rt_dtal_source_count = 0;
 	rt_dtal_input_signature = RT_DTAL_SIGNATURE_SEED;
 
@@ -3255,7 +3213,7 @@ static void RT_DtalGroups_Feed (const QrTexturedAreaLightUploadInfo *light_info,
 		light_info->lightShaftsFalloff > 0.0f ? CLAMP (0.0f, light_info->lightShaftsFalloff, 4.0f) : 1.0f;
 	VectorCopy (light_info->color.data, source->params.color);
 	VectorCopy (light_info->normal.data, source->normal);
-	source->reach = RT_ClusterLightReachStatic ();
+	source->reach = RT_LightReachStatic ();
 
 	vec3_t center;
 	RT_TexturedAreaLightCenter (light_info, center);
@@ -3311,9 +3269,7 @@ static void RT_DtalGroups_FillUpload (void)
 	    !RT_DtalReserve ((void **)&rt_dtal_parent_source, &rt_dtal_parent_source_capacity, groupCount,
 	                     (int)sizeof (int32_t)) ||
 	    !RT_DtalReserve ((void **)&rt_dtal_group_proxy, &rt_dtal_group_proxy_capacity, groupCount,
-	                     (int)sizeof (int)) ||
-	    !RT_DtalReserve ((void **)&rt_dtal_group_clusters, &rt_dtal_group_cluster_capacity, groupCount,
-	                     (int)sizeof (rt_dtal_group_cluster_t)))
+	                     (int)sizeof (int)))
 	{
 		rt_dtal_groups_failed = true;
 		return;
@@ -3356,47 +3312,6 @@ static void RT_DtalGroups_FillUpload (void)
 
 		rt_dtal_parent_source[gi] = sourceIndex;
 		rt_dtal_group_proxy[gi] = -1;
-
-		rt_dtal_group_cluster_t *coverage = &rt_dtal_group_clusters[gi];
-		coverage->count = 0;
-
-		const int stride = group->memberCount > 64 ? group->memberCount / 64 : 1;
-
-		for (int mi = 0; mi < group->memberCount; mi += stride)
-		{
-			const rt_dtal_member_t *member = &build->members[group->firstMember + mi];
-			vec3_t                  member_center;
-
-			VectorCopy (member->center, member_center);
-
-			const int cluster = RT_ResolvePointCluster (member_center);
-
-			if (cluster <= 0)
-				continue;
-
-			qboolean seen = false;
-
-			for (uint32_t k = 0; k < coverage->count; k++)
-			{
-				if (coverage->clusters[k] == (uint32_t) cluster)
-				{
-					seen = true;
-					break;
-				}
-			}
-
-			if (seen)
-				continue;
-
-			if (coverage->count >= QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS)
-			{
-				rt_dtal_group_coverage_refused++;
-				rt_dtal_groups_failed = true;
-				return;
-			}
-
-			coverage->clusters[coverage->count++] = (uint32_t) cluster;
-		}
 
 		for (int mi = 0; mi < group->memberCount; mi++)
 		{
@@ -3528,7 +3443,7 @@ static void RT_DtalGroups_Rebuild (void)
 		return;
 	}
 
-	if (rt_dtal_group_budget_refused > 0 || rt_dtal_group_coverage_refused > 0)
+	if (rt_dtal_group_budget_refused > 0)
 	{
 		rt_dtal_groups_active = false;
 		rt_dtal_groups_failed = true;
@@ -3537,9 +3452,9 @@ static void RT_DtalGroups_Rebuild (void)
 		rt_dtal_build_signature = rt_dtal_input_signature;
 		rt_dtal_build_spacing = spacing;
 		rt_dtal_build_mode = mode;
-		Con_DWarning ("RT: the DTAL group collection was incomplete (%i refused, %i coverage refusals); "
+		Con_DWarning ("RT: the DTAL group collection was incomplete (%i refused); "
 		              "the per-piece lights stay\n",
-		              rt_dtal_group_budget_refused, rt_dtal_group_coverage_refused);
+		              rt_dtal_group_budget_refused);
 		return;
 	}
 
@@ -3688,7 +3603,6 @@ static void RT_DtalGroups_Register (qboolean lodUploaded)
 		const rt_dtal_lod_node_t *nodes = RT_Dtal_Lod_Nodes (rt_dtal_lod_state);
 		const uint32_t            nodeCount = RT_Dtal_Lod_NodeCount (rt_dtal_lod_state);
 		const uint32_t           *members = RT_Dtal_Lod_Members (rt_dtal_lod_state);
-		const float               nudge = 2.0f;
 
 		for (uint32_t n = 0; n < nodeCount; n++)
 		{
@@ -3699,25 +3613,15 @@ static void RT_DtalGroups_Register (qboolean lodUploaded)
 
 			const rt_dtal_lod_node_t *node = &nodes[n];
 			const float               reach = rt_dtal_parents[members[node->firstMember]].reach;
-			vec3_t                    origin;
 
-			origin[0] = node->center[0] + nudge * node->normal[0];
-			origin[1] = node->center[1] + nudge * node->normal[1];
-			origin[2] = node->center[2] + nudge * node->normal[2];
-
-			if (state->coverage_count > 0)
-				RT_ClusterLightAddMulti (node->uid, origin, reach, node->boundsRadius, state->coverage,
-				                         state->coverage_count, node->power);
-			else
-				RT_ClusterLightAddPower (node->uid, origin, reach, node->power);
+			RT_LightGridReachAdd (node->uid, reach);
 		}
 	}
 
 	for (int gi = 0; gi < rt_dtal_build->groupCount; gi++)
 	{
-		const rt_dtal_group_t         *group = &rt_dtal_build->groups[gi];
-		const rt_dtal_source_t        *source = &rt_dtal_sources[rt_dtal_parent_source[gi]];
-		const rt_dtal_group_cluster_t *coverage = &rt_dtal_group_clusters[gi];
+		const rt_dtal_group_t  *group = &rt_dtal_build->groups[gi];
+		const rt_dtal_source_t *source = &rt_dtal_sources[rt_dtal_parent_source[gi]];
 
 		if (lodUploaded && rt_dtal_lod_group_merged != NULL &&
 		    rt_dtal_lod_group_merged[gi])
@@ -3727,15 +3631,7 @@ static void RT_DtalGroups_Register (qboolean lodUploaded)
 		    rt_dtal_group_proxy[gi] < rt_wldlights_proxy_count)
 			continue;
 
-		if (coverage->count > 0)
-		{
-			RT_ClusterLightAddMulti (group->uid, group->center, source->reach, group->boundsRadius,
-			                         coverage->clusters, coverage->count, group->refPower);
-		}
-		else
-		{
-			RT_ClusterLightAddPower (group->uid, group->center, source->reach, group->refPower);
-		}
+		RT_LightGridReachAdd (group->uid, source->reach);
 	}
 }
 
@@ -6231,17 +6127,7 @@ only sees into, where the lights standing there are then the ones the pass has t
 */
 static void RT_RegisterWorldModelLight (const QrTexturedAreaLightUploadInfo *lt, vec3_t center)
 {
-	const float nudge = 2.0f;
-	const vec3_t origin = {
-		center[0] + nudge * lt->normal.data[0],
-		center[1] + nudge * lt->normal.data[1],
-		center[2] + nudge * lt->normal.data[2],
-	};
-
-	const float power = lt->area * lt->meanEmiss *
-	                    (lt->color.data[0] * 0.2125f + lt->color.data[1] * 0.7154f + lt->color.data[2] * 0.0721f);
-
-	RT_ClusterLightAddPower (lt->uniqueID, origin, RT_ClusterLightReachStatic (), power);
+	RT_LightGridReachAdd (lt->uniqueID, RT_LightReachStatic ());
 
 	if (CVAR_TO_FLOAT (rt_dtal_debug) == 1.0f)
 	{
@@ -6275,6 +6161,53 @@ static void RT_RefreshStoredWorldProxyLights (void)
 	}
 }
 
+static int RT_CountNonProxyDtalGroups (void)
+{
+	int count = 0;
+	for (int gi = 0; gi < rt_dtal_build->groupCount; gi++)
+	{
+		if (rt_dtal_group_proxy == NULL || rt_dtal_group_proxy[gi] < 0 ||
+		    rt_dtal_group_proxy[gi] >= rt_wldlights_proxy_count)
+			count++;
+	}
+	return count;
+}
+
+static void RT_UploadActiveDtalGroupBatch (void)
+{
+	const qboolean lodUploaded = (rt_dtal_lod_active && rt_dtal_lod_state != NULL) &&
+	                             RT_DtalLod_BuildUpload () != 0;
+
+	if (rt_dtal_groups_rebuild_pending)
+		Atomic_StoreUInt32 (&rt_require_static_submit, true);
+
+	const int active_groups = lodUploaded ? rt_dtal_lod_upload_parent_count : RT_CountNonProxyDtalGroups ();
+	if (active_groups > 0 && RT_LightBudgetTake (active_groups))
+	{
+		const QrDtalGroupUploadBatch batch = {
+			.groupCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount),
+			.pGroups = lodUploaded ? rt_dtal_lod_upload_parents : rt_dtal_parents,
+			.memberCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_member_count : rt_dtal_build->memberCount),
+			.pMembers = lodUploaded ? rt_dtal_lod_upload_members : rt_dtal_members,
+		};
+
+		qboolean uploaded_ok = true;
+		if (batch.groupCount > 0 && batch.memberCount > 0)
+		{
+			QrResult r = qrUploadDtalGroups (vulkan_globals.instance, &batch);
+			QR_CHECK (r);
+			uploaded_ok = (r == QR_SUCCESS);
+		}
+
+		if (uploaded_ok)
+			RT_DtalGroups_Register (lodUploaded);
+		else
+			RT_LightBudgetRelease (active_groups);
+	}
+
+	RT_DtalGroupsDebugDraw ();
+}
+
 void RT_UploadAllWorldModelLights (void)
 {
 	/* Alias-model lights are counted while the parallel entity draws run; this runs after them
@@ -6306,34 +6239,7 @@ void RT_UploadAllWorldModelLights (void)
 
 	if (rt_dtal_groups_active && rt_dtal_build != NULL)
 	{
-		const qboolean lodUploaded = (rt_dtal_lod_active && rt_dtal_lod_state != NULL) &&
-		                             RT_DtalLod_BuildUpload () != 0;
-
-		if (rt_dtal_groups_rebuild_pending)
-		{
-			Atomic_StoreUInt32 (&rt_require_static_submit, true);
-		}
-
-		if (RT_LightBudgetTake (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount))
-		{
-			const QrDtalGroupUploadBatch batch = {
-				.groupCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount),
-				.pGroups = lodUploaded ? rt_dtal_lod_upload_parents : rt_dtal_parents,
-				.memberCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_member_count : rt_dtal_build->memberCount),
-				.pMembers = lodUploaded ? rt_dtal_lod_upload_members : rt_dtal_members,
-			};
-
-			if (batch.groupCount > 0 && batch.memberCount > 0)
-			{
-				QrResult r = qrUploadDtalGroups (vulkan_globals.instance, &batch);
-				QR_CHECK (r);
-			}
-
-			RT_DtalGroups_Register (lodUploaded);
-		}
-
-		RT_DtalGroupsDebugDraw ();
-
+		RT_UploadActiveDtalGroupBatch ();
 		return;
 	}
 
@@ -6954,7 +6860,6 @@ typedef struct
 {
 	int      num_leafs;
 	int32_t *leaf_cluster; // leaf index -> cluster index
-	int      is_grid;
 	// The map the tables were built from: a new map needs new tables, and the callers of the
 	// mapping run before the upload that would otherwise build them.
 	qmodel_t *model;
@@ -6965,11 +6870,6 @@ typedef struct
 	QrFloat3D *cluster_mins;
 	QrFloat3D *cluster_maxs;
 	uint8_t   *cluster_flags;
-	int32_t   *vis_offsets;
-	uint32_t   pvs_row_bytes;
-
-	uint8_t *vis_data;
-	int      vis_data_size;
 
 	// Bit c of byte c/8 is 1 when a sun ray from cluster c can still reach the sky.
 	uint8_t *sky_vis;
@@ -7009,7 +6909,6 @@ static void RT_AllocClusterTables (int num_clusters)
 	rt_worldclusters.cluster_mins  = (QrFloat3D *)Mem_Alloc (sizeof (QrFloat3D) * num_clusters);
 	rt_worldclusters.cluster_maxs  = (QrFloat3D *)Mem_Alloc (sizeof (QrFloat3D) * num_clusters);
 	rt_worldclusters.cluster_flags = (uint8_t *)Mem_Alloc (sizeof (uint8_t) * num_clusters);
-	rt_worldclusters.vis_offsets   = (int32_t *)Mem_Alloc (sizeof (int32_t) * num_clusters);
 }
 
 void RT_FreeWorldClusters (void)
@@ -7018,8 +6917,6 @@ void RT_FreeWorldClusters (void)
 	Mem_Free (rt_worldclusters.cluster_mins);
 	Mem_Free (rt_worldclusters.cluster_maxs);
 	Mem_Free (rt_worldclusters.cluster_flags);
-	Mem_Free (rt_worldclusters.vis_offsets);
-	Mem_Free (rt_worldclusters.vis_data);
 	Mem_Free (rt_worldclusters.sky_vis);
 
 	memset (&rt_worldclusters, 0, sizeof (rt_worldclusters));
@@ -7029,7 +6926,7 @@ void RT_FreeWorldClusters (void)
 =================
 RT_MapWorldCluster
 
-The one place a leaf index becomes a cluster index, for surfaces, brush models and lights alike.
+The one place a leaf index becomes a cluster index, for surfaces, brush models and particles alike.
 Both tables are built from the same leaf table, and a request that arrives before one exists
 builds it, so no caller has to care about the map load order.
 =================
@@ -7043,88 +6940,6 @@ int RT_MapWorldCluster (int leaf_index)
 		return 0;
 
 	return rt_worldclusters.leaf_cluster[leaf_index];
-}
-
-/*
-=================
-RT_WorldClustersAcrossLiquid
-
-The clusters of the other side of the water: liquid clusters for a light that stands in air, dry
-ones for a light that stands in a liquid, nearest first and no further than the reach the light
-states for itself. A map's vis closes a liquid surface for the classic renderer (Mod_CheckWaterVis),
-and the light lists are built from those rows, so without this a lamp above a pool is never handed
-the clusters under it. The light carries them as part of its own cluster list.
-=================
-*/
-uint32_t RT_WorldClustersAcrossLiquid (const vec3_t origin, uint32_t fromCluster, float reach,
-                                       uint32_t *out, uint32_t maxOut)
-{
-	if (maxOut == 0)
-		return 0;
-
-	if (rt_worldclusters.model != cl.worldmodel || !rt_worldclusters.leaf_cluster)
-		RT_BuildWorldClusters ();
-
-	if (rt_worldclusters.num_clusters <= 1 || fromCluster == QR_CLUSTER_LIGHT_NO_CLUSTER ||
-	    fromCluster >= (uint32_t)rt_worldclusters.num_clusters)
-		return 0;
-
-	const qboolean fromLiquid =
-		(rt_worldclusters.cluster_flags[fromCluster] & QR_WORLD_CLUSTER_LIQUID_BIT) != 0;
-	const float reachSquared = reach * reach;
-	uint32_t    count = 0;
-	float       distances[QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS];
-
-	if (maxOut > QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS)
-		maxOut = QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS;
-
-	for (int c = 1; c < rt_worldclusters.num_clusters; c++)
-	{
-		const uint8_t flags = rt_worldclusters.cluster_flags[c];
-
-		if ((flags & QR_WORLD_CLUSTER_SOLID_BIT) != 0)
-			continue;
-
-		if (((flags & QR_WORLD_CLUSTER_LIQUID_BIT) != 0) == fromLiquid)
-			continue;
-
-		float dist2 = 0.0f;
-
-		for (int a = 0; a < 3; a++)
-		{
-			const float lo = rt_worldclusters.cluster_mins[c].data[a];
-			const float hi = rt_worldclusters.cluster_maxs[c].data[a];
-			const float v  = origin[a];
-			const float d  = (v < lo) ? (lo - v) : ((v > hi) ? (v - hi) : 0.0f);
-
-			dist2 += d * d;
-		}
-
-		if (dist2 > reachSquared)
-			continue;
-
-		uint32_t slot = count;
-
-		while (slot > 0 && distances[slot - 1] > dist2)
-			slot--;
-
-		if (slot >= maxOut)
-			continue;
-
-		if (count < maxOut)
-			count++;
-
-		for (uint32_t move = count - 1; move > slot; move--)
-		{
-			out[move] = out[move - 1];
-			distances[move] = distances[move - 1];
-		}
-
-		out[slot] = (uint32_t)c;
-		distances[slot] = dist2;
-	}
-
-	return count;
 }
 
 static int RT_GridCellOfPoint (const float *p)
@@ -7159,92 +6974,6 @@ static void RT_GridCellBounds (int cell, float *mins, float *maxs)
 	}
 }
 
-/* The row of a leaf names a leaf with bit + 1 - the renderer reads its own walk that way - so the
-   row of a cluster names the cluster with the same offset: the bit of a cluster is its index
-   minus one. The map stores a row as runs, and the rows of the maps that need the grid are
-   millions of bits with a few hundred of them set, so the runs are followed rather than the row
-   expanded first: a run carries no bits at all. */
-static void RT_ProjectVisRow (const uint8_t *p_compressed, int in_avail, int leaf_row_bytes, int num_leafs,
-	const int32_t *p_leaf_cluster, uint8_t *p_cluster_row)
-{
-	// A byte of the row never costs more than two, and the lump ends after the last row of the map.
-	int in_limit = leaf_row_bytes * 2;
-
-	if (in_limit > in_avail)
-		in_limit = in_avail;
-
-	if (in_limit <= 0)
-		return;
-
-	int in = 0;
-
-	for (int b = 0; b < leaf_row_bytes && in < in_limit; )
-	{
-		const uint8_t bits = p_compressed[in++];
-
-		if (bits != 0)
-		{
-			for (int k = 0; k < 8; k++)
-			{
-				const int leaf = (b << 3) + k + 1;
-				int32_t   cluster;
-
-				if (!(bits & (1u << k)) || leaf > num_leafs)
-					continue;
-
-				cluster = p_leaf_cluster[leaf] - 1;
-
-				if (cluster < 0)
-					continue;
-
-				p_cluster_row[cluster >> 3] |= (uint8_t)(1u << (cluster & 7));
-			}
-
-			b++;
-			continue;
-		}
-
-		if (in >= in_limit)
-			return;
-
-		// The count of a run covers the byte the run starts at, as Mod_DecompressVis expands it,
-		// so the row advances by the count alone; a run that names more than the row holds is cut
-		// the same way the renderer cuts it.
-		int run = p_compressed[in++];
-
-		if (run > leaf_row_bytes - b)
-			run = leaf_row_bytes - b;
-
-		b += run;
-	}
-}
-
-// A run of zero bytes is what the renderer reads as a run count, so a row is left uncompressed.
-static int RT_CompressVisRow (const uint8_t *p_row, int row_bytes, uint8_t *p_out)
-{
-	int out = 0;
-
-	for (int i = 0; i < row_bytes; )
-	{
-		if (p_row[i] != 0)
-		{
-			p_out[out++] = p_row[i++];
-			continue;
-		}
-
-		int run = 0;
-
-		while (i + run < row_bytes && run < 255 && p_row[i + run] == 0)
-			run++;
-
-		p_out[out++] = 0;
-		p_out[out++] = (uint8_t)run;
-		i += run;
-	}
-
-	return out;
-}
-
 static qboolean RT_IsLiquidContents (int contents)
 {
 	return contents == CONTENTS_WATER || contents == CONTENTS_SLIME || contents == CONTENTS_LAVA;
@@ -7256,23 +6985,19 @@ static void RT_BuildWorldClustersIdentity (qmodel_t *model)
 	// Cluster i is leaf i, and cluster 0 is reserved for the solid leaf and geometry that has no
 	// leaf of its own, so the table holds one cluster per leaf.
 	const int num_clusters = num_leafs + 1;
-	const int row_bytes = (num_leafs + 31) / 8;
 	const qboolean have_edge_leaf = (model->numleafs_lump > num_leafs);
 
 	rt_worldclusters.num_leafs = num_leafs;
 	rt_worldclusters.leaf_cluster = (int32_t *)Mem_Alloc (sizeof (int32_t) * num_clusters);
-	rt_worldclusters.pvs_row_bytes = (uint32_t)row_bytes;
 	rt_worldclusters.model = model;
 
 	RT_AllocClusterTables (num_clusters);
 
-	/* Cluster 0 is the hole: the whole map, solid, no PVS row. An invalid or solid leaf maps to
-	   it, and it never names itself in a row. */
+	/* Cluster 0 is reserved for the solid leaf and geometry with no leaf. */
 	rt_worldclusters.leaf_cluster[0] = 0;
 	VectorCopy (model->mins, rt_worldclusters.cluster_mins[0].data);
 	VectorCopy (model->maxs, rt_worldclusters.cluster_maxs[0].data);
 	rt_worldclusters.cluster_flags[0] = QR_WORLD_CLUSTER_SOLID_BIT;
-	rt_worldclusters.vis_offsets[0] = -1;
 
 	if (!have_edge_leaf)
 	{
@@ -7280,31 +7005,6 @@ static void RT_BuildWorldClustersIdentity (qmodel_t *model)
 		VectorCopy (model->mins, rt_worldclusters.cluster_mins[num_leafs].data);
 		VectorCopy (model->maxs, rt_worldclusters.cluster_maxs[num_leafs].data);
 		rt_worldclusters.cluster_flags[num_leafs] = QR_WORLD_CLUSTER_SOLID_BIT;
-		rt_worldclusters.vis_offsets[num_leafs] = -1;
-	}
-
-	if (model->visdata == NULL)
-	{
-		rt_worldclusters.vis_data = (uint8_t *)Mem_Alloc (sizeof (uint8_t) * row_bytes);
-		memset (rt_worldclusters.vis_data, 0xFF, row_bytes);
-		rt_worldclusters.vis_data_size = row_bytes;
-
-		for (int i = 1; i < num_clusters; i++)
-		{
-			if (i == num_leafs && !have_edge_leaf)
-				continue;
-
-			rt_worldclusters.vis_offsets[i] = 0;
-		}
-	}
-	else
-	{
-		const int copy_bytes = model->visdatasize + row_bytes;
-
-		rt_worldclusters.vis_data = (uint8_t *)Mem_Alloc (sizeof (uint8_t) * copy_bytes);
-		memcpy (rt_worldclusters.vis_data, model->visdata, model->visdatasize);
-		memset (rt_worldclusters.vis_data + model->visdatasize, 0xFF, row_bytes);
-		rt_worldclusters.vis_data_size = copy_bytes;
 	}
 
 	for (int i = 1; i <= num_leafs; i++)
@@ -7313,7 +7013,6 @@ static void RT_BuildWorldClustersIdentity (qmodel_t *model)
 			continue;
 
 		const mleaf_t *leaf = &model->leafs[i];
-		int32_t        offset = -1;
 
 		rt_worldclusters.leaf_cluster[i] = i;
 		VectorCopy (leaf->minmaxs, rt_worldclusters.cluster_mins[i].data);
@@ -7321,14 +7020,6 @@ static void RT_BuildWorldClustersIdentity (qmodel_t *model)
 		rt_worldclusters.cluster_flags[i] =
 			((leaf->contents == CONTENTS_SOLID) ? QR_WORLD_CLUSTER_SOLID_BIT : 0) |
 			(RT_IsLiquidContents (leaf->contents) ? QR_WORLD_CLUSTER_LIQUID_BIT : 0);
-
-		if (model->visdata == NULL)
-			continue;
-
-		if (leaf->compressed_vis)
-			offset = (int32_t)(leaf->compressed_vis - model->visdata);
-
-		rt_worldclusters.vis_offsets[i] = offset;
 	}
 }
 
@@ -7358,26 +7049,16 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 {
 	const int num_leafs = model->numleafs;
 	const int num_cells = dims[0] * dims[1] * dims[2];
-	// A row names its cluster with bit + 1, so cluster 0 stays empty and the cells start at 1.
+	// Cluster 0 stays reserved for solid/outside and the grid cells start at 1.
 	const int num_clusters = num_cells + 1;
-	const int cluster_row_bytes = (num_clusters + 7) / 8;
-	const int leaf_row_bytes = (num_leafs + 31) / 8;
 	const int last_leaf = (model->numleafs_lump > num_leafs) ? num_leafs : (num_leafs - 1);
 
-	int     *cell_counts = (int *)Mem_Alloc (sizeof (int) * num_cells);
-	int     *cell_start = (int *)Mem_Alloc (sizeof (int) * (num_cells + 1));
-	int     *members = (int *)Mem_Alloc (sizeof (int) * num_leafs);
-	int     *filled = (int *)Mem_Alloc (sizeof (int) * num_cells);
-	uint8_t *row = (uint8_t *)Mem_Alloc (cluster_row_bytes);
+	int *cell_counts = (int *)Mem_Alloc (sizeof (int) * num_cells);
 
 	rt_worldclusters.num_leafs = num_leafs;
 	rt_worldclusters.leaf_cluster = (int32_t *)Mem_Alloc (sizeof (int32_t) * (num_leafs + 1));
 	rt_worldclusters.leaf_cluster[0] = 0;
-	rt_worldclusters.is_grid = 1;
-	rt_worldclusters.pvs_row_bytes = (uint32_t)cluster_row_bytes;
 	rt_worldclusters.model = model;
-	// A cell of n rows needs at most two bytes per byte of a row, and there are num_cells of them.
-	rt_worldclusters.vis_data = (uint8_t *)Mem_Alloc ((size_t)num_clusters * 2 * cluster_row_bytes + 16);
 
 	for (int a = 0; a < 3; a++)
 	{
@@ -7391,8 +7072,7 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 
 	RT_AllocClusterTables (num_clusters);
 
-	/* An empty cell keeps the whole map in its bounds and is marked solid: the top-up pass skips
-	   it and no light can stand in it, so it is a hole at the edge of the grid and not a room. */
+	/* An empty cell keeps solid flag so volume generation skips it. */
 	for (int c = 0; c < num_clusters; c++)
 	{
 		for (int a = 0; a < 3; a++)
@@ -7403,8 +7083,6 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 
 		rt_worldclusters.cluster_flags[c] = QR_WORLD_CLUSTER_SOLID_BIT;
 	}
-
-	rt_worldclusters.vis_offsets[0] = -1;
 
 	for (int i = 1; i <= last_leaf; i++)
 	{
@@ -7437,76 +7115,7 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 		}
 	}
 
-	int running = 0;
-
-	for (int cell = 0; cell < num_cells; cell++)
-	{
-		cell_start[cell] = running;
-		running += cell_counts[cell];
-	}
-
-	cell_start[num_cells] = running;
-
-	for (int i = 1; i <= last_leaf; i++)
-	{
-		int cell;
-
-		if (model->leafs[i].contents == CONTENTS_SOLID)
-			continue;
-
-		cell = rt_worldclusters.leaf_cluster[i] - 1;
-		members[cell_start[cell] + filled[cell]] = i;
-		filled[cell]++;
-	}
-
-	/* The row of a cell is the union of the rows of the leafs inside it, and the union is what a
-	   light standing in the cell hands out. */
-	int vis_data_used = 0;
-
-	for (int cell = 0; cell < num_cells; cell++)
-	{
-		qboolean have_row = false;
-
-		memset (row, 0, cluster_row_bytes);
-
-		for (int m = cell_start[cell]; m < cell_start[cell + 1]; m++)
-		{
-			const uint8_t *compressed = model->leafs[members[m]].compressed_vis;
-			int            offset;
-
-			if (model->visdata == NULL)
-			{
-				memset (row, 0xFF, cluster_row_bytes);
-				have_row = true;
-				break;
-			}
-
-			if (compressed == NULL)
-				continue;
-
-			offset = (int)(compressed - model->visdata);
-
-			// What a walk may read: the row and the rows that follow it, up to the end of the lump.
-			RT_ProjectVisRow (compressed, model->visdatasize - offset, leaf_row_bytes, num_leafs,
-				rt_worldclusters.leaf_cluster, row);
-			have_row = true;
-		}
-
-		if (!have_row)
-		{
-			// A light standing here hands out nothing and is left to the top-up pass, which is
-			// what the renderer does with every cluster that carries no row.
-			rt_worldclusters.vis_offsets[cell + 1] = -1;
-			continue;
-		}
-
-		rt_worldclusters.vis_offsets[cell + 1] = vis_data_used;
-		vis_data_used += RT_CompressVisRow (row, cluster_row_bytes, rt_worldclusters.vis_data + vis_data_used);
-	}
-
-	rt_worldclusters.vis_data_size = vis_data_used + cluster_row_bytes;
-
-	// A cell no leaf lives in is solid, and its box is the one the top-up pass measures against.
+	// A cell no leaf lives in is solid and keeps its grid box for local light volume generation.
 	for (int cell = 0; cell < num_cells; cell++)
 	{
 		if (cell_counts[cell] > 0)
@@ -7519,7 +7128,7 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 			rt_worldclusters.cluster_maxs[cell + 1].data);
 	}
 
-	// Cluster 0 is the one no row can name: the whole map in its bounds, and solid.
+	// Cluster 0 bounds cover the whole map, marked solid.
 	for (int a = 0; a < 3; a++)
 	{
 		rt_worldclusters.cluster_mins[0].data[a] = map_mins[a];
@@ -7527,10 +7136,6 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 	}
 
 	Mem_Free (cell_counts);
-	Mem_Free (cell_start);
-	Mem_Free (members);
-	Mem_Free (filled);
-	Mem_Free (row);
 }
 
 void RT_BuildWorldClusters (void)
@@ -7619,8 +7224,8 @@ void RT_BuildWorldClusters (void)
 
 	RT_BuildWorldClustersGrid (model, map_mins, map_maxs, dims);
 
-	Con_Printf ("RT: %i leafs folded into %i clusters over a %ix%ix%i grid, %i bytes of PVS rows\n",
-		model->numleafs, num_cells + 1, dims[0], dims[1], dims[2], rt_worldclusters.vis_data_size);
+	Con_Printf ("RT: %i leafs folded into %i clusters over a %ix%ix%i grid\n",
+		model->numleafs, num_cells + 1, dims[0], dims[1], dims[2]);
 }
 
 #define RT_CLUSTER_VOLUME_CELL 64.0f
@@ -7979,11 +7584,6 @@ static void RT_BuildClusterSkyVisibility (void)
 			rt_worldclusters.sky_holding++;
 	}
 
-	if (CVAR_TO_BOOL (rt_worldlights_stats))
-		Con_Printf ("sky visibility: %i of %i clusters trace the sun (%i clusters hold sky%s)\n",
-			rt_worldclusters.sky_tracing, num_clusters, rt_worldclusters.sky_holding,
-			everything ? ", every cluster traces" : "");
-
 	Mem_Free (has_sky);
 }
 
@@ -7991,18 +7591,12 @@ void RT_WorldMapStats (rt_world_report_t *out)
 {
 	memset (out, 0, sizeof (*out));
 
-	if (!rt_worldclusters.num_clusters || !rt_worldclusters.vis_offsets)
+	if (!rt_worldclusters.num_clusters)
 		return;
 
 	out->clusters = rt_worldclusters.num_clusters;
-	out->rowBytes = (int)rt_worldclusters.pvs_row_bytes;
-	out->visdataBytes = rt_worldclusters.vis_data_size;
 	out->skyTracing = rt_worldclusters.sky_tracing;
 	out->skyHolding = rt_worldclusters.sky_holding;
-
-	for (int i = 0; i < rt_worldclusters.num_clusters; i++)
-		if (rt_worldclusters.vis_offsets[i] < 0)
-			out->clustersWithoutRow++;
 
 	out->volumeDims[0] = rt_cluster_volume.dims[0];
 	out->volumeDims[1] = rt_cluster_volume.dims[1];
@@ -8011,151 +7605,48 @@ void RT_WorldMapStats (rt_world_report_t *out)
 	out->volumeEmpty = rt_cluster_volume.empty;
 }
 
-/*
-=================
-RT_UploadWorldLights
-
-Builds the world tables once per map load and hands them to the renderer: the clusters with
-their bounds, the compressed PVS and every emissive face with its corners. The clusters are the
-leafs themselves while the map fits the renderer's table and a grid of cells over them when it
-does not, and each face carries the cluster of the surface it was grown from. The face gate is
-the same one RT_WorldCensus counts and RT_CollectWorldEmissiveLights collects, so the renderer
-can grow light polygons out of these faces.
-=================
-*/
-typedef struct
+static void RT_AutoGenerateMapLocalLightVolumes (const qmodel_t *model)
 {
-	QrWorldLightFace *faces;
-	QrVertex         *face_vertices;
+	if (RT_LightVolumeLocalHasSavedBlock () || RT_LightVolumeLocalCount () > 0)
+		return;
 
-	int num_clusters;
-	int num_faces;
-	int num_face_vertices;
-} rt_worldlights_t;
-
-static rt_worldlights_t rt_worldlights;
-
-static void RT_FreeWorldLights (void)
-{
-	Mem_Free (rt_worldlights.faces);
-	Mem_Free (rt_worldlights.face_vertices);
-
-	memset (&rt_worldlights, 0, sizeof (rt_worldlights));
+	QrLocalLightVolumeGenInfo gen_info = { 0 };
+	gen_info.numClusters = (uint32_t)rt_worldclusters.num_clusters;
+	gen_info.pClusterMins = rt_worldclusters.cluster_mins;
+	gen_info.pClusterMaxs = rt_worldclusters.cluster_maxs;
+	gen_info.pClusterFlags = rt_worldclusters.cluster_flags;
+	gen_info.pClusterSkyVisibility = rt_worldclusters.sky_vis;
+	if (model != NULL)
+	{
+		gen_info.hasSceneBounds = QR_TRUE;
+		VectorCopy (model->mins, gen_info.sceneBoundsMin.data);
+		VectorCopy (model->maxs, gen_info.sceneBoundsMax.data);
+	}
+	gen_info.unitsPerMeter = 40.0f;
+	gen_info.maxVolumes = QR_LIGHT_VOLUME_MAX_LOCAL;
+	(void)RT_LightVolumeLocalAutoGenerate (&gen_info);
 }
 
-void RT_UploadWorldLights (void)
+void RT_UploadSkyVisibility (void)
 {
 	qmodel_t *model = cl.worldmodel;
-
-	RT_FreeWorldLights ();
 
 	if (!model || !model->leafs || !model->surfaces || model->numleafs < 2 || !vulkan_globals.instance)
 		return;
 
-	// The cluster tables are what turns a leaf index into the index the renderer indexes with.
 	RT_BuildWorldClusters ();
-
 	RT_BuildClusterVolume ();
-
-	// Which of those clusters can see the sky at all: the renderer skips the sun shadow ray
-	// of the ones that cannot (Q2RTX's sky_visibility).
 	RT_BuildClusterSkyVisibility ();
 
-	// First pass: how many faces and corners there are, so the tables can be sized once.
-	for (int i = 0; i < model->numsurfaces; i++)
+	QrClusterSkyVisibilityUploadInfo info =
 	{
-		msurface_t *surf = &model->surfaces[i];
-
-		if (!RT_EmissiveLightTex (surf, NULL, NULL, NULL) || !surf->polys || surf->numedges < 3)
-			continue;
-
-		rt_worldlights.num_faces++;
-		rt_worldlights.num_face_vertices += surf->numedges;
-	}
-
-	rt_worldlights.num_clusters = rt_worldclusters.num_clusters;
-
-	if (rt_worldlights.num_faces > 0)
-	{
-		rt_worldlights.faces = (QrWorldLightFace *)Mem_Alloc (sizeof (QrWorldLightFace) * rt_worldlights.num_faces);
-		rt_worldlights.face_vertices = (QrVertex *)Mem_Alloc (sizeof (QrVertex) * rt_worldlights.num_face_vertices);
-	}
-
-	// Second pass: the faces themselves, with their corners in world space.
-	int face_index = 0, vertex_index = 0;
-
-	for (int i = 0; i < model->numsurfaces; i++)
-	{
-		msurface_t *surf = &model->surfaces[i];
-		QrMaterial  material;
-		float       meanEmiss;
-		vec3_t      color;
-
-		if (!RT_EmissiveLightTex (surf, &material, &meanEmiss, color) || !surf->polys || surf->numedges < 3)
-			continue;
-
-		QrWorldLightFace *face = &rt_worldlights.faces[face_index++];
-		const qboolean    owned_by_submodel = RT_SurfaceOwnedBySubmodel (model, i);
-
-		face->uniqueID    = RT_GetBrushSurfUniqueId (ENT_UNIQUEID_WORLD, model, surf, 0);
-		face->firstVertex = (uint32_t)vertex_index;
-		face->numVertices = (uint32_t)surf->numedges;
-		face->cluster     = (uint32_t)RT_MapWorldCluster (RT_GetSurfaceCluster (model, surf));
-		// has_mask of RT_EmissiveLightParamsForTex: only a part of the texture glows.
-		face->flags     = (material != QR_NO_MATERIAL) ? QR_WORLD_LIGHT_FACE_MASKED_BIT : 0;
-		face->material  = material;
-		face->meanEmiss = meanEmiss;
-		// Inline models (doors, platforms) still move, so the host keeps their corners
-		// up to date and the renderer must not bake them as static.
-		face->isStatic = owned_by_submodel ? 0 : 1;
-
-		if (owned_by_submodel)
-			face->flags |= QR_WORLD_LIGHT_FACE_INLINE_MODEL_BIT;
-
-		VectorCopy (color, face->color.data);
-
-		for (int v = 0; v < surf->numedges; v++)
-		{
-			const float *srcv = surf->polys->verts[v];
-			QrVertex    *dstv = &rt_worldlights.face_vertices[vertex_index++];
-
-			dstv->position[0] = srcv[0];
-			dstv->position[1] = srcv[1];
-			dstv->position[2] = srcv[2];
-			dstv->texCoord[0] = srcv[3];
-			dstv->texCoord[1] = srcv[4];
-			dstv->packedColor = RT_PACKED_COLOR_WHITE;
-			dstv->cluster     = face->cluster;
-		}
-	}
-
-	const uint8_t *pvis_data = model->visdata;
-	uint32_t       vis_data_size = (uint32_t)rt_worldclusters.vis_data_size;
-
-	if (rt_worldclusters.vis_data)
-		pvis_data = rt_worldclusters.vis_data;
-
-	QrWorldLightsUploadInfo info =
-	{
-		.flags           = CVAR_TO_BOOL (rt_worldlights_stats) ? QR_WORLD_LIGHTS_UPLOAD_PRINT_STATS_BIT : 0,
-		.numClusters     = (uint32_t)rt_worldlights.num_clusters,
-		.pClusterMins    = rt_worldclusters.cluster_mins,
-		.pClusterMaxs    = rt_worldclusters.cluster_maxs,
-		.pClusterFlags   = rt_worldclusters.cluster_flags,
-		.numFaces        = (uint32_t)rt_worldlights.num_faces,
-		.pFaces          = rt_worldlights.faces,
-		.numFaceVertices = (uint32_t)rt_worldlights.num_face_vertices,
-		.pFaceVertices   = rt_worldlights.face_vertices,
-		.pVisData        = pvis_data,
-		.visDataSize     = vis_data_size,
-		.pvsRowBytes     = rt_worldclusters.pvs_row_bytes,
-		.pVisOffsets     = rt_worldclusters.vis_offsets,
+		.numClusters           = (uint32_t)rt_worldclusters.num_clusters,
 		.pClusterSkyVisibility = rt_worldclusters.sky_vis,
-		.clusterGeneration = rt_worldclusters.generation,
 	};
 
-	QrResult r = qrUploadWorldLights (vulkan_globals.instance, &info);
+	QrResult r = qrUploadClusterSkyVisibility (vulkan_globals.instance, &info);
 	QR_CHECK (r);
+	RT_AutoGenerateMapLocalLightVolumes (model);
 }
 
 void RT_PrintEmissiveStats (void)
@@ -8205,9 +7696,9 @@ void RT_PrintEmissiveStats (void)
 		const int groups = rt_dtal_groups_active ? rt_dtal_build->groupCount : 0;
 		const int members = rt_dtal_groups_active ? rt_dtal_build->memberCount : 0;
 
-		RT_LightReportPrint ("dtal groups (rt_dtal_groups %g, spacing %g): %i admitted pieces -> %i parents, %i member patches, %i oversized pieces, %i refused, %i coverage refusals, %i builds, %i reused collections; %s\n",
+		RT_LightReportPrint ("dtal groups (rt_dtal_groups %g, spacing %g): %i admitted pieces -> %i parents, %i member patches, %i oversized pieces, %i refused, %i builds, %i reused collections; %s\n",
 			CVAR_TO_FLOAT (rt_dtal_groups), CVAR_TO_FLOAT (rt_dtal_spacing), rt_dtal_group_inputs, groups, members,
-			rt_dtal_group_oversized, rt_dtal_group_budget_refused, rt_dtal_group_coverage_refused, rt_dtal_group_builds,
+			rt_dtal_group_oversized, rt_dtal_group_budget_refused, rt_dtal_group_builds,
 			rt_dtal_group_reuses,
 			rt_dtal_groups_active ? "active" : (rt_dtal_groups_failed ? "failed, per-piece lights stay" : "inactive"));
 	}
@@ -8216,14 +7707,14 @@ void RT_PrintEmissiveStats (void)
 	{
 		const rt_dtal_lod_stats_t *lod_stats = &rt_dtal_lod_last_stats;
 
-		RT_LightReportPrint ("dtal lod (rt_dtal_lod %g, start %g, screen %g, bands %g): %i groups -> %llu merged in %llu nodes, %llu individual, %llu transitions, %llu degenerate refusals; %i node records + %i group records, %i coverage refusals, %i buried refusals; %s\n",
+		RT_LightReportPrint ("dtal lod (rt_dtal_lod %g, start %g, screen %g, bands %g): %i groups -> %llu merged in %llu nodes, %llu individual, %llu transitions, %llu degenerate refusals; %i node records + %i group records, %i buried refusals; %s\n",
 			CVAR_TO_FLOAT (rt_dtal_lod), CVAR_TO_FLOAT (rt_dtal_lod_start), CVAR_TO_FLOAT (rt_dtal_lod_screen),
 			CVAR_TO_FLOAT (rt_dtal_lod_maxbands),
 			(rt_dtal_lod_active && rt_dtal_lod_state != NULL) ? RT_Dtal_Lod_GroupCount (rt_dtal_lod_state) : 0,
 			(unsigned long long) lod_stats->mergedGroups, (unsigned long long) lod_stats->publishedNodes,
 			(unsigned long long) lod_stats->individualGroups, (unsigned long long) lod_stats->transitions,
 			(unsigned long long) lod_stats->degenerateRefused,
-			rt_dtal_lod_node_records, rt_dtal_lod_group_records, rt_dtal_lod_coverage_refused,
+			rt_dtal_lod_node_records, rt_dtal_lod_group_records,
 			rt_dtal_lod_buried_refused,
 			rt_dtal_lod_active ? "active (precomputed hierarchy)" : "inactive");
 	}
@@ -8303,5 +7794,5 @@ void RT_LightReport_f (void)
 
 	RT_PrintEmissiveStats ();
 	RT_LightReportPrint ("\n");
-	RT_ClusterLightReport_f ();
+	RT_LightGridReport_f ();
 }

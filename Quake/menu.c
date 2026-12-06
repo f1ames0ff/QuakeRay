@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "snd_openal.h"
 #include "snd_eq.h"
 #include "../shared/rt_frame_policy.h"
+#include "rt_idtech8_policy.h"
 #include <stdbool.h>
 
 void (*vid_menucmdfn) (void); // johnfitz
@@ -248,6 +249,8 @@ extern cvar_t rt_sky_sun_size;
 extern cvar_t rt_sky_clouds;
 extern cvar_t rt_sky_clouds_quality;
 extern cvar_t rt_gi_level;
+extern cvar_t rt_final_gather;
+extern cvar_t rt_final_gather_quality;
 extern cvar_t rt_truelight;
 extern cvar_t rt_reflrefr_depth;
 extern cvar_t scr_guifilter;
@@ -2633,6 +2636,8 @@ static void M_GraphicsOptions_Draw (cb_context_t *cbx)
 enum
 {
 	LIGHTING_OPT_SYSTEM,
+	LIGHTING_OPT_FINAL_GATHER,
+	LIGHTING_OPT_FINAL_GATHER_QUALITY,
 	LIGHTING_OPT_GI,
 	LIGHTING_OPT_SUN_SIZE,
 	LIGHTING_OPT_GODRAYS,
@@ -2661,8 +2666,16 @@ static void M_LightingOptions_Adjust (int dir)
 		// the light system is a choice, not a checkbox: new (1) or old (0)
 		Cvar_SetValueQuick (&rt_truelight, CVAR_TO_FLOAT (rt_truelight) > 0.0f ? 0.0f : 1.0f);
 		break;
+	case LIGHTING_OPT_FINAL_GATHER:
+		Cvar_SetValueQuick (&rt_final_gather, CVAR_TO_BOOL (rt_final_gather) ? 0.0f : 1.0f);
+		break;
+	case LIGHTING_OPT_FINAL_GATHER_QUALITY:
+		Cvar_SetValueQuick (&rt_final_gather_quality, (float)RT_StepFinalGatherQuality (CVAR_TO_INT32 (rt_final_gather_quality), dir));
+		break;
 	case LIGHTING_OPT_GI:
-		M_StepGiLevel (dir);
+		// rt_gi_level only drives the legacy traced indirect pass, which final gather bypasses.
+		if (RT_LegacyGiLevelActive (CVAR_TO_BOOL (rt_final_gather)))
+			M_StepGiLevel (dir);
 		break;
 	case LIGHTING_OPT_SUN_SIZE:
 		Cvar_SetValueQuick (&rt_sky_sun_size, CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_sun_size) + dir * 0.1f, 10.0f));
@@ -2731,8 +2744,16 @@ static void M_LightingOptions_Draw (cb_context_t *cbx)
 	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_SYSTEM,
 		CVAR_TO_FLOAT (rt_truelight) > 0.0f ? "new" : "old");
 
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_GI, "Indirect lighting");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_GI, M_GetGiLevelName ());
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_FINAL_GATHER, "Final gather GI");
+	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_FINAL_GATHER, CVAR_TO_BOOL (rt_final_gather));
+
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_FINAL_GATHER_QUALITY, "Gather resolution");
+	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_FINAL_GATHER_QUALITY,
+		CVAR_TO_INT32 (rt_final_gather_quality) >= RT_FINAL_GATHER_QUALITY_MAX ? "quarter" : "half");
+
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_GI, "Legacy indirect");
+	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_GI,
+		RT_LegacyGiLevelActive (CVAR_TO_BOOL (rt_final_gather)) ? M_GetGiLevelName () : "bypassed");
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_SUN_SIZE, "Sun disc size");
 	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_SUN_SIZE,

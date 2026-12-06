@@ -165,19 +165,19 @@ class LinuxPerfRunnerTests(unittest.TestCase):
     def test_validate_settings_line_and_profiler_windows(self) -> None:
         base_settings = (
             "settings rt_upscale_fsr31=3 rt_sky_clouds_quality=1 vid=3840x2160@144 "
-            "vsync=1 vid_maxframelatency=1 fov=90 rt_enable_pvs=0 sv_novis=1 rt_restir=0 "
+            "vsync=1 vid_maxframelatency=1 fov=90 rt_enable_pvs=0 sv_novis=1 rt_restir=1 "
             "rt_nee_samples=2 rt_restir_candidates=8 rt_reflrefr_depth=8 rt_dtal_groups=0 "
             "rt_dtal_spacing=128 r_fteparticles=0 rt_gi_level=1 rt_sky_godrays=1 "
             "rt_sky_godrays_quality=1 rt_sky_clouds=1 rt_physical_sky=1 rt_physical_sun=1 "
             "rt_sky_nee=1 rt_denoiser=1 r_particles=1 r_smoke=1 rt_renderscale=0 "
-            "rt_upscale_dlss=0 rt_dtal_lod=0 rt_q2_lightstats=1"
+            "rt_upscale_dlss=0 rt_dtal_lod=0"
         )
-        validate_settings_line(base_settings, 3, "medium", 1, 1, 0, False)
+        validate_settings_line(base_settings, 3, "medium", 1, 1, 1, False)
         with self.assertRaises(ValueError):
-            validate_settings_line(base_settings.replace("vid=3840x2160@144", "vid=1920x1080@144"), 3, "medium", 1, 1, 0, False)
+            validate_settings_line(base_settings.replace("vid=3840x2160@144", "vid=1920x1080@144"), 3, "medium", 1, 1, 1, False)
         with self.assertRaises(ValueError):
-            validate_settings_line(base_settings.replace("rt_gi_level=1", "rt_gi_level=0"), 3, "medium", 1, 1, 0, False)
-        validate_settings_line(base_settings.replace("rt_gi_level=1", "rt_gi_level=0"), 3, "medium", 1, 1, 0, True)
+            validate_settings_line(base_settings.replace("rt_gi_level=1", "rt_gi_level=0"), 3, "medium", 1, 1, 1, False)
+        validate_settings_line(base_settings.replace("rt_gi_level=1", "rt_gi_level=0"), 3, "medium", 1, 1, 1, True)
 
         with tempfile.TemporaryDirectory() as tmp:
             dump = Path(tmp) / "stats-1.dump"
@@ -309,17 +309,15 @@ class LinuxPerfRunnerTests(unittest.TestCase):
     def test_parse_place_blocks(self) -> None:
         lines = [
             "# rt_bench test demo=maps/ad_swampy.bsp frames=120 seconds=4.00 fps=30.0 interrupted=0",
-            "settings rt_cluster_sampling=1 vid=1280x720@144",
+            "settings rt_light_reach_static=25 vid=1280x720@144",
             "cpu.slot frame avg_ms=33.100 max_ms=40.200",
-            "cpu.slot clust lists avg_ms=1.200 max_ms=2.300",
-            "cpu.cluster lists hits=100 misses=5 set=2 move=3 other=0",
+            "cpu.slot qrDrawFrame avg_ms=1.200 max_ms=2.300",
         ]
         blocks = parse_place_blocks(lines)
         self.assertEqual(len(blocks), 1)
         self.assertEqual(blocks[0]["demo"], "maps/ad_swampy.bsp")
-        self.assertEqual(blocks[0]["sampling"], 1)
         self.assertEqual(blocks[0]["slots"]["frame"], ("33.100", "40.200"))
-        self.assertEqual(blocks[0]["cluster_lists"]["hits"], 100)
+        self.assertEqual(blocks[0]["slots"]["qrDrawFrame"], ("1.200", "2.300"))
 
     def test_send_key_and_wait_marker_retry_and_ack(self) -> None:
         class _FakeProc:
