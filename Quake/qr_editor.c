@@ -7819,6 +7819,48 @@ static const qre_global_t qre_globals[] = {
 	{ NULL,  "rt_sky_clouds_thickness",  QRE_G_FLOAT, 1, 300000,
 	  "Depth of the cloud layer, in world units.", NULL, NULL, QRE_COND_PHYSICAL_SKY },
 
+	{ "Cirrus", "rt_sky_cirrus",         QRE_G_BOOL,  0, 0,
+	  "Enable high-altitude ice-crystal cirrus wisps above cumulus clouds.", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cirrus_coverage",   QRE_G_FLOAT, 0, 1,
+	  "Sky coverage fraction of the high-altitude cirrus layer.", NULL, "rt_sky_cirrus", QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cirrus_density",    QRE_G_FLOAT, 0, 2,
+	  "Optical thickness of the cirrus filaments.", NULL, "rt_sky_cirrus", QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cirrus_height",     QRE_G_FLOAT, 1000, 600000,
+	  "Altitude of the cirrus sheet in world units.", NULL, "rt_sky_cirrus", QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cirrus_speed",      QRE_G_FLOAT, 0, 4,
+	  "Drift speed multiplier for cirrus wisps.", NULL, "rt_sky_cirrus", QRE_COND_PHYSICAL_SKY },
+
+	{ "Cosmic & Planets", "rt_sky_cosmic_preset", QRE_G_INT, 0, 5,
+	  "Showcase presets: 0 manual, 1 Milky Way, 2 Twin-Planet Nebula, 3 Ringed Gas Giant, 4 Alien Void + Volcanic World, 5 Deep Galaxies.", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cosmic_style",      QRE_G_INT,   0, 4,
+	  "Manual cosmic backdrop style (0 off, 1 Milky Way, 2 Nebula Rift, 3 Alien Void, 4 Deep Galaxies).", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cosmic_intensity",  QRE_G_FLOAT, 0, 4,
+	  "Brightness multiplier for the one-shot baked cosmic backdrop.", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cosmic_seed",       QRE_G_FLOAT, 0, 1000,
+	  "Random seed offset for cosmic backdrop patterns.", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cosmic_scale",      QRE_G_FLOAT, 0.2, 4,
+	  "Frequency scale for cosmic clouds and galaxies.", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cosmic_color1",     QRE_G_COLOR, 0, 0,
+	  "Primary cosmic tint color.", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_cosmic_color2",     QRE_G_COLOR, 0, 0,
+	  "Secondary cosmic tint color.", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_space_factor",      QRE_G_FLOAT, 0, 1,
+	  "Blend from Earth atmosphere (0) to airless deep space (1).", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_planet",            QRE_G_BOOL,  0, 0,
+	  "Enable an analytic 4K hero planet in manual cosmic mode.", NULL, NULL, QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_planet_type",       QRE_G_INT,   0, 2,
+	  "Planet surface style: 0 rocky/cratered, 1 banded gas giant, 2 volcanic night-glow.", NULL, "rt_sky_planet", QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_planet_size",       QRE_G_FLOAT, 0.2, 3,
+	  "Angular size multiplier for the hero planet.", NULL, "rt_sky_planet", QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_planet_pitch",      QRE_G_FLOAT, -89, 89,
+	  "Sky pitch of the hero planet (negative aims above horizon).", NULL, "rt_sky_planet", QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_planet_yaw",        QRE_G_FLOAT, -180, 180,
+	  "Compass yaw of the hero planet in degrees.", NULL, "rt_sky_planet", QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_planet_rings",      QRE_G_BOOL,  0, 0,
+	  "Draw tilted planetary rings with Cassini division and shadow casting.", NULL, "rt_sky_planet", QRE_COND_PHYSICAL_SKY },
+	{ NULL,  "rt_sky_planet_ring_tilt",  QRE_G_FLOAT, 0, 85,
+	  "Tilt angle of the planetary ring plane in degrees.", NULL, "rt_sky_planet", QRE_COND_PHYSICAL_SKY },
+
 	{ "", "rt_physical_sun",        QRE_G_BOOL,  0, 0,
 	  "1 enables sunlight and makes the sun the source of the god rays, following rt_sky_sun_pitch and rt_sky_sun_yaw; 0 disables sunlight and uses the bright areas of the classic sky texture for the god rays instead." },
 	{ "Sun", "rt_sky_sun",              QRE_G_FLOAT, 0, 10,
@@ -7987,6 +8029,10 @@ static void QRE_GlobalColorGet (const char *name, float rgb[3])
 		RT_GetSunColor (rgb);
 	else if (!strcmp (name, "rt_sky_moon_color"))
 		RT_GetMoonColor (rgb);
+	else if (!strcmp (name, "rt_sky_cosmic_color1"))
+		RT_GetCosmicPrimaryColor (rgb);
+	else if (!strcmp (name, "rt_sky_cosmic_color2"))
+		RT_GetCosmicSecondaryColor (rgb);
 	else if (!strcmp (name, "rt_globallight"))
 		RT_GetGlobalLightColor (rgb);
 	else

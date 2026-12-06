@@ -8,6 +8,13 @@
 ### Changed
 - **id Tech 8 lighting enabled by default; legacy cluster light lists disabled** — `rt_restir`, `rt_light_grid`, `rt_light_volume`, `rt_radiance_cache`, `rt_radiance_cache_split`, `rt_final_gather`, `rt_ssdo`, `rt_transparency_froxel`, and `rt_async_compute` default ON, while legacy cluster light-list/stats cvars (`rt_cluster_dlights`, `rt_cluster_incremental`, `rt_cluster_sampling`, `rt_cluster_water_cross`, `rt_q2_lightstats`) default OFF (`0`) and `QuakeRaySDK` reclaims unused stats/cluster staging memory.
 
+## v0.60.1
+
+### Changed
+- **Synchronized `0.60.1` engine and `QuakeRaySDK` patch release** — advances QuakeRay and `QuakeRaySDK` together to `0.60.1`.
+- **Analytic 4K sky, 3D LUT volumetric clouds, and cosmic sky presets** — cached the atmospheric LUT (`256×256×6`), switched cloud drift updates to `1–2` dirty cubemap faces per phase, moved stars/moon/sun evaluation to native 4K primary rays with smooth twilight horizon star fade, prebaked `128³`/`32³` cloud noise LUTs with empty-space skipping and a high-altitude cirrus layer, and added cached procedural cosmic sky backdrops (`1024×1024×6`, 4 styles), 4K analytical planets/rings (`rt_sky_planet*`), and 5 presets exposed in the Light Editor.
+- **Static world water upload and lock-free water normal smoothing** — static world water/slime/lava surfaces (`anim_total == 0`) now upload once on map load while animated/teleporter warps and brush entities stay dynamic; water normal smoothing runs before the geometry upload mutex using a thread-local flat spatial hash and an O(N) coplanar fast-path.
+
 ## v0.60.0
 
 ### Added

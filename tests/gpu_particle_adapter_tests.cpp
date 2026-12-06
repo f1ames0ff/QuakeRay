@@ -30,6 +30,8 @@ int g_checks = 0;
 
 QrParticleBurstInfo g_lastBurst = {};
 uint32_t g_burstCalls = 0u;
+QrDecalUploadInfo g_lastDecal = {};
+uint32_t g_decalCalls = 0u;
 std::vector<QrParticleEmitterInfo> g_lastEmitters;
 std::vector<QrVectorFieldVolume> g_lastVolumes;
 
@@ -95,7 +97,15 @@ QrResult QRCONV qrSetVectorFieldVolumes (QrInstance, uint32_t count, const QrVec
     return QR_SUCCESS;
 }
 
-QrResult QRCONV qrUploadDecal (QrInstance, const QrDecalUploadInfo *) { return QR_SUCCESS; }
+QrResult QRCONV qrUploadDecal (QrInstance, const QrDecalUploadInfo *pUploadInfo)
+{
+    g_decalCalls++;
+    if (pUploadInfo != nullptr)
+    {
+        g_lastDecal = *pUploadInfo;
+    }
+    return QR_SUCCESS;
+}
 QrResult QRCONV qrUploadPortal (QrInstance, const QrPortalUploadInfo *) { return QR_SUCCESS; }
 QrResult QRCONV qrUploadSphericalLight (QrInstance, const QrSphericalLightUploadInfo *) { return QR_SUCCESS; }
 QrResult QRCONV qrUploadSpotLight (QrInstance, const QrSpotLightUploadInfo *) { return QR_SUCCESS; }
@@ -212,6 +222,35 @@ void TestBloodClassification ()
     Check(R_GpuParticles_IsBloodColor(75, 1024) == 0, "Explosion count 1024 overrides blood color");
 }
 
+void TestDecalAdapter ()
+{
+    QrDecalUploadInfo decal = {};
+    decal.transform.matrix[0][0] = 0.25f;
+    decal.transform.matrix[1][1] = 0.25f;
+    decal.transform.matrix[2][2] = 0.05f;
+    decal.transform.matrix[0][3] = 400.0f;
+    decal.transform.matrix[1][3] = -200.0f;
+    decal.transform.matrix[2][3] = 80.0f;
+    decal.material = 42u;
+    decal.opacity = 0.65f;
+    decal.emissiveHeat = 0.85f;
+
+    g_decalCalls = 0u;
+    Check(qrUploadDecal(nullptr, &decal) == QR_SUCCESS, "qrUploadDecal succeeds");
+    Check(g_decalCalls == 1u, "qrUploadDecal forwarded once");
+    Check(Near(g_lastDecal.transform.matrix[0][0], 0.25f) &&
+              Near(g_lastDecal.transform.matrix[1][1], 0.25f) &&
+              Near(g_lastDecal.transform.matrix[2][2], 0.05f),
+          "decal basis columns preserved in meters");
+    Check(Near(g_lastDecal.transform.matrix[0][3], 10.0f) &&
+              Near(g_lastDecal.transform.matrix[1][3], -5.0f) &&
+              Near(g_lastDecal.transform.matrix[2][3], 2.0f),
+          "decal translation scales from Quake units to meters");
+    Check(g_lastDecal.material == 42u && Near(g_lastDecal.opacity, 0.65f) &&
+              Near(g_lastDecal.emissiveHeat, 0.85f),
+          "decal material, opacity and emissiveHeat preserved");
+}
+
 } // namespace
 
 int main ()
@@ -219,6 +258,7 @@ int main ()
     TestParticleBurstAdapter();
     TestVectorFieldAdapter();
     TestBloodClassification();
+    TestDecalAdapter();
 
     if (g_failures != 0)
     {

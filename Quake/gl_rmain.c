@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "atomics.h"
 #include "rt_lights.h"
 #include "rt_distortions.h"
+#include "r_pinned_nails.h"
 
 // The editor's GUI depends on this task when tasks are on (see gl_screen.c).
 task_handle_t rt_editor_draw_done_task = INVALID_TASK_HANDLE;
@@ -1443,6 +1444,7 @@ static void R_DrawViewModelTask (void *unused)
 	RT_UploadAllTeleports (); // RT
 	RT_Prof_End (RT_PROF_TELEPORTS, prof_start);
 	RT_Distortion_UploadFrame ();
+	R_PinnedNails_Upload ();
 	qrUploadLanePop (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_VIEWMODEL, prof_task);

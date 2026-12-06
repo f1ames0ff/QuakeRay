@@ -17,16 +17,91 @@
 
 #include "quakedef.h"
 #include "r_gpu_part.h"
+#include "r_pinned_nails.h"
+#include "r_pinned_nails_math.h"
 
 #include <math.h>
-#include <string.h>
 
 extern cvar_t new_particles;
 extern cvar_t new_blood;
 extern cvar_t r_particles;
+extern int    SV_HullPointContents (hull_t *hull, int num, vec3_t p);
 
 static const float kPiF = 3.14159265358979323846f;
-static uint32_t    s_impactSparkAccum = 5u;
+static uint32_t    s_impactSparkAccum = 10u;
+
+#define MAX_TRACKED_SPIKES           64
+#define MAX_IMPACT_DECALS            1024
+#define IMPACT_DECAL_BULLET_COUNT    3
+#define IMPACT_DECAL_LIGHTNING_COUNT 2
+#define IMPACT_DECAL_BLAST_COUNT     2
+#define IMPACT_DECAL_TEX_COUNT       (IMPACT_DECAL_BULLET_COUNT + IMPACT_DECAL_LIGHTNING_COUNT + IMPACT_DECAL_BLAST_COUNT)
+#define IMPACT_DECAL_LIGHTNING_BASE  IMPACT_DECAL_BULLET_COUNT
+#define IMPACT_DECAL_BLAST_BASE      (IMPACT_DECAL_BULLET_COUNT + IMPACT_DECAL_LIGHTNING_COUNT)
+#define IMPACT_DECAL_SMALL_SIZE      8
+#define IMPACT_DECAL_BLAST_SIZE      16
+
+typedef struct
+{
+	int      entnum;
+	double   lastSeen;
+	vec3_t   pos;
+	vec3_t   dir;
+	int      superSpike;
+	qboolean valid;
+} gpu_tracked_spike_t;
+
+typedef struct
+{
+	vec3_t   safeOrg;
+	vec3_t   surfacePos;
+	vec3_t   surfNormal;
+	vec3_t   incomingDir;
+	uint32_t cluster;
+	int      surfaceHit;
+	int      hasIncomingDir;
+	int      brushEntNum;
+} gpu_impact_ctx_t;
+
+typedef struct
+{
+	const qmodel_t *brushModel;
+	double          spawnTime;
+	int             brushEntNum;
+	float           heatTime;
+	float           holdTime;
+	float           fadeTime;
+	float           sizeUnits;
+	float           depthUnits;
+	uint32_t        variant;
+	qboolean        active;
+	vec3_t          localPos;
+	vec3_t          localNormal;
+	vec3_t          localTangent;
+} gpu_impact_decal_t;
+
+/* Main-thread only: populated in CL_RelinkEntities and consumed by spike impact events. */
+static gpu_tracked_spike_t s_trackedSpikes[MAX_TRACKED_SPIKES];
+static uint32_t            s_trackedSpikeCursor = 0u;
+
+/* Main-thread only: tracks continuous lightning beam sweeps between adjacent ticks. */
+static const qmodel_t     *s_lastLightningBrushMod = NULL;
+static int                 s_lastLightningBrushEnt = 0;
+static vec3_t              s_lastLightningLocalPos;
+static vec3_t              s_lastLightningLocalNormal;
+static double              s_lastLightningTime = -10.0;
+static uint32_t            s_lastLightningIdx = 0u;
+static qboolean            s_hasLastLightning = false;
+
+/* Written on main thread (init/clear/TEnt impacts); read-only during R_DrawParticlesTask upload. */
+static byte                s_impactDecalSmallPixels[IMPACT_DECAL_BULLET_COUNT + IMPACT_DECAL_LIGHTNING_COUNT]
+                                                   [IMPACT_DECAL_SMALL_SIZE * IMPACT_DECAL_SMALL_SIZE * 4];
+static byte                s_impactDecalBlastPixels[IMPACT_DECAL_BLAST_COUNT]
+                                                   [IMPACT_DECAL_BLAST_SIZE * IMPACT_DECAL_BLAST_SIZE * 4];
+static gltexture_t        *s_impactDecalTex[IMPACT_DECAL_TEX_COUNT];
+static gpu_impact_decal_t  s_impactDecals[MAX_IMPACT_DECALS];
+static uint32_t            s_impactDecalCursor = 0u;
+static uint32_t            s_impactDecalSeq = 1u;
 
 static void CopyVec3 (const float src[3], float dst[3])
 {
@@ -106,6 +181,65 @@ static void LerpVec3 (const float a[3], const float b[3], float t, float dst[3])
 	dst[2] = a[2] + (b[2] - a[2]) * t;
 }
 
+static float DotVec3 (const float a[3], const float b[3])
+{
+	return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+static void FillBrushMathAngles (const entity_t *ent, float outAng[3])
+{
+	CopyVec3 (ent->angles, outAng);
+	outAng[0] = -outAng[0];
+}
+
+static int IsSolidBrushEntity (const entity_t *ent)
+{
+	if (ent->model == NULL || ent->model->needload || ent->model->type != mod_brush)
+		return 0;
+	if (ent->model->hulls[0].clipnodes == NULL || ENTALPHA_DECODE (ent->alpha) <= 0.0f)
+		return 0;
+	return 1;
+}
+
+static int SegmentBoxesOverlap (const float segStart[3], const float segEnd[3], const float boxMin[3],
+                                const float boxMax[3])
+{
+	for (int k = 0; k < 3; k++)
+	{
+		const float sMin = (segStart[k] < segEnd[k]) ? segStart[k] : segEnd[k];
+		const float sMax = (segStart[k] > segEnd[k]) ? segStart[k] : segEnd[k];
+		if (sMax + 1.0f < boxMin[k] || sMin - 1.0f > boxMax[k])
+			return 0;
+	}
+	return 1;
+}
+
+static int BrushEntityOverlapsSegment (const entity_t *ent, const float start[3], const float end[3])
+{
+	const float *mMin = ent->model->mins;
+	const float *mMax = ent->model->maxs;
+	vec3_t       bMin, bMax;
+
+	if (ent->angles[0] != 0.0f || ent->angles[2] != 0.0f)
+	{
+		mMin = ent->model->rmins;
+		mMax = ent->model->rmaxs;
+	}
+	else if (ent->angles[1] != 0.0f)
+	{
+		mMin = ent->model->ymins;
+		mMax = ent->model->ymaxs;
+	}
+
+	for (int k = 0; k < 3; k++)
+	{
+		bMin[k] = ent->origin[k] + mMin[k];
+		bMax[k] = ent->origin[k] + mMax[k];
+	}
+
+	return SegmentBoxesOverlap (start, end, bMin, bMax);
+}
+
 static qboolean ProbeWorldHull (const float start[3], const float end[3], trace_t *outTrace)
 {
 	vec3_t        p0, p1;
@@ -119,10 +253,66 @@ static qboolean ProbeWorldHull (const float start[3], const float end[3], trace_
 
 	SV_RecursiveHullCheck (cl.worldmodel->hulls, p0, p1, outTrace, CONTENTMASK_ANYSOLID);
 	return !outTrace->startsolid && !outTrace->allsolid && outTrace->fraction < 1.0f &&
-	       VectorLength (outTrace->plane.normal) > 0.1f;
+	       DotVec3 (outTrace->plane.normal, outTrace->plane.normal) > 0.01f;
 }
 
-static qboolean ProbeNearestAxisPlane (const float org[3], trace_t *bestTrace)
+static qboolean ProbeSingleBrushEntity (int entnum, const float start[3], const float end[3], float bestFrac,
+                                        trace_t *outBest)
+{
+	static const float kDummyDir[3] = {1.0f, 0.0f, 0.0f};
+	const entity_t    *ent = &cl.entities[entnum];
+	vec3_t             ang, relStart, relEnd, unusedDir;
+	trace_t            entTrace = {0};
+
+	if (!IsSolidBrushEntity (ent) || !BrushEntityOverlapsSegment (ent, start, end))
+		return false;
+
+	FillBrushMathAngles (ent, ang);
+	PinnedNail_WorldToBrushLocal (ent->origin, ang, start, kDummyDir, relStart, unusedDir);
+	PinnedNail_WorldToBrushLocal (ent->origin, ang, end, kDummyDir, relEnd, unusedDir);
+
+	entTrace.fraction = 1.0f;
+	entTrace.allsolid = true;
+	SV_RecursiveHullCheck (ent->model->hulls, relStart, relEnd, &entTrace, CONTENTMASK_ANYSOLID);
+	if (entTrace.startsolid || entTrace.allsolid || entTrace.fraction >= bestFrac)
+		return false;
+	if (DotVec3 (entTrace.plane.normal, entTrace.plane.normal) <= 0.01f)
+		return false;
+
+	*outBest = entTrace;
+	PinnedNail_BrushLocalToWorld (ent->origin, ang, entTrace.endpos, entTrace.plane.normal,
+	                              outBest->endpos, outBest->plane.normal);
+	return true;
+}
+
+static qboolean ProbeSolidSurfaces (const float start[3], const float end[3], trace_t *outTrace, int *outBrushEntNum)
+{
+	int   bestEnt = 0;
+	float bestFrac = 1.0f;
+
+	if (ProbeWorldHull (start, end, outTrace))
+		bestFrac = outTrace->fraction;
+
+	if (cl.entities != NULL)
+	{
+		for (int e = 1; e < cl.num_entities; e++)
+		{
+			trace_t cand;
+			if (ProbeSingleBrushEntity (e, start, end, bestFrac, &cand))
+			{
+				bestFrac = cand.fraction;
+				*outTrace = cand;
+				bestEnt = e;
+			}
+		}
+	}
+
+	if (outBrushEntNum != NULL)
+		*outBrushEntNum = bestEnt;
+	return bestFrac < 1.0f;
+}
+
+static qboolean ProbeNearestAxisPlane (const float org[3], trace_t *bestTrace, int *outBrushEntNum)
 {
 	static const float kAxes[6][3] = {
 		{1.0f, 0.0f, 0.0f},  {-1.0f, 0.0f, 0.0f},
@@ -131,15 +321,17 @@ static qboolean ProbeNearestAxisPlane (const float org[3], trace_t *bestTrace)
 	};
 	qboolean found = false;
 	float    bestDist = 1e9f;
+	int      bestEnt = 0;
 
 	for (int i = 0; i < 6; i++)
 	{
 		vec3_t  start, end;
 		trace_t probe;
+		int     entNum = 0;
 
 		ScaleAddVec3 (org, -8.0f, kAxes[i], start);
 		ScaleAddVec3 (org, 8.0f, kAxes[i], end);
-		if (!ProbeWorldHull (start, end, &probe))
+		if (!ProbeSolidSurfaces (start, end, &probe, &entNum))
 			continue;
 
 		const float dist = DistanceVec3 (org, probe.endpos);
@@ -147,22 +339,31 @@ static qboolean ProbeNearestAxisPlane (const float org[3], trace_t *bestTrace)
 		{
 			bestDist = dist;
 			*bestTrace = probe;
+			bestEnt = entNum;
 			found = true;
 		}
 	}
 
+	if (outBrushEntNum != NULL)
+		*outBrushEntNum = bestEnt;
 	return found;
 }
 
-static int ResolveImpactSurface (const float org[3], float clearance, float safeOrg[3], float outNormal[3])
+static int ResolveImpactSurface (const float org[3], float clearance, float safeOrg[3], float outNormal[3],
+                                 float outHitPos[3], int *outBrushEntNum)
 {
 	static const float kUp[3] = {0.0f, 0.0f, 1.0f};
 	vec3_t             toOrg, viewDir, start, end;
 	trace_t            trace;
 	qboolean           hasHit = false;
+	int                hitEnt = 0;
 
 	CopyVec3 (org, safeOrg);
 	CopyVec3 (kUp, outNormal);
+	if (outHitPos != NULL)
+		CopyVec3 (org, outHitPos);
+	if (outBrushEntNum != NULL)
+		*outBrushEntNum = 0;
 
 	if (cl.worldmodel == NULL || cl.worldmodel->hulls[0].clipnodes == NULL)
 		return 0;
@@ -172,16 +373,20 @@ static int ResolveImpactSurface (const float org[3], float clearance, float safe
 	{
 		ScaleAddVec3 (org, -14.0f, viewDir, start);
 		ScaleAddVec3 (org, 10.0f, viewDir, end);
-		hasHit = ProbeWorldHull (start, end, &trace);
+		hasHit = ProbeSolidSurfaces (start, end, &trace, &hitEnt);
 	}
 
 	if (!hasHit)
-		hasHit = ProbeNearestAxisPlane (org, &trace);
+		hasHit = ProbeNearestAxisPlane (org, &trace, &hitEnt);
 
 	if (!hasHit)
 		return 0;
 
 	SafeNormalize3 (trace.plane.normal, outNormal, kUp);
+	if (outHitPos != NULL)
+		CopyVec3 (trace.endpos, outHitPos);
+	if (outBrushEntNum != NULL)
+		*outBrushEntNum = hitEnt;
 	const float distFromPlane = DotProduct (org, outNormal) - DotProduct (trace.endpos, outNormal);
 	if (distFromPlane < clearance)
 		ScaleAddVec3 (org, clearance - distFromPlane, outNormal, safeOrg);
@@ -219,7 +424,7 @@ static uint32_t ResolveBurstCluster (const float safeOrg[3])
 
 static float ResolveExplosionCone (const float org[3], float safeOrg[3], float outDir[3])
 {
-	const int hit = ResolveImpactSurface (org, 3.5f, safeOrg, outDir);
+	const int hit = ResolveImpactSurface (org, 3.5f, safeOrg, outDir, NULL, NULL);
 	return hit ? 1.48f : kPiF;
 }
 
@@ -235,23 +440,209 @@ int R_GpuParticles_BloodMode (void)
 	return CLAMP (0, CVAR_TO_INT32 (new_blood), 2);
 }
 
+static void DecalTexelColor (char ch, byte *px)
+{
+	switch (ch)
+	{
+	case 'h':
+		px[0] = 10; px[1] = 8; px[2] = 8; px[3] = 242;
+		break;
+	case 'c':
+		px[0] = 14; px[1] = 11; px[2] = 10; px[3] = 200;
+		break;
+	case 'm':
+		px[0] = 26; px[1] = 22; px[2] = 19; px[3] = 128;
+		break;
+	case 's':
+		px[0] = 42; px[1] = 37; px[2] = 33; px[3] = 56;
+		break;
+	default:
+		px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 0;
+		break;
+	}
+}
+
+static gltexture_t *BuildPixelDecalTexture (const char *name, int size, const char *const *rows, byte *dst)
+{
+	for (int y = 0; y < size; y++)
+	{
+		for (int x = 0; x < size; x++)
+			DecalTexelColor (rows[y][x], dst + ((y * size + x) * 4));
+	}
+
+	return TexMgr_LoadImage (
+		NULL, NULL, name, size, size, SRC_RGBA, dst, "",
+		(src_offset_t)dst, TEXPREF_PERSIST | TEXPREF_ALPHA | TEXPREF_NEAREST | TEXPREF_NOPICMIP);
+}
+
+static void InitSmallImpactDecals (void)
+{
+	static const char *const kBulletVariants[IMPACT_DECAL_BULLET_COUNT][IMPACT_DECAL_SMALL_SIZE] = {
+		{
+			"........",
+			"........",
+			"...sm...",
+			"..sccms.",
+			"..scms..",
+			"...ms...",
+			"........",
+			"........",
+		},
+		{
+			"........",
+			"........",
+			"..sms...",
+			"..mccm..",
+			"..sccm..",
+			"...ss...",
+			"........",
+			"........",
+		},
+		{
+			"........",
+			"........",
+			"...ms...",
+			"..mcc...",
+			"...cms..",
+			"...s....",
+			"........",
+			"........",
+		},
+	};
+	static const char *const kBulletNames[IMPACT_DECAL_BULLET_COUNT] = {
+		"impact_decal_0",
+		"impact_decal_1",
+		"impact_decal_2",
+	};
+	static const char *const kLightningVariants[IMPACT_DECAL_LIGHTNING_COUNT][IMPACT_DECAL_SMALL_SIZE] = {
+		{
+			"........",
+			"...sm...",
+			"..smcm..",
+			".smhhcm.",
+			"..mhhcm.",
+			"..scms..",
+			"...ms...",
+			"........",
+		},
+		{
+			"........",
+			"..sm....",
+			"..mccs..",
+			".smhhm..",
+			".smhhcs.",
+			"..sccm..",
+			"...ms...",
+			"........",
+		},
+	};
+	static const char *const kLightningNames[IMPACT_DECAL_LIGHTNING_COUNT] = {
+		"impact_decal_lightning_0",
+		"impact_decal_lightning_1",
+	};
+
+	for (int i = 0; i < IMPACT_DECAL_BULLET_COUNT; i++)
+		s_impactDecalTex[i] = BuildPixelDecalTexture (kBulletNames[i], IMPACT_DECAL_SMALL_SIZE, kBulletVariants[i],
+		                                             s_impactDecalSmallPixels[i]);
+	for (int i = 0; i < IMPACT_DECAL_LIGHTNING_COUNT; i++)
+	{
+		const int dstIdx = IMPACT_DECAL_LIGHTNING_BASE + i;
+		s_impactDecalTex[dstIdx] = BuildPixelDecalTexture (kLightningNames[i], IMPACT_DECAL_SMALL_SIZE,
+		                                                  kLightningVariants[i], s_impactDecalSmallPixels[dstIdx]);
+	}
+}
+
+static void InitBlastImpactDecals (void)
+{
+	static const char *const kBlastVariants[IMPACT_DECAL_BLAST_COUNT][IMPACT_DECAL_BLAST_SIZE] = {
+		{
+			"................",
+			".......s........",
+			"....s..m...s....",
+			".....s.mm.m.....",
+			"...s.mmccmm..s..",
+			"..s.mmchhccm....",
+			"....mcchhhcm.s..",
+			"..mmchhhhhcm....",
+			"...mchhhhhcmm...",
+			"....mcchhccm.s..",
+			"..s..mccccmm....",
+			"....smm.mm.ms...",
+			"....s..m..s.....",
+			".......s........",
+			"................",
+			"................",
+		},
+		{
+			"................",
+			"................",
+			"......s..s......",
+			"...s..m..m..s...",
+			"....mmmccmm.....",
+			"..s.mcchhcm.s...",
+			"...mcchhhccm....",
+			"...mchhhhhcmm...",
+			"..mmchhhhhcm....",
+			"....mcchhhcm.s..",
+			"...smmcchcmm....",
+			"....s.mmmm.s....",
+			".....s.m..m.....",
+			"......s....s....",
+			"................",
+			"................",
+		},
+	};
+	static const char *const kBlastNames[IMPACT_DECAL_BLAST_COUNT] = {
+		"impact_decal_blast_0",
+		"impact_decal_blast_1",
+	};
+
+	for (int i = 0; i < IMPACT_DECAL_BLAST_COUNT; i++)
+	{
+		s_impactDecalTex[IMPACT_DECAL_BLAST_BASE + i] = BuildPixelDecalTexture (
+			kBlastNames[i], IMPACT_DECAL_BLAST_SIZE, kBlastVariants[i], s_impactDecalBlastPixels[i]);
+	}
+}
+
+void R_GpuParticles_InitImpactDecals (void)
+{
+	InitSmallImpactDecals ();
+	InitBlastImpactDecals ();
+}
+
 void R_GpuParticles_Clear (void)
 {
-	s_impactSparkAccum = 5u;
+	s_impactSparkAccum = 10u;
+	for (uint32_t i = 0u; i < MAX_TRACKED_SPIKES; i++)
+		s_trackedSpikes[i] = (gpu_tracked_spike_t){0};
+	s_trackedSpikeCursor = 0u;
+	for (uint32_t i = 0u; i < MAX_IMPACT_DECALS; i++)
+		s_impactDecals[i] = (gpu_impact_decal_t){0};
+	s_impactDecalCursor = 0u;
+	s_lastLightningBrushMod = NULL;
+	s_lastLightningBrushEnt = 0;
+	CopyVec3 (vec3_origin, s_lastLightningLocalPos);
+	CopyVec3 (vec3_origin, s_lastLightningLocalNormal);
+	s_lastLightningTime = -10.0;
+	s_lastLightningIdx = 0u;
+	s_hasLastLightning = false;
+	R_PinnedNails_Clear ();
 	if (vulkan_globals.instance != NULL)
 		qrResetGpuParticles (vulkan_globals.instance);
 }
 
 typedef struct
 {
-	float sizeScale;
-	float countScale;
-	float sizeEndScale;
-	float velocityStretch;
-	float restitution;
-	float friction;
-	float colorStart[4];
-	float colorEnd[4];
+	float              sizeScale;
+	float              countScale;
+	float              speedScale;
+	float              sizeEndScale;
+	float              velocityStretch;
+	float              restitution;
+	float              friction;
+	QrGpuParticleFlags extraFlags;
+	float              colorStart[4];
+	float              colorEnd[4];
 } blood_style_t;
 
 static uint32_t ScaleParticleCount (uint32_t count, float scale)
@@ -265,12 +656,15 @@ static uint32_t ScaleParticleCount (uint32_t count, float scale)
 static void ApplyBloodStyle (QrParticleBurstInfo *burst, const blood_style_t *style)
 {
 	burst->count = ScaleParticleCount (burst->count, style->countScale);
+	burst->speedMin *= style->speedScale;
+	burst->speedMax *= style->speedScale;
 	burst->sizeStartMin *= style->sizeScale;
 	burst->sizeStartMax *= style->sizeScale;
 	burst->sizeEndScale = style->sizeEndScale;
 	burst->velocityStretch = style->velocityStretch;
 	burst->restitution = style->restitution;
 	burst->friction = style->friction;
+	burst->flags |= style->extraFlags;
 	SetFloat4 (&burst->colorStart, style->colorStart[0], style->colorStart[1], style->colorStart[2], style->colorStart[3]);
 	SetFloat4 (&burst->colorEnd, style->colorEnd[0], style->colorEnd[1], style->colorEnd[2], style->colorEnd[3]);
 }
@@ -278,12 +672,16 @@ static void ApplyBloodStyle (QrParticleBurstInfo *burst, const blood_style_t *st
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count)
 {
 	static const blood_style_t kPrimaryStyles[2] = {
-		{1.6625f, 0.67f, 0.55f, 0.000f, 0.14f, 0.85f, {0.075f, 0.0016f, 0.00045f, 1.0f}, {0.028f, 0.00050f, 0.00014f, 0.55f}},
-		{1.00f, 1.00f, 0.90f, 0.012f, 0.04f, 0.94f, {0.042f, 0.0009f, 0.00025f, 1.0f}, {0.016f, 0.00030f, 0.00008f, 1.00f}},
+		{1.05f, 1.00f, 1.25f, 0.90f, 0.000f, 0.14f, 0.85f, QR_GPU_PARTICLE_FLAG_CLASSIC_DISTANCE_SCALE_BIT,
+		 {0.0925f, 0.0018f, 0.00050f, 1.0f}, {0.0345f, 0.00055f, 0.00016f, 1.0f}},
+		{1.25f, 1.50f, 1.00f, 0.90f, 0.012f, 0.04f, 0.94f, 0u,
+		 {0.042f, 0.0009f, 0.00025f, 1.0f}, {0.016f, 0.00030f, 0.00008f, 1.00f}},
 	};
 	static const blood_style_t kFineStyles[2] = {
-		{1.6625f, 0.67f, 0.55f, 0.000f, 0.12f, 0.88f, {0.060f, 0.0012f, 0.00035f, 1.0f}, {0.022f, 0.00040f, 0.00011f, 0.55f}},
-		{1.00f, 1.00f, 0.85f, 0.014f, 0.03f, 0.95f, {0.034f, 0.0007f, 0.00020f, 1.0f}, {0.013f, 0.00025f, 0.00007f, 1.00f}},
+		{1.05f, 1.00f, 1.25f, 0.90f, 0.000f, 0.12f, 0.88f, QR_GPU_PARTICLE_FLAG_CLASSIC_DISTANCE_SCALE_BIT,
+		 {0.0740f, 0.0013f, 0.00039f, 1.0f}, {0.0271f, 0.00044f, 0.00012f, 1.0f}},
+		{0.95f, 1.50f, 1.00f, 0.85f, 0.014f, 0.03f, 0.95f, 0u,
+		 {0.034f, 0.0007f, 0.00020f, 1.0f}, {0.013f, 0.00025f, 0.00007f, 1.00f}},
 	};
 
 	vec3_t              safeOrg, surfNormal, sprayDir;
@@ -300,7 +698,7 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 		return;
 	}
 
-	ResolveImpactSurface (org, 2.5f, safeOrg, surfNormal);
+	ResolveImpactSurface (org, 2.5f, safeOrg, surfNormal, NULL, NULL);
 	cluster = ResolveBurstCluster (safeOrg);
 
 	if (dir != NULL && SafeNormalize3 (dir, sprayDir, surfNormal) > 0.05f)
@@ -324,8 +722,8 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 	primary.originJitterRadius = 2.2f;
 	primary.speedMin = 35.0f;
 	primary.speedMax = 115.0f;
-	primary.sizeStartMin = 0.60f;
-	primary.sizeStartMax = 1.20f;
+	primary.sizeStartMin = 0.72f;
+	primary.sizeStartMax = 1.18f;
 	primary.lifetimeMin = 13.5f;
 	primary.lifetimeMax = 24.0f;
 	primary.gravityScale = 1.45f;
@@ -339,8 +737,8 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 	fine.originJitterRadius = 1.6f;
 	fine.speedMin = 55.0f;
 	fine.speedMax = 145.0f;
-	fine.sizeStartMin = 0.37f;
-	fine.sizeStartMax = 0.69f;
+	fine.sizeStartMin = 0.52f;
+	fine.sizeStartMax = 0.84f;
 	fine.lifetimeMin = 9.0f;
 	fine.lifetimeMax = 16.5f;
 	fine.gravityScale = 1.40f;
@@ -355,8 +753,10 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int heavy)
 {
 	static const blood_style_t kGibStyles[2] = {
-		{1.6625f, 0.67f, 0.55f, 0.000f, 0.12f, 0.86f, {0.068f, 0.0014f, 0.00040f, 1.0f}, {0.025f, 0.00045f, 0.00012f, 0.55f}},
-		{1.00f, 1.00f, 0.90f, 0.012f, 0.04f, 0.94f, {0.038f, 0.0008f, 0.00022f, 1.0f}, {0.015f, 0.00030f, 0.00008f, 1.00f}},
+		{1.05f, 1.00f, 1.25f, 0.90f, 0.000f, 0.12f, 0.86f, QR_GPU_PARTICLE_FLAG_CLASSIC_DISTANCE_SCALE_BIT,
+		 {0.0838f, 0.0015f, 0.00044f, 1.0f}, {0.0308f, 0.00050f, 0.00013f, 1.0f}},
+		{1.25f, 1.50f, 1.00f, 0.90f, 0.012f, 0.04f, 0.94f, 0u,
+		 {0.038f, 0.0008f, 0.00022f, 1.0f}, {0.015f, 0.00030f, 0.00008f, 1.00f}},
 	};
 	static const float         kUp[3] = {0.0f, 0.0f, 1.0f};
 	vec3_t                     delta, unitDelta, sprayDir;
@@ -394,8 +794,8 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 		burst.originJitterRadius = heavy ? 2.2f : 1.6f;
 		burst.speedMin = 18.0f;
 		burst.speedMax = 68.0f;
-		burst.sizeStartMin = 0.53f;
-		burst.sizeStartMax = 1.07f;
+		burst.sizeStartMin = 0.68f;
+		burst.sizeStartMax = 1.12f;
 		burst.lifetimeMin = 12.0f;
 		burst.lifetimeMax = 22.5f;
 		burst.gravityScale = 1.45f;
@@ -405,54 +805,708 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 	}
 }
 
-static void ResolveSparkRicochetDir (const float org[3], const float surfNormal[3], int surfaceHit, float outDir[3])
+static void ComputeSpikeFlightDir (const float curOrg[3], const float prevServerOrg[3],
+                                   const float angles[3], float outDir[3])
 {
-	vec3_t toOrg, viewDir;
+	static const float kFallbackDir[3] = {1.0f, 0.0f, 0.0f};
+	vec3_t             delta;
 
-	CopyVec3 (surfNormal, outDir);
-	SubVec3 (org, r_origin, toOrg);
-	if (SafeNormalize3 (toOrg, viewDir, surfNormal) <= 1.0f)
+	SubVec3 (curOrg, prevServerOrg, delta);
+	if (DistanceVec3 (curOrg, prevServerOrg) > 1.0f && SafeNormalize3 (delta, outDir, kFallbackDir) > 0.1f)
 		return;
 
-	if (!surfaceHit)
+	vec3_t angCopy, fwd, right, up;
+	CopyVec3 (angles, angCopy);
+	AngleVectors (angCopy, fwd, right, up);
+	fwd[2] = -fwd[2]; /* Quake alias/vectoangles pitch sign is inverted vs AngleVectors */
+	SafeNormalize3 (fwd, outDir, kFallbackDir);
+}
+
+void R_GpuParticles_TrackSpikeEntity (int entnum, const float curOrg[3], const float prevServerOrg[3],
+                                      const float angles[3], int superSpike)
+{
+	vec3_t               dir;
+	gpu_tracked_spike_t *dst = NULL;
+
+	if (!R_GpuParticles_Enabled () || entnum <= 0)
+		return;
+
+	ComputeSpikeFlightDir (curOrg, prevServerOrg, angles, dir);
+
+	for (uint32_t i = 0u; i < MAX_TRACKED_SPIKES; i++)
 	{
-		outDir[0] = -viewDir[0];
-		outDir[1] = -viewDir[1];
-		outDir[2] = -viewDir[2];
+		if (s_trackedSpikes[i].valid && s_trackedSpikes[i].entnum == entnum)
+		{
+			dst = &s_trackedSpikes[i];
+			break;
+		}
+	}
+
+	if (dst == NULL)
+	{
+		dst = &s_trackedSpikes[s_trackedSpikeCursor % MAX_TRACKED_SPIKES];
+		s_trackedSpikeCursor++;
+	}
+
+	dst->entnum = entnum;
+	dst->lastSeen = cl.time;
+	CopyVec3 (curOrg, dst->pos);
+	CopyVec3 (dir, dst->dir);
+	dst->superSpike = superSpike ? 1 : 0;
+	dst->valid = true;
+}
+
+static float ScoreTrackedSpikeSlot (const gpu_tracked_spike_t *slot, const float org[3],
+                                    int preferredSuper, float maxPerpDist)
+{
+	if (!slot->valid)
+		return 1e9f;
+
+	const double dt = cl.time - slot->lastSeen;
+	if (dt < -0.05 || dt > 0.30)
+		return 1e9f;
+
+	vec3_t delta, closest;
+	SubVec3 (org, slot->pos, delta);
+	const float proj = DotProduct (delta, slot->dir);
+	if (proj < -24.0f || proj > 280.0f)
+		return 1e9f;
+
+	ScaleAddVec3 (slot->pos, proj, slot->dir, closest);
+	const float perpDist = DistanceVec3 (org, closest);
+	const float perpLimit = (maxPerpDist > 0.0f) ? maxPerpDist : 28.0f;
+	if (perpDist >= perpLimit)
+		return 1e9f;
+
+	const float typePenalty =
+		(preferredSuper < 0 || slot->superSpike == (preferredSuper ? 1 : 0)) ? 0.0f : 12.0f;
+	return perpDist + 0.05f * fabsf (proj) + typePenalty;
+}
+
+int R_GpuParticles_ConsumeTrackedSpike (const float org[3], int preferredSuper, float maxPerpDist,
+                                        float outDir[3], int *outSuperSpike)
+{
+	int   bestIdx = -1;
+	float bestScore = 1e8f;
+
+	for (int i = 0; i < MAX_TRACKED_SPIKES; i++)
+	{
+		const float score = ScoreTrackedSpikeSlot (&s_trackedSpikes[i], org, preferredSuper, maxPerpDist);
+		if (score < bestScore)
+		{
+			bestScore = score;
+			bestIdx = i;
+		}
+	}
+
+	if (bestIdx < 0)
+		return 0;
+
+	if (outDir != NULL)
+		CopyVec3 (s_trackedSpikes[bestIdx].dir, outDir);
+	if (outSuperSpike != NULL)
+		*outSuperSpike = s_trackedSpikes[bestIdx].superSpike;
+	s_trackedSpikes[bestIdx].valid = false;
+	return 1;
+}
+
+static void BuildImpactContext (const float org[3], const float *incomingDirHint, gpu_impact_ctx_t *ctx)
+{
+	static const float kUp[3] = {0.0f, 0.0f, 1.0f};
+
+	ctx->hasIncomingDir = 0;
+	if (incomingDirHint != NULL && SafeNormalize3 (incomingDirHint, ctx->incomingDir, kUp) > 0.1f)
+	{
+		ctx->hasIncomingDir = 1;
+	}
+	else
+	{
+		vec3_t toOrg;
+		SubVec3 (org, r_origin, toOrg);
+		if (SafeNormalize3 (toOrg, ctx->incomingDir, kUp) > 0.1f)
+			ctx->hasIncomingDir = 1;
+	}
+
+	ctx->brushEntNum = 0;
+	ctx->surfaceHit = ResolveImpactSurface (org, 2.5f, ctx->safeOrg, ctx->surfNormal, ctx->surfacePos, &ctx->brushEntNum);
+	if (!ctx->surfaceHit && ctx->hasIncomingDir)
+	{
+		ctx->surfNormal[0] = -ctx->incomingDir[0];
+		ctx->surfNormal[1] = -ctx->incomingDir[1];
+		ctx->surfNormal[2] = -ctx->incomingDir[2];
+		ScaleAddVec3 (org, 1.5f, ctx->surfNormal, ctx->safeOrg);
+	}
+	ctx->cluster = ResolveBurstCluster (ctx->safeOrg);
+}
+
+static uint32_t NextDecalHash (void)
+{
+	s_impactDecalSeq = s_impactDecalSeq * 1664525u + 1013904223u;
+	return s_impactDecalSeq ^ (s_impactDecalSeq >> 16u);
+}
+
+static qboolean IsSkyBehindSurface (const float pos[3], const float normal[3], int brushEntNum)
+{
+	vec3_t behind;
+
+	if (brushEntNum > 0 && brushEntNum < cl.num_entities && cl.entities != NULL)
+	{
+		const entity_t *ent = &cl.entities[brushEntNum];
+		vec3_t          ang, localPos, localNormal;
+
+		if (!IsSolidBrushEntity (ent))
+			return true;
+
+		FillBrushMathAngles (ent, ang);
+		PinnedNail_WorldToBrushLocal (ent->origin, ang, pos, normal, localPos, localNormal);
+		ScaleAddVec3 (localPos, -2.0f, localNormal, behind);
+		return SV_HullPointContents (&ent->model->hulls[0], ent->model->hulls[0].firstclipnode, behind) == CONTENTS_SKY;
+	}
+
+	if (cl.worldmodel == NULL || cl.worldmodel->hulls[0].clipnodes == NULL)
+		return true;
+
+	ScaleAddVec3 (pos, -2.0f, normal, behind);
+	return SV_HullPointContents (&cl.worldmodel->hulls[0], cl.worldmodel->hulls[0].firstclipnode, behind) == CONTENTS_SKY;
+}
+
+typedef struct
+{
+	float    heatTime;
+	float    holdTime;
+	float    fadeTime;
+	float    sizeUnits;
+	float    depthUnits;
+	uint32_t variant;
+	uint32_t rot90;
+} decal_stamp_spec_t;
+
+static void ComputeDecalTangent (const float normal[3], uint32_t rot90, float outRu[3])
+{
+	static const float kFallbackU[3] = {1.0f, 0.0f, 0.0f};
+	vec3_t             ref = {0.0f, 0.0f, 1.0f};
+	vec3_t             u, v;
+
+	if (fabsf (normal[2]) >= 0.9f)
+	{
+		ref[0] = 1.0f;
+		ref[2] = 0.0f;
+	}
+
+	CrossProduct (ref, normal, u);
+	SafeNormalize3 (u, u, kFallbackU);
+	CrossProduct (normal, u, v);
+
+	const uint32_t q = rot90 & 3u;
+	const float    signU = (q == 0u || q == 3u) ? 1.0f : -1.0f;
+	const float   *axis = (q & 1u) ? v : u;
+	for (int r = 0; r < 3; r++)
+		outRu[r] = axis[r] * signU;
+}
+
+static void BindDecalBrushAnchor (gpu_impact_decal_t *d, const float pos[3], const float normal[3],
+                                  const float ru[3], int brushEntNum)
+{
+	if (brushEntNum > 0 && brushEntNum < cl.num_entities && cl.entities != NULL &&
+	    cl.entities[brushEntNum].model != NULL && cl.entities[brushEntNum].model->type == mod_brush)
+	{
+		const entity_t *ent = &cl.entities[brushEntNum];
+		vec3_t          ang, unusedPos;
+
+		FillBrushMathAngles (ent, ang);
+		PinnedNail_WorldToBrushLocal (ent->origin, ang, pos, normal, d->localPos, d->localNormal);
+		PinnedNail_WorldToBrushLocal (ent->origin, ang, pos, ru, unusedPos, d->localTangent);
+		d->brushEntNum = brushEntNum;
+		d->brushModel = ent->model;
 		return;
 	}
 
-	const float vDotN = DotProduct (viewDir, surfNormal);
-	if (vDotN < -0.05f)
+	d->brushEntNum = 0;
+	d->brushModel = NULL;
+	CopyVec3 (pos, d->localPos);
+	CopyVec3 (normal, d->localNormal);
+	CopyVec3 (ru, d->localTangent);
+}
+
+static uint32_t AllocateImpactDecal (const float pos[3], const float normal[3], int brushEntNum,
+                                     double spawnTime, const decal_stamp_spec_t *spec)
+{
+	const uint32_t      slot = s_impactDecalCursor;
+	gpu_impact_decal_t *d = &s_impactDecals[slot];
+	vec3_t              ru;
+
+	ComputeDecalTangent (normal, spec->rot90, ru);
+	BindDecalBrushAnchor (d, pos, normal, ru, brushEntNum);
+	d->spawnTime = spawnTime;
+	d->heatTime = spec->heatTime;
+	d->holdTime = spec->holdTime;
+	d->fadeTime = spec->fadeTime;
+	d->sizeUnits = spec->sizeUnits;
+	d->depthUnits = spec->depthUnits;
+	d->variant = spec->variant;
+	d->active = true;
+
+	s_impactDecalCursor = (s_impactDecalCursor + 1u) % MAX_IMPACT_DECALS;
+	return slot;
+}
+
+static void SpawnImpactDecal (const gpu_impact_ctx_t *ctx, int isNail, int superSpike)
+{
+	if (!ctx->surfaceHit || IsSkyBehindSurface (ctx->surfacePos, ctx->surfNormal, ctx->brushEntNum))
+		return;
+
+	const uint32_t           h = NextDecalHash ();
+	const float              frac = (float)((h >> 8u) & 255u) / 255.0f;
+	const float              sizeUnits = isNail ? ((superSpike ? 6.2f : 5.0f) + (superSpike ? 1.4f : 1.2f) * frac)
+	                                            : (5.5f + 2.0f * frac);
+	const decal_stamp_spec_t spec = {0.0f, 12.0f, 6.0f, sizeUnits, 2.2f, isNail ? 2u : (h & 1u), (h >> 2u) & 3u};
+
+	AllocateImpactDecal (ctx->surfacePos, ctx->surfNormal, ctx->brushEntNum, cl.time, &spec);
+}
+
+typedef struct
+{
+	vec3_t pos;
+	vec3_t normal;
+	float  dist;
+	int    brushEntNum;
+} explosion_decal_hit_t;
+
+static void AddExplosionHitCandidate (const float org[3], const float hitPos[3], const float hitNormal[3],
+                                      int brushEntNum, explosion_decal_hit_t *hits, int *numHits)
+{
+	if (IsSkyBehindSurface (hitPos, hitNormal, brushEntNum))
+		return;
+
+	const float dist = DistanceVec3 (org, hitPos);
+	if (dist > 32.0f)
+		return;
+
+	const float planeDist = DotProduct (hitPos, hitNormal);
+	for (int i = 0; i < *numHits; i++)
 	{
-		vec3_t refl, blended;
-		ScaleAddVec3 (viewDir, -2.0f * vDotN, surfNormal, refl);
-		LerpVec3 (surfNormal, refl, 0.50f, blended);
-		SafeNormalize3 (blended, outDir, surfNormal);
+		if (hits[i].brushEntNum == brushEntNum && DotProduct (hits[i].normal, hitNormal) > 0.85f &&
+		    fabsf (planeDist - DotProduct (hits[i].pos, hitNormal)) < 12.0f)
+		{
+			if (dist < hits[i].dist)
+			{
+				CopyVec3 (hitPos, hits[i].pos);
+				CopyVec3 (hitNormal, hits[i].normal);
+				hits[i].dist = dist;
+			}
+			return;
+		}
+	}
+
+	if (*numHits < 7)
+	{
+		explosion_decal_hit_t *dst = &hits[*numHits];
+		CopyVec3 (hitPos, dst->pos);
+		CopyVec3 (hitNormal, dst->normal);
+		dst->dist = dist;
+		dst->brushEntNum = brushEntNum;
+		(*numHits)++;
 	}
 }
 
-static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount)
+static void SortExplosionHits (explosion_decal_hit_t *hits, int numHits)
 {
-	vec3_t safeOrg, surfNormal;
+	for (int i = 0; i < numHits - 1; i++)
+	{
+		for (int j = i + 1; j < numHits; j++)
+		{
+			if (hits[j].dist < hits[i].dist)
+			{
+				const explosion_decal_hit_t tmp = hits[i];
+				hits[i] = hits[j];
+				hits[j] = tmp;
+			}
+		}
+	}
+}
 
-	if (!R_GpuParticles_Enabled ())
+static void SpawnExplosionDecals (const float org[3])
+{
+	static const float kAxes[6][3] = {
+		{1.0f, 0.0f, 0.0f},  {-1.0f, 0.0f, 0.0f},
+		{0.0f, 1.0f, 0.0f},  {0.0f, -1.0f, 0.0f},
+		{0.0f, 0.0f, 1.0f},  {0.0f, 0.0f, -1.0f},
+	};
+	static const float    kUp[3] = {0.0f, 0.0f, 1.0f};
+	explosion_decal_hit_t hits[7];
+	int                   numHits = 0;
+	int                   initBrush = 0;
+	vec3_t                safeOrg, initNormal, initPos;
+
+	if (cl.worldmodel == NULL || cl.worldmodel->hulls[0].clipnodes == NULL || cl.time <= 0.0)
 		return;
 
-	const int      surfaceHit = ResolveImpactSurface (org, 2.5f, safeOrg, surfNormal);
-	const uint32_t cluster = ResolveBurstCluster (safeOrg);
+	if (ResolveImpactSurface (org, 2.0f, safeOrg, initNormal, initPos, &initBrush))
+		AddExplosionHitCandidate (org, initPos, initNormal, initBrush, hits, &numHits);
 
+	for (int i = 0; i < 6; i++)
+	{
+		vec3_t  end, nrm;
+		trace_t probe;
+		int     probeBrush = 0;
+
+		ScaleAddVec3 (safeOrg, 32.0f, kAxes[i], end);
+		if (!ProbeSolidSurfaces (safeOrg, end, &probe, &probeBrush))
+			continue;
+
+		SafeNormalize3 (probe.plane.normal, nrm, kUp);
+		AddExplosionHitCandidate (org, probe.endpos, nrm, probeBrush, hits, &numHits);
+	}
+
+	SortExplosionHits (hits, numHits);
+
+	const int emitCount = (numHits < 3) ? numHits : 3;
+	for (int i = 0; i < emitCount; i++)
+	{
+		const uint32_t           h = NextDecalHash ();
+		const float              frac = (float)((h >> 8u) & 255u) / 255.0f;
+		const float              prox = 1.0f - 0.35f * (hits[i].dist / 32.0f);
+		const float              sizeUnits = (40.0f + 12.0f * frac) * prox;
+		const decal_stamp_spec_t spec = {
+			0.0f, 18.0f, 8.0f, sizeUnits, 8.0f, (uint32_t)(IMPACT_DECAL_BLAST_BASE + (int)(h & 1u)), (h >> 2u) & 3u};
+
+		AllocateImpactDecal (hits[i].pos, hits[i].normal, hits[i].brushEntNum, cl.time, &spec);
+	}
+}
+
+static uint32_t StampLightningPoint (const float pos[3], const float normal[3], int brushEntNum, double stampTime)
+{
+	const uint32_t           h = NextDecalHash ();
+	const float              frac = (float)((h >> 8u) & 255u) / 255.0f;
+	const decal_stamp_spec_t spec = {
+		1.8f, 3.8f, 3.0f, 9.0f + 2.0f * frac, 3.0f, (uint32_t)(IMPACT_DECAL_LIGHTNING_BASE + (int)(h & 1u)), (h >> 2u) & 3u};
+
+	return AllocateImpactDecal (pos, normal, brushEntNum, stampTime, &spec);
+}
+
+static qboolean ResolveLightningHit (const float org[3], const float surfNormalHint[3],
+                                     float outPos[3], float outNormal[3], int *outBrushEntNum)
+{
+	static const float kUp[3] = {0.0f, 0.0f, 1.0f};
+	vec3_t             hintN, start, end, safeTmp;
+	trace_t            probe;
+	int                hitBrush = 0;
+
+	if (surfNormalHint == NULL || cl.worldmodel == NULL || cl.worldmodel->hulls[0].clipnodes == NULL)
+		return false;
+
+	if (SafeNormalize3 (surfNormalHint, hintN, kUp) <= 0.1f)
+		return false;
+
+	ScaleAddVec3 (org, 4.0f, hintN, start);
+	ScaleAddVec3 (org, -4.0f, hintN, end);
+	if (ProbeSolidSurfaces (start, end, &probe, &hitBrush))
+	{
+		CopyVec3 (probe.endpos, outPos);
+		SafeNormalize3 (probe.plane.normal, outNormal, hintN);
+		*outBrushEntNum = hitBrush;
+		return !IsSkyBehindSurface (outPos, outNormal, hitBrush);
+	}
+
+	if (ResolveImpactSurface (org, 2.5f, safeTmp, outNormal, outPos, &hitBrush) && DistanceVec3 (org, outPos) <= 5.0f)
+	{
+		*outBrushEntNum = hitBrush;
+		return !IsSkyBehindSurface (outPos, outNormal, hitBrush);
+	}
+
+	return false;
+}
+
+static qboolean EvalLastLightningWorldPose (float outPos[3], float outNormal[3])
+{
+	if (!s_hasLastLightning)
+		return false;
+
+	if (s_lastLightningBrushEnt <= 0)
+	{
+		CopyVec3 (s_lastLightningLocalPos, outPos);
+		CopyVec3 (s_lastLightningLocalNormal, outNormal);
+		return true;
+	}
+
+	if (s_lastLightningBrushEnt >= cl.num_entities || cl.entities == NULL)
+		return false;
+
+	const entity_t *ent = &cl.entities[s_lastLightningBrushEnt];
+	if (ent->model == NULL || ent->model != s_lastLightningBrushMod || ENTALPHA_DECODE (ent->alpha) <= 0.0f)
+		return false;
+
+	vec3_t ang;
+	FillBrushMathAngles (ent, ang);
+	PinnedNail_BrushLocalToWorld (ent->origin, ang, s_lastLightningLocalPos, s_lastLightningLocalNormal,
+	                              outPos, outNormal);
+	return true;
+}
+
+static void StoreLastLightningAnchor (const float hitPos[3], const float hitNormal[3], int brushEntNum)
+{
+	if (brushEntNum > 0 && brushEntNum < cl.num_entities && cl.entities != NULL &&
+	    cl.entities[brushEntNum].model != NULL && cl.entities[brushEntNum].model->type == mod_brush)
+	{
+		const entity_t *ent = &cl.entities[brushEntNum];
+		vec3_t          ang;
+
+		FillBrushMathAngles (ent, ang);
+		PinnedNail_WorldToBrushLocal (ent->origin, ang, hitPos, hitNormal,
+		                              s_lastLightningLocalPos, s_lastLightningLocalNormal);
+		s_lastLightningBrushEnt = brushEntNum;
+		s_lastLightningBrushMod = ent->model;
+	}
+	else
+	{
+		s_lastLightningBrushEnt = 0;
+		s_lastLightningBrushMod = NULL;
+		CopyVec3 (hitPos, s_lastLightningLocalPos);
+		CopyVec3 (hitNormal, s_lastLightningLocalNormal);
+	}
+
+	s_lastLightningTime = cl.time;
+	s_hasLastLightning = true;
+}
+
+static void RefreshLastLightningDecal (void)
+{
+	gpu_impact_decal_t *prev = &s_impactDecals[s_lastLightningIdx % MAX_IMPACT_DECALS];
+	if (prev->active && prev->variant >= IMPACT_DECAL_LIGHTNING_BASE &&
+	    prev->variant < IMPACT_DECAL_LIGHTNING_BASE + IMPACT_DECAL_LIGHTNING_COUNT)
+	{
+		prev->spawnTime = cl.time;
+	}
+	s_lastLightningTime = cl.time;
+}
+
+static qboolean ProjectLightningSweepSample (const float samplePos[3], const float hitNormal[3],
+                                             float outPos[3], float outNormal[3], int *outBrushEntNum)
+{
+	vec3_t  start, end;
+	trace_t stepProbe;
+	int     stepBrush = 0;
+
+	ScaleAddVec3 (samplePos, 6.0f, hitNormal, start);
+	ScaleAddVec3 (samplePos, -6.0f, hitNormal, end);
+	if (!ProbeSolidSurfaces (start, end, &stepProbe, &stepBrush))
+		return false;
+
+	CopyVec3 (stepProbe.endpos, outPos);
+	SafeNormalize3 (stepProbe.plane.normal, outNormal, hitNormal);
+	*outBrushEntNum = stepBrush;
+	return !IsSkyBehindSurface (outPos, outNormal, stepBrush);
+}
+
+static void StampLightningSweep (const float lastPos[3], const float hitPos[3], const float hitNormal[3],
+                                 int brushEntNum, float dist, double dt)
+{
+	const int    steps = CLAMP (1, (int)(dist / 4.2f + 0.5f), 20);
+	const double trailDt = (dt < 0.10) ? dt : 0.10;
+
+	for (int s = 1; s <= steps; s++)
+	{
+		const float t = (float)s / (float)steps;
+		vec3_t      stepPos, stepNormal;
+		int         stepBrush = brushEntNum;
+
+		if (s == steps)
+		{
+			CopyVec3 (hitPos, stepPos);
+			CopyVec3 (hitNormal, stepNormal);
+		}
+		else
+		{
+			vec3_t samplePos;
+			LerpVec3 (lastPos, hitPos, t, samplePos);
+			if (!ProjectLightningSweepSample (samplePos, hitNormal, stepPos, stepNormal, &stepBrush))
+				continue;
+		}
+
+		const double backOffset = (1.0 - (double)t) * trailDt;
+		const double stampTime = (cl.time > backOffset) ? (cl.time - backOffset) : cl.time;
+		s_lastLightningIdx = StampLightningPoint (stepPos, stepNormal, stepBrush, stampTime);
+	}
+}
+
+static void SpawnLightningDecal (const float org[3], const float surfNormalHint[3])
+{
+	vec3_t hitPos, hitNormal, lastPos, lastNormal;
+	int    hitBrush = 0;
+
+	if (cl.time <= 0.0 || surfNormalHint == NULL)
+		return;
+
+	if (!ResolveLightningHit (org, surfNormalHint, hitPos, hitNormal, &hitBrush))
+	{
+		s_hasLastLightning = false;
+		return;
+	}
+
+	const double   dt = cl.time - s_lastLightningTime;
+	const qboolean hasPrev = EvalLastLightningWorldPose (lastPos, lastNormal);
+	const float    dist = hasPrev ? DistanceVec3 (lastPos, hitPos) : 1e9f;
+	const qboolean samePlane = hasPrev && dt >= 0.0 && dt <= 0.22 && DotProduct (lastNormal, hitNormal) > 0.78f;
+
+	if (samePlane && dist < 3.0f)
+	{
+		RefreshLastLightningDecal ();
+		return;
+	}
+
+	if (samePlane && dist <= 96.0f)
+		StampLightningSweep (lastPos, hitPos, hitNormal, hitBrush, dist, dt);
+	else
+		s_lastLightningIdx = StampLightningPoint (hitPos, hitNormal, hitBrush, cl.time);
+
+	StoreLastLightningAnchor (hitPos, hitNormal, hitBrush);
+}
+
+static qboolean EvalDecalWorldFrameRO (const gpu_impact_decal_t *d, float outPos[3], float outNormal[3], float outRu[3])
+{
+	static const float kFallbackU[3] = {1.0f, 0.0f, 0.0f};
+
+	if (d->brushEntNum <= 0)
+	{
+		CopyVec3 (d->localPos, outPos);
+		CopyVec3 (d->localNormal, outNormal);
+		CopyVec3 (d->localTangent, outRu);
+		return true;
+	}
+
+	if (d->brushEntNum >= cl.num_entities || cl.entities == NULL)
+		return false;
+
+	const entity_t *ent = &cl.entities[d->brushEntNum];
+	if (ent->model == NULL || ent->model != d->brushModel || ent->msgtime != cl.mtime[0] ||
+	    ENTALPHA_DECODE (ent->alpha) <= 0.0f)
+		return false;
+
+	vec3_t ang, unusedPos, rawRu, projRu;
+	FillBrushMathAngles (ent, ang);
+	PinnedNail_BrushLocalToWorld (ent->origin, ang, d->localPos, d->localNormal, outPos, outNormal);
+	PinnedNail_BrushLocalToWorld (ent->origin, ang, d->localPos, d->localTangent, unusedPos, rawRu);
+
+	const float proj = DotVec3 (rawRu, outNormal);
+	for (int r = 0; r < 3; r++)
+		projRu[r] = rawRu[r] - proj * outNormal[r];
+	SafeNormalize3 (projRu, outRu, kFallbackU);
+	return true;
+}
+
+static void BuildDecalTransformFromFrame (const gpu_impact_decal_t *d, const float worldPos[3],
+                                          const float worldNormal[3], const float worldRu[3], QrTransform *out)
+{
+	vec3_t      rv;
+	const float xyScale = d->sizeUnits * QR_QUAKE_UNIT_IN_METERS;
+	const float zScale = ((d->depthUnits > 0.0f) ? d->depthUnits : 2.2f) * QR_QUAKE_UNIT_IN_METERS;
+
+	CrossProduct (worldNormal, worldRu, rv);
+	for (int r = 0; r < 3; r++)
+	{
+		out->matrix[r][0] = worldRu[r] * xyScale;
+		out->matrix[r][1] = rv[r] * xyScale;
+		out->matrix[r][2] = worldNormal[r] * zScale;
+		out->matrix[r][3] = worldPos[r];
+	}
+}
+
+static void ComputeDecalOpacityHeat (const gpu_impact_decal_t *d, float age, float *outOpacity, float *outHeat)
+{
+	float opacity = 1.0f;
+	if (age > d->holdTime)
+	{
+		const float rem = 1.0f - (age - d->holdTime) / d->fadeTime;
+		opacity = rem * rem;
+	}
+
+	float heat = 0.0f;
+	if (d->heatTime > 0.0f && age < d->heatTime)
+	{
+		const float cool = 1.0f - age / d->heatTime;
+		heat = cool * sqrtf (cool);
+	}
+
+	*outOpacity = opacity;
+	*outHeat = heat;
+}
+
+void R_GpuParticles_UploadDecals (void)
+{
+	if (!R_GpuParticles_Enabled () || cl.time <= 0.0)
+		return;
+
+	for (uint32_t i = 0u; i < MAX_IMPACT_DECALS; i++)
+	{
+		const gpu_impact_decal_t *d = &s_impactDecals[i];
+		if (!d->active)
+			continue;
+
+		const float age = (float)(cl.time - d->spawnTime);
+		if (age < 0.0f || age >= d->holdTime + d->fadeTime)
+			continue;
+
+		float opacity = 0.0f;
+		float heat = 0.0f;
+		ComputeDecalOpacityHeat (d, age, &opacity, &heat);
+		if (opacity <= 0.004f)
+			continue;
+
+		const gltexture_t *tex = s_impactDecalTex[d->variant % IMPACT_DECAL_TEX_COUNT];
+		if (tex == NULL || tex->rtmaterial == QR_NO_MATERIAL)
+			continue;
+
+		vec3_t worldPos, worldNormal, worldRu;
+		if (!EvalDecalWorldFrameRO (d, worldPos, worldNormal, worldRu))
+			continue;
+
+		QrDecalUploadInfo upload = {0};
+		BuildDecalTransformFromFrame (d, worldPos, worldNormal, worldRu, &upload.transform);
+		upload.material = tex->rtmaterial;
+		upload.opacity = opacity;
+		upload.emissiveHeat = heat;
+		qrUploadDecal (vulkan_globals.instance, &upload);
+	}
+}
+
+static void ResolveSparkRicochetDir (const gpu_impact_ctx_t *ctx, float outDir[3])
+{
+	CopyVec3 (ctx->surfNormal, outDir);
+	if (!ctx->hasIncomingDir)
+		return;
+
+	if (!ctx->surfaceHit)
+	{
+		outDir[0] = -ctx->incomingDir[0];
+		outDir[1] = -ctx->incomingDir[1];
+		outDir[2] = -ctx->incomingDir[2];
+		return;
+	}
+
+	const float vDotN = DotProduct (ctx->incomingDir, ctx->surfNormal);
+	if (vDotN < -0.05f)
+	{
+		vec3_t refl, blended;
+		ScaleAddVec3 (ctx->incomingDir, -2.0f * vDotN, ctx->surfNormal, refl);
+		LerpVec3 (ctx->surfNormal, refl, 0.50f, blended);
+		SafeNormalize3 (blended, outDir, ctx->surfNormal);
+	}
+}
+
+static void EmitImpactDebrisBurst (const gpu_impact_ctx_t *ctx, uint32_t chipCount)
+{
 	QrParticleBurstInfo chips = MakeBaseBurst (
-		safeOrg, surfNormal, cluster, QR_GPU_PARTICLE_RENDER_RETRO_SQUARE,
-		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT);
+		ctx->safeOrg, ctx->surfNormal, ctx->cluster, QR_GPU_PARTICLE_RENDER_RETRO_SQUARE,
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT |
+			QR_GPU_PARTICLE_FLAG_SAMPLE_SURFACE_COLOR_BIT | QR_GPU_PARTICLE_FLAG_CLASSIC_DISTANCE_SCALE_BIT);
 	chips.coneHalfAngleRadians = 0.68f;
 	chips.count = chipCount;
 	chips.originJitterRadius = 1.5f;
 	chips.speedMin = 85.0f;
 	chips.speedMax = 235.0f;
-	chips.sizeStartMin = 0.76f;
-	chips.sizeStartMax = 1.40f;
-	chips.sizeEndScale = 0.50f;
+	chips.sizeStartMin = 0.5625f;
+	chips.sizeStartMax = 0.9375f;
+	chips.sizeEndScale = 1.0f;
 	chips.lifetimeMin = 3.5f;
 	chips.lifetimeMax = 6.5f;
 	chips.gravityScale = 1.18f;
@@ -460,20 +1514,20 @@ static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount)
 	chips.restitution = 0.42f;
 	chips.friction = 0.62f;
 	SetFloat4 (&chips.colorStart, 0.64f, 0.59f, 0.50f, 1.0f);
-	SetFloat4 (&chips.colorEnd, 0.42f, 0.39f, 0.34f, 0.55f);
+	SetFloat4 (&chips.colorEnd, 0.42f, 0.39f, 0.34f, 1.0f);
 	EmitBurstSafe (&chips);
 
 	s_impactSparkAccum += chipCount;
-	const uint32_t sparkCount = s_impactSparkAccum / 10u;
-	s_impactSparkAccum %= 10u;
+	const uint32_t sparkCount = s_impactSparkAccum / 20u;
+	s_impactSparkAccum %= 20u;
 	if (sparkCount == 0u)
 		return;
 
 	vec3_t sparkDir;
-	ResolveSparkRicochetDir (safeOrg, surfNormal, surfaceHit, sparkDir);
+	ResolveSparkRicochetDir (ctx, sparkDir);
 
 	QrParticleBurstInfo sparks = MakeBaseBurst (
-		safeOrg, sparkDir, cluster, QR_GPU_PARTICLE_RENDER_SPARK,
+		ctx->safeOrg, sparkDir, ctx->cluster, QR_GPU_PARTICLE_RENDER_SPARK,
 		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_VECTOR_FIELDS_BIT |
 			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
 	sparks.coneHalfAngleRadians = 0.28f;
@@ -497,8 +1551,129 @@ static void EmitImpactDebrisBurst (const float org[3], uint32_t chipCount)
 	EmitBurstSafe (&sparks);
 }
 
+static QrMaterial ResolveSpikeMaterial (int superSpike)
+{
+	qmodel_t *m = Mod_ForName (superSpike ? "progs/s_spike.mdl" : "progs/spike.mdl", false);
+	if (m == NULL || m->type != mod_alias || m->extradata == NULL)
+		return QR_NO_MATERIAL;
+
+	const aliashdr_t *hdr = (const aliashdr_t *)m->extradata;
+	if (hdr->numskins <= 0)
+		return QR_NO_MATERIAL;
+
+	const gltexture_t *tx = hdr->gltextures[0][0];
+	return (tx != NULL) ? tx->rtmaterial : QR_NO_MATERIAL;
+}
+
+typedef struct
+{
+	float coneHalfAngleRadians;
+	float originJitterRadius;
+	float speedMin;
+	float speedMax;
+	float lifetimeMin;
+	float lifetimeMax;
+	int   superSpike;
+} nail_burst_spec_t;
+
+static void EmitNailParticleBurst (const float safeOrg[3], const float launchDir[3], uint32_t cluster,
+                                   const nail_burst_spec_t *spec)
+{
+	QrParticleBurstInfo nail = MakeBaseBurst (
+		safeOrg, launchDir, cluster, QR_GPU_PARTICLE_RENDER_NAIL_3D,
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT);
+	nail.coneHalfAngleRadians = spec->coneHalfAngleRadians;
+	nail.count = 1u;
+	nail.originJitterRadius = spec->originJitterRadius;
+	nail.speedMin = spec->speedMin;
+	nail.speedMax = spec->speedMax;
+	nail.sizeStartMin = 10.17f;
+	nail.sizeStartMax = 10.17f;
+	nail.sizeEndScale = 1.0f;
+	nail.lifetimeMin = spec->lifetimeMin;
+	nail.lifetimeMax = spec->lifetimeMax;
+	nail.gravityScale = 1.35f;
+	nail.drag = 0.22f;
+	nail.restitution = 0.48f;
+	nail.friction = 0.45f;
+	nail.spinSpeed = 24.0f;
+	nail.material = ResolveSpikeMaterial (spec->superSpike);
+	if (nail.material != QR_NO_MATERIAL)
+	{
+		SetFloat4 (&nail.colorStart, 1.0f, 1.0f, 1.0f, 1.0f);
+		SetFloat4 (&nail.colorEnd, 1.0f, 1.0f, 1.0f, 1.0f);
+	}
+	else if (spec->superSpike)
+	{
+		SetFloat4 (&nail.colorStart, 0.115f, 0.115f, 0.115f, 1.0f);
+		SetFloat4 (&nail.colorEnd, 0.095f, 0.095f, 0.095f, 1.0f);
+	}
+	else
+	{
+		SetFloat4 (&nail.colorStart, 0.12f, 0.08f, 0.05f, 1.0f);
+		SetFloat4 (&nail.colorEnd, 0.10f, 0.065f, 0.04f, 1.0f);
+	}
+	EmitBurstSafe (&nail);
+}
+
+static void EmitSpikeRicochet (const gpu_impact_ctx_t *ctx, int superSpike)
+{
+	vec3_t bounceDir;
+	float  speedMin = 135.0f;
+	float  speedMax = 240.0f;
+
+	CopyVec3 (ctx->surfNormal, bounceDir);
+	if (ctx->hasIncomingDir)
+	{
+		const float vDotN = DotProduct (ctx->incomingDir, ctx->surfNormal);
+		if (ctx->surfaceHit && vDotN < -0.05f)
+		{
+			vec3_t refl, blended;
+			ScaleAddVec3 (ctx->incomingDir, -2.0f * vDotN, ctx->surfNormal, refl);
+			LerpVec3 (refl, ctx->surfNormal, 0.18f, blended);
+			SafeNormalize3 (blended, bounceDir, ctx->surfNormal);
+			const float graze = 1.0f - fabsf (vDotN);
+			speedMin = 115.0f + 95.0f * graze;
+			speedMax = 195.0f + 165.0f * graze;
+		}
+		else
+		{
+			vec3_t fallback;
+			CopyVec3 (ctx->surfNormal, fallback);
+			fallback[2] += 0.25f;
+			SafeNormalize3 (fallback, bounceDir, ctx->surfNormal);
+		}
+	}
+
+	const nail_burst_spec_t spec = {0.24f, 0.5f, speedMin, speedMax, 10.0f, 16.0f, superSpike};
+	EmitNailParticleBurst (ctx->safeOrg, bounceDir, ctx->cluster, &spec);
+}
+
+void R_GpuParticles_EjectPinnedNail (const float worldPos[3], const float centerPos[3], int superSpike)
+{
+	static const float kUp[3] = {0.0f, 0.0f, 1.0f};
+	vec3_t             delta, launchDir, safePos, dummyNormal;
+
+	if (!R_GpuParticles_Enabled () || worldPos == NULL)
+		return;
+
+	if (centerPos != NULL)
+		SubVec3 (worldPos, centerPos, delta);
+	else
+		CopyVec3 (kUp, delta);
+
+	delta[2] += 18.0f;
+	SafeNormalize3 (delta, launchDir, kUp);
+	ResolveImpactSurface (worldPos, 2.0f, safePos, dummyNormal, NULL, NULL);
+
+	const nail_burst_spec_t spec = {0.65f, 1.2f, 120.0f, 290.0f, 8.0f, 14.0f, superSpike};
+	EmitNailParticleBurst (safePos, launchDir, ResolveBurstCluster (safePos), &spec);
+}
+
 void R_ParticleGunshot (const float org[3], int count)
 {
+	gpu_impact_ctx_t ctx;
+
 	if (!CVAR_TO_BOOL (new_particles))
 	{
 		vec3_t posCopy;
@@ -507,14 +1682,36 @@ void R_ParticleGunshot (const float org[3], int count)
 		return;
 	}
 
+	if (!R_GpuParticles_Enabled ())
+		return;
+
 	const uint32_t pelletScale = (uint32_t)CLAMP (1, (count + 10) / 20, 8);
-	EmitImpactDebrisBurst (org, 4u * pelletScale);
+	BuildImpactContext (org, NULL, &ctx);
+	EmitImpactDebrisBurst (&ctx, 8u * pelletScale);
+	SpawnImpactDecal (&ctx, 0, 0);
 }
 
 void R_GpuParticles_SpikeImpact (const float org[3], int superSpike)
 {
-	const uint32_t chipCount = superSpike ? 10u : 5u;
-	EmitImpactDebrisBurst (org, chipCount);
+	vec3_t           inDir;
+	const float     *dirHint = NULL;
+	gpu_impact_ctx_t ctx;
+
+	if (!R_GpuParticles_Enabled ())
+		return;
+
+	if (R_GpuParticles_ConsumeTrackedSpike (org, superSpike, 0.0f, inDir, NULL))
+		dirHint = inDir;
+
+	BuildImpactContext (org, dirHint, &ctx);
+	EmitImpactDebrisBurst (&ctx, superSpike ? 20u : 10u);
+	SpawnImpactDecal (&ctx, 1, superSpike);
+
+	const pinned_wall_impact_t wallImpact = {
+		org, dirHint, ctx.surfacePos, ctx.surfNormal, ctx.surfaceHit, superSpike,
+	};
+	if (!R_PinnedNails_TryStickWall (&wallImpact))
+		EmitSpikeRicochet (&ctx, superSpike);
 }
 
 void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalHint[3])
@@ -525,7 +1722,7 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 	if (!R_GpuParticles_Enabled ())
 		return;
 
-	if (!ResolveImpactSurface (org, 2.5f, safeOrg, surfNormal) && surfNormalHint != NULL &&
+	if (!ResolveImpactSurface (org, 2.5f, safeOrg, surfNormal, NULL, NULL) && surfNormalHint != NULL &&
 	    SafeNormalize3 (surfNormalHint, surfNormal, kUp) > 0.1f)
 	{
 		ScaleAddVec3 (org, 2.5f, surfNormal, safeOrg);
@@ -575,8 +1772,11 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 	slag.friction = 0.65f;
 	slag.emission = 76.0f;
 	SetFloat4 (&slag.colorStart, 1.0f, 0.22f, 0.006f, 1.0f);
-	SetFloat4 (&slag.colorEnd, 0.55f, 0.045f, 0.002f, 0.55f);
+	SetFloat4 (&slag.colorEnd, 0.55f, 0.045f, 0.002f, 1.0f);
 	EmitBurstSafe (&slag);
+
+	if (surfNormalHint != NULL)
+		SpawnLightningDecal (org, surfNormalHint);
 }
 
 static void EmitExplosionLayers (const float safeOrg[3], const float dir[3], float cone,
@@ -668,7 +1868,7 @@ void R_GpuParticles_Explosion (const float org[3])
 	const QrFloat4D flashStart = {{1.0f, 0.62f, 0.18f, 0.85f}};
 	const QrFloat4D flashEnd = {{0.90f, 0.12f, 0.01f, 0.0f}};
 	const QrFloat4D cinderStart = {{1.0f, 0.22f, 0.006f, 1.0f}};
-	const QrFloat4D cinderEnd = {{0.15f, 0.010f, 0.0005f, 0.52f}};
+	const QrFloat4D cinderEnd = {{0.15f, 0.010f, 0.0005f, 1.0f}};
 
 	if (!R_GpuParticles_Enabled ())
 		return;
@@ -676,6 +1876,7 @@ void R_GpuParticles_Explosion (const float org[3])
 	cone = ResolveExplosionCone (org, safeOrg, dir);
 	EmitExplosionLayers (safeOrg, dir, cone, &sparkStart, &sparkEnd, &flashStart, &flashEnd);
 	EmitExplosionCinders (safeOrg, dir, cone, &cinderStart, &cinderEnd);
+	SpawnExplosionDecals (org);
 }
 
 void R_GpuParticles_TarExplosion (const float org[3])
@@ -687,7 +1888,7 @@ void R_GpuParticles_TarExplosion (const float org[3])
 	const QrFloat4D flashStart = {{0.90f, 0.25f, 0.80f, 0.85f}};
 	const QrFloat4D flashEnd = {{0.35f, 0.04f, 0.42f, 0.0f}};
 	const QrFloat4D cinderStart = {{0.92f, 0.65f, 0.22f, 1.0f}};
-	const QrFloat4D cinderEnd = {{0.35f, 0.06f, 0.40f, 0.55f}};
+	const QrFloat4D cinderEnd = {{0.35f, 0.06f, 0.40f, 1.0f}};
 
 	if (!R_GpuParticles_Enabled ())
 		return;
@@ -695,6 +1896,7 @@ void R_GpuParticles_TarExplosion (const float org[3])
 	cone = ResolveExplosionCone (org, safeOrg, dir);
 	EmitExplosionLayers (safeOrg, dir, cone, &sparkStart, &sparkEnd, &flashStart, &flashEnd);
 	EmitExplosionCinders (safeOrg, dir, cone, &cinderStart, &cinderEnd);
+	SpawnExplosionDecals (org);
 }
 
 void R_GpuParticles_ColorExplosion (const float org[3], int colorStart, int colorLength)
@@ -714,9 +1916,10 @@ void R_GpuParticles_ColorExplosion (const float org[3], int colorStart, int colo
 	cFlash0.data[3] = 0.80f;
 	cFlash1 = c1;
 	cCinderEnd = c1;
-	cCinderEnd.data[3] = 0.55f;
+	cCinderEnd.data[3] = 1.0f;
 
 	cone = ResolveExplosionCone (org, safeOrg, dir);
 	EmitExplosionLayers (safeOrg, dir, cone, &c0, &c1, &cFlash0, &cFlash1);
 	EmitExplosionCinders (safeOrg, dir, cone, &c0, &cCinderEnd);
+	SpawnExplosionDecals (org);
 }

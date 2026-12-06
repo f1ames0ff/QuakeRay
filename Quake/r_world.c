@@ -461,6 +461,32 @@ static void RT_MarkParallel_Free (void)
 	rt_mark_parallel_built = false;
 }
 
+static qboolean RT_IsStaticWorldWarpSurface (const msurface_t *surf, const texture_t *tex)
+{
+	if (surf == NULL || tex == NULL)
+		return false;
+	if (!(surf->flags & SURF_DRAWTURB))
+		return false;
+	if (surf->flags & SURF_DRAWTELE)
+		return false;
+	if (tex->anim_total != 0)
+		return false;
+	return (surf->flags & (SURF_DRAWWATER | SURF_DRAWSLIME | SURF_DRAWLAVA)) != 0;
+}
+
+static void RT_MarkConsumedSurfaceTexture (const msurface_t *surf, byte *consumed, int numtextures)
+{
+	if (!(surf->flags & (SURF_DRAWSKY | SURF_DRAWTURB)))
+		return;
+
+	const texture_t *tex = surf->texinfo->texture;
+	if (RT_IsStaticWorldWarpSurface (surf, tex))
+		return;
+
+	if (tex && tex->rt_chain_index >= 0 && tex->rt_chain_index < numtextures)
+		consumed[tex->rt_chain_index] = 1;
+}
+
 void RT_MarkParallel_NewMap (void)
 {
 	RT_MarkParallel_Free ();
@@ -475,17 +501,7 @@ void RT_MarkParallel_NewMap (void)
 	memset (rt_chain_consumed, 0, (size_t)numtextures);
 
 	for (int i = 0; i < numsurfaces; ++i)
-	{
-		const msurface_t *surf = &cl.worldmodel->surfaces[i];
-		const texture_t  *tex;
-
-		if (!(surf->flags & (SURF_DRAWSKY | SURF_DRAWTURB)))
-			continue;
-
-		tex = surf->texinfo->texture;
-		if (tex && tex->rt_chain_index >= 0 && tex->rt_chain_index < numtextures)
-			rt_chain_consumed[tex->rt_chain_index] = 1;
-	}
+		RT_MarkConsumedSurfaceTexture (&cl.worldmodel->surfaces[i], rt_chain_consumed, numtextures);
 
 	for (int t = 0; t < numtextures; ++t)
 		if (cl.worldmodel->textures[t] && cl.worldmodel->textures[t]->anim_total)
@@ -1400,6 +1416,23 @@ void RT_StaticMovableUpdate (void)
 	}
 }
 
+static QrGeometryUploadFlags RT_BrushDecalUploadFlag (const rt_uploadsurf_state_t *s)
+{
+	if (s->is_warp || s->is_teleport)
+		return 0u;
+	return QR_GEOMETRY_UPLOAD_RECEIVE_DECALS_BIT;
+}
+
+static qboolean RT_IsStaticBatchGeometry (const rt_uploadsurf_state_t *s)
+{
+	if (s->model != cl.worldmodel || s->is_animated || s->is_teleport)
+		return false;
+	if (!s->is_warp)
+		return true;
+	return s->surf != NULL && s->surf->texinfo != NULL &&
+	       RT_IsStaticWorldWarpSurface (s->surf, s->surf->texinfo->texture);
+}
+
 static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, uint32_t *brushpasses)
 {
 	if (cbx->batch_verts_count == 0 || cbx->batch_indices_count == 0)
@@ -1413,7 +1446,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 	const int       num_surf_indices = cbx->batch_indices_count;
 
 	// i.e. uploaded once at the level load
-    const qboolean is_static_geom = (s->model == cl.worldmodel) && !s->is_warp && !s->is_animated;
+	const qboolean is_static_geom = RT_IsStaticBatchGeometry (s);
 
 	gltexture_t *diffuse_tex = r_lightmap_cheatsafe ? NULL : s->diffuse_tex;
 
@@ -1490,6 +1523,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 		QrGeometryUploadInfo info = {
 			.uniqueID = RT_GetBrushSurfUniqueId (s->entuniqueid, s->model, s->surf, 0),
 			.flags = 
+			    RT_BrushDecalUploadFlag (s) |
 			    (is_mirror ? QR_GEOMETRY_UPLOAD_REFL_REFR_ALBEDO_MULTIPLY_BIT : 0) |
 			    (is_teleport_portal ? QR_GEOMETRY_UPLOAD_REFL_REFR_ALBEDO_ADD_BIT : 0) |
 			    // water and slime already churn through the RT wave normals
@@ -5846,6 +5880,106 @@ static qboolean RT_ShouldSplitBatch (const rt_uploadsurf_state_t *cur, const rt_
 	return legacy_split;
 }
 
+typedef struct rt_water_chain_opts_s
+{
+	qmodel_t  *model;
+	entity_t  *ent;
+	texchain_t chain;
+	int        entuniqueid;
+	qboolean   filter_world;
+	qboolean   upload_static;
+	qboolean   upload_dynamic;
+} rt_water_chain_opts_t;
+
+static qboolean RT_ShouldEmitWaterSurface (const msurface_t *s, const texture_t *fallback_t, const rt_water_chain_opts_t *opts)
+{
+	if (!opts->filter_world)
+		return true;
+	const texture_t *surf_t = (s->texinfo && s->texinfo->texture) ? s->texinfo->texture : fallback_t;
+	const qboolean   is_static = RT_IsStaticWorldWarpSurface (s, surf_t);
+	return is_static ? opts->upload_static : opts->upload_dynamic;
+}
+
+static gltexture_t *RT_ResolveWaterLightmapTex (const msurface_t *s)
+{
+	return (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture;
+}
+
+static void RT_DrawWaterTextureChain (cb_context_t *cbx, texture_t *t, const rt_water_chain_opts_t *opts, uint32_t *brushpasses)
+{
+	msurface_t           *head = t ? t->texturechains[opts->chain] : NULL;
+	rt_uploadsurf_state_t last_state = {0};
+
+	if (!head || !(head->flags & SURF_DRAWTURB))
+		return;
+	if (!RT_ShouldEmitWaterSurface (head, t, opts))
+		return;
+
+	RT_ClearBatch (cbx);
+
+	/* All three name a property of the texture: R_TextureAnimation is read at frame 0 of
+	   the cycle and cl.time is fixed for the frame, so they do not vary between the
+	   surfaces of this chain. */
+	gltexture_t *anim_tex = R_TextureAnimation (t, 0)->gltexture;
+	gltexture_t *surf_tex = (anim_tex && anim_tex->rthasmaterial) ? anim_tex : t->gltexture;
+	gltexture_t *light_tex = RT_CanonicalLightTex (t, 0);
+	gltexture_t *resolved_light = light_tex ? light_tex : surf_tex;
+
+	for (msurface_t *s = head; s; s = s->texturechains[opts->chain])
+	{
+		if (!RT_ShouldEmitWaterSurface (s, t, opts))
+			continue;
+
+		rt_uploadsurf_state_t cur_state = {
+			.entuniqueid = opts->entuniqueid,
+			.ent = opts->ent,
+			.model = opts->model,
+			.surf = s,
+			.diffuse_tex = surf_tex,
+			.light_tex = resolved_light,
+			.lightmap_tex = RT_ResolveWaterLightmapTex (s),
+			.alpha_test = false,
+			.alpha = GL_WaterAlphaForEntitySurface (opts->ent, s),
+			.use_zbias = false,
+			.is_warp = true,
+			.is_water = s->flags & SURF_DRAWWATER,
+			.is_acid = s->flags & SURF_DRAWSLIME,
+			.is_teleport = (s->flags & SURF_DRAWTELE),
+		};
+
+		const qboolean legacy_split = cur_state.lightmap_tex != last_state.lightmap_tex ||
+		                              fabsf (cur_state.alpha - last_state.alpha) < 0.001f;
+		if (RT_ShouldSplitBatch (&cur_state, &last_state, legacy_split))
+			RT_FlushBatch (cbx, &last_state, brushpasses);
+
+		RT_BatchSurface (cbx, &cur_state, brushpasses);
+		last_state = cur_state;
+	}
+
+	RT_FlushBatch (cbx, &last_state, brushpasses);
+}
+
+static void RT_DrawTextureChains_WaterFiltered (
+	cb_context_t *cbx, qmodel_t *model, entity_t *ent, texchain_t chain, int entuniqueid,
+	qboolean upload_static_world, qboolean upload_dynamic_world)
+{
+	const rt_water_chain_opts_t opts = {
+		.model = model,
+		.ent = ent,
+		.chain = chain,
+		.entuniqueid = entuniqueid,
+		.filter_world = (model == cl.worldmodel && ent == NULL),
+		.upload_static = upload_static_world,
+		.upload_dynamic = upload_dynamic_world,
+	};
+
+	uint32_t brushpasses = 0;
+	for (int i = 0; i < model->numtextures; ++i)
+		RT_DrawWaterTextureChain (cbx, model->textures[i], &opts, &brushpasses);
+
+	Atomic_AddUInt32 (&rs_brushpasses, brushpasses);
+}
+
 /*
 ================
 R_DrawTextureChains_Water -- johnfitz
@@ -5853,62 +5987,7 @@ R_DrawTextureChains_Water -- johnfitz
 */
 void R_DrawTextureChains_Water (cb_context_t *cbx, qmodel_t *model, entity_t *ent, texchain_t chain, int entuniqueid)
 {
-	int                   i;
-	msurface_t           *s;
-	texture_t            *t;
-	rt_uploadsurf_state_t last_state = {0};
-
-	uint32_t brushpasses = 0;
-	for (i = 0; i < model->numtextures; ++i)
-	{
-		t = model->textures[i];
-
-		if (!t || !t->texturechains[chain] || !(t->texturechains[chain]->flags & SURF_DRAWTURB))
-			continue;
-		
-		RT_ClearBatch (cbx);
-
-		/* All three name a property of the texture: R_TextureAnimation is read at frame 0 of
-		   the cycle and cl.time is fixed for the frame, so they do not vary between the
-		   surfaces of this chain. */
-		gltexture_t *anim_tex  = R_TextureAnimation (t, 0)->gltexture;
-		gltexture_t *surf_tex  = (anim_tex && anim_tex->rthasmaterial) ? anim_tex : t->gltexture;
-		gltexture_t *light_tex = RT_CanonicalLightTex (t, 0);
-
-		for (s = t->texturechains[chain]; s; s = s->texturechains[chain])
-		{
-			rt_uploadsurf_state_t cur_state = {
-				.entuniqueid = entuniqueid,
-				.ent = ent,
-				.model = model,
-				.surf = s,
-				.diffuse_tex = surf_tex,
-				.light_tex = light_tex ? light_tex : surf_tex,
-				.lightmap_tex = (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture,
-				.alpha_test = false,
-				.alpha = GL_WaterAlphaForEntitySurface (ent, s),
-				.use_zbias = false,
-				.is_warp = true,
-				.is_water = s->flags & SURF_DRAWWATER,
-				.is_acid = s->flags & SURF_DRAWSLIME,
-				.is_teleport = (s->flags & SURF_DRAWTELE),
-			};
-
-			if (RT_ShouldSplitBatch (&cur_state, &last_state,
-			                         cur_state.lightmap_tex != last_state.lightmap_tex ||
-			                         fabsf(cur_state.alpha - last_state.alpha) < 0.001f))
-			{
-				RT_FlushBatch (cbx, &last_state, &brushpasses);
-			}
-
-			RT_BatchSurface (cbx, &cur_state, &brushpasses);
-			last_state = cur_state;
-		}
-
-		RT_FlushBatch (cbx, &last_state, &brushpasses);
-	}
-
-	Atomic_AddUInt32 (&rs_brushpasses, brushpasses);
+	RT_DrawTextureChains_WaterFiltered (cbx, model, ent, chain, entuniqueid, false, true);
 }
 
 void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
@@ -6114,6 +6193,7 @@ void R_DrawWorld (cb_context_t *cbx)
 
 	R_BeginDebugUtilsLabel (cbx, "World");
 	R_DrawTextureChains_Multitexture (cbx, cl.worldmodel, NULL, chain_world, 1, 0, cl.worldmodel->numtextures, ENT_UNIQUEID_WORLD);
+	RT_DrawTextureChains_WaterFiltered (cbx, cl.worldmodel, NULL, chain_world, ENT_UNIQUEID_WORLD, true, false);
 
 	R_EndDebugUtilsLabel (cbx);
 }
@@ -6129,7 +6209,7 @@ void R_DrawWorld_Water (cb_context_t *cbx)
 		return;
 
 	R_BeginDebugUtilsLabel (cbx, "Water");
-	R_DrawTextureChains_Water (cbx, cl.worldmodel, NULL, chain_world, ENT_UNIQUEID_WORLD);
+	RT_DrawTextureChains_WaterFiltered (cbx, cl.worldmodel, NULL, chain_world, ENT_UNIQUEID_WORLD, false, true);
 	R_EndDebugUtilsLabel (cbx);
 }
 

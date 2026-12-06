@@ -1700,6 +1700,14 @@ static const char *const rt_sky_names[] = {
     "rt_sky_atmosphere_density", "rt_sky_mie", "rt_sky_ozone",
     "rt_sky_stars_enable", "rt_sky_stars_density", "rt_sky_stars",
     "rt_sky_moon", "rt_sky_moon_color", "rt_sky_moon_size", "rt_sky_moon_phase",
+    "rt_sky_cirrus", "rt_sky_cirrus_coverage", "rt_sky_cirrus_density",
+    "rt_sky_cirrus_height", "rt_sky_cirrus_speed",
+    "rt_sky_cosmic_preset", "rt_sky_cosmic_style", "rt_sky_cosmic_intensity",
+    "rt_sky_cosmic_seed", "rt_sky_cosmic_scale",
+    "rt_sky_cosmic_color1", "rt_sky_cosmic_color2", "rt_sky_space_factor",
+    "rt_sky_planet", "rt_sky_planet_type", "rt_sky_planet_size",
+    "rt_sky_planet_pitch", "rt_sky_planet_yaw",
+    "rt_sky_planet_rings", "rt_sky_planet_ring_tilt",
 };
 
 #define RT_SKY_COUNT (int)(sizeof(rt_sky_names) / sizeof(rt_sky_names[0]))
