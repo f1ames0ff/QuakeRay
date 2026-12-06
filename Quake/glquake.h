@@ -612,6 +612,9 @@ void RT_UpdateSunEditor (void);
 void RT_GetSkyCloudsColor (float color[3]);
 // The tint color of the procedural moon and moonlight.
 void RT_GetMoonColor (float color[3]);
+// The primary and secondary colors of the procedural cosmic backdrop.
+void RT_GetCosmicPrimaryColor (float color[3]);
+void RT_GetCosmicSecondaryColor (float color[3]);
 // Computes unit vectors pointing toward the sun and moon plus diurnal star rotation.
 void RT_ComputeCelestialFrame (double time_sec, vec3_t sun_dir, vec3_t moon_dir, float *celestial_rot_rad);
 // Evaluates ground-level atmospheric transmittance for a unit direction toward the sun.

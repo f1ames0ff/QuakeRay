@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "snd_eq.h"
 #include "photocam.h"
 #include "observer.h"
+#include "../shared/rt_cosmic_sky.h"
 #include "../shared/rt_frame_policy.h"
 #include "../shared/rt_prof_window.h"
 #include "../shared/vid_texfilter.h"
@@ -268,6 +269,26 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_sky_moon_color, "190 210 255") \
 	CVAR_DEF_T (rt_sky_moon_size, "1.0") \
 	CVAR_DEF_T (rt_sky_moon_phase, "0.85") \
+	CVAR_DEF_T (rt_sky_cirrus, "0") \
+	CVAR_DEF_T (rt_sky_cirrus_coverage, "0.45") \
+	CVAR_DEF_T (rt_sky_cirrus_density, "0.55") \
+	CVAR_DEF_T (rt_sky_cirrus_height, "280000") \
+	CVAR_DEF_T (rt_sky_cirrus_speed, "0.6") \
+	CVAR_DEF_T (rt_sky_cosmic_preset, "0") \
+	CVAR_DEF_T (rt_sky_cosmic_style, "0") \
+	CVAR_DEF_T (rt_sky_cosmic_intensity, "1.0") \
+	CVAR_DEF_T (rt_sky_cosmic_seed, "1.0") \
+	CVAR_DEF_T (rt_sky_cosmic_scale, "1.0") \
+	CVAR_DEF_T (rt_sky_cosmic_color1, "46 199 242") \
+	CVAR_DEF_T (rt_sky_cosmic_color2, "235 61 148") \
+	CVAR_DEF_T (rt_sky_space_factor, "0") \
+	CVAR_DEF_T (rt_sky_planet, "0") \
+	CVAR_DEF_T (rt_sky_planet_type, "1") \
+	CVAR_DEF_T (rt_sky_planet_size, "1.0") \
+	CVAR_DEF_T (rt_sky_planet_pitch, "-44") \
+	CVAR_DEF_T (rt_sky_planet_yaw, "116") \
+	CVAR_DEF_T (rt_sky_planet_rings, "1") \
+	CVAR_DEF_T (rt_sky_planet_ring_tilt, "24") \
 	CVAR_DEF_T (rt_flashlight, "0") \
 	CVAR_DEF_T (rt_dlightspot_intensity, "1") \
 	\
@@ -3147,6 +3168,8 @@ typedef enum
 	RT_COLOR_SUN,
 	RT_COLOR_CLOUDS,
 	RT_COLOR_MOON,
+	RT_COLOR_COSMIC1,
+	RT_COLOR_COSMIC2,
 	RT_COLOR_LIGHT,
 	RT_COLOR_GLOBALLIGHT,
 	RT_COLOR_WATER,
@@ -3156,14 +3179,16 @@ typedef enum
 } rt_color_index_t;
 
 static rt_color_t rt_colors[RT_COLOR_COUNT] = {
-	[RT_COLOR_SKY]         = {.cvar = &rt_sky_color,        .fallback = {0.0f, 169 / 255.0f, 1.0f},       .dirty = true},
-	[RT_COLOR_SUN]         = {.cvar = &rt_sky_sun_color,    .fallback = {1.0f, 238 / 255.0f, 191 / 255.0f}, .dirty = true},
-	[RT_COLOR_CLOUDS]      = {.cvar = &rt_sky_clouds_color, .fallback = {1.0f, 1.0f, 1.0f},                .dirty = true},
-	[RT_COLOR_MOON]        = {.cvar = &rt_sky_moon_color,   .fallback = {190 / 255.0f, 210 / 255.0f, 1.0f}, .dirty = true},
-	[RT_COLOR_LIGHT]       = {.cvar = &rt_light_color,      .fallback = {1.0f, 1.0f, 1.0f},                .dirty = true},
-	[RT_COLOR_GLOBALLIGHT] = {.cvar = &rt_globallight,      .fallback = {1.0f, 1.0f, 1.0f},                .dirty = true},
-	[RT_COLOR_WATER]       = {.cvar = &rt_water_color,      .fallback = {171 / 255.0f, 193 / 255.0f, 210 / 255.0f}, .dirty = true},
-	[RT_COLOR_ACID]        = {.cvar = &rt_water_acidcolor,  .fallback = {122 / 255.0f, 143 / 255.0f, 21 / 255.0f}, .dirty = true},
+	[RT_COLOR_SKY]         = {.cvar = &rt_sky_color,         .fallback = {0.0f, 169 / 255.0f, 1.0f},       .dirty = true},
+	[RT_COLOR_SUN]         = {.cvar = &rt_sky_sun_color,     .fallback = {1.0f, 238 / 255.0f, 191 / 255.0f}, .dirty = true},
+	[RT_COLOR_CLOUDS]      = {.cvar = &rt_sky_clouds_color,  .fallback = {1.0f, 1.0f, 1.0f},                .dirty = true},
+	[RT_COLOR_MOON]        = {.cvar = &rt_sky_moon_color,    .fallback = {190 / 255.0f, 210 / 255.0f, 1.0f}, .dirty = true},
+	[RT_COLOR_COSMIC1]     = {.cvar = &rt_sky_cosmic_color1, .fallback = {46 / 255.0f, 199 / 255.0f, 242 / 255.0f}, .dirty = true},
+	[RT_COLOR_COSMIC2]     = {.cvar = &rt_sky_cosmic_color2, .fallback = {235 / 255.0f, 61 / 255.0f, 148 / 255.0f}, .dirty = true},
+	[RT_COLOR_LIGHT]       = {.cvar = &rt_light_color,       .fallback = {1.0f, 1.0f, 1.0f},                .dirty = true},
+	[RT_COLOR_GLOBALLIGHT] = {.cvar = &rt_globallight,       .fallback = {1.0f, 1.0f, 1.0f},                .dirty = true},
+	[RT_COLOR_WATER]       = {.cvar = &rt_water_color,       .fallback = {171 / 255.0f, 193 / 255.0f, 210 / 255.0f}, .dirty = true},
+	[RT_COLOR_ACID]        = {.cvar = &rt_water_acidcolor,   .fallback = {122 / 255.0f, 143 / 255.0f, 21 / 255.0f}, .dirty = true},
 };
 
 static qboolean RT_ColorParse (const char *s, float *out)
@@ -3331,6 +3356,16 @@ void RT_GetSkyCloudsColor (float color[3])
 void RT_GetMoonColor (float color[3])
 {
 	RT_ColorGet (&rt_colors[RT_COLOR_MOON], color);
+}
+
+void RT_GetCosmicPrimaryColor (float color[3])
+{
+	RT_ColorGet (&rt_colors[RT_COLOR_COSMIC1], color);
+}
+
+void RT_GetCosmicSecondaryColor (float color[3])
+{
+	RT_ColorGet (&rt_colors[RT_COLOR_COSMIC2], color);
 }
 
 static void RT_CelestialArcDir (float hour_angle, float lat_rad, float cos_az, float sin_az, vec3_t out_vec)
@@ -4138,6 +4173,62 @@ static void GL_ApplyLightShaftVolumetricOverrides (QrDrawFrameVolumetricParams *
 		!CVAR_TO_BOOL (rt_light_shafts);
 }
 
+static void RT_ApplyManualPlanetCvars (QrSkyPlanet *dst)
+{
+	if (!CVAR_TO_BOOL (rt_sky_planet))
+		return;
+
+	const rt_planet_spec_t manual_planet = {
+		.enabled = 1,
+		.pitch = CVAR_TO_FLOAT (rt_sky_planet_pitch),
+		.yaw = CVAR_TO_FLOAT (rt_sky_planet_yaw),
+		.angular_radius = 0.16f * CLAMP (0.2f, CVAR_TO_FLOAT (rt_sky_planet_size), 3.0f),
+		.albedo = { 0.88f, 0.74f, 0.56f },
+		.surface_type = (QrSkyPlanetSurfaceType)CLAMP (0, CVAR_TO_INT32 (rt_sky_planet_type), 2),
+		.atmo_color = { 0.55f, 0.78f, 1.0f },
+		.atmo_density = 1.1f,
+		.rings = CVAR_TO_BOOL (rt_sky_planet_rings) ? 1 : 0,
+		.ring_tilt = CVAR_TO_FLOAT (rt_sky_planet_ring_tilt),
+		.ring_inner = 1.32f,
+		.ring_outer = 2.25f,
+		.ring_color = { 0.86f, 0.78f, 0.66f },
+		.seed = CVAR_TO_FLOAT (rt_sky_cosmic_seed),
+	};
+	RT_CosmicSky_ApplyPlanetSpec (dst, &manual_planet);
+}
+
+static void GL_PopulateProceduralCosmicAndCirrusParams (QrDrawFrameSkyParams *sky_params,
+                                                        qboolean              materials_only)
+{
+	if (materials_only)
+	{
+		return;
+	}
+
+	sky_params->proceduralCirrusEnabled = CVAR_TO_BOOL (rt_sky_cirrus) ? 1 : 0;
+	sky_params->proceduralCirrusCoverage = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_cirrus_coverage), 0.99f);
+	sky_params->proceduralCirrusDensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_cirrus_density), 4.0f);
+	sky_params->proceduralCirrusHeightMeters = q_max (100.0f, CVAR_TO_FLOAT (rt_sky_cirrus_height));
+	sky_params->proceduralCirrusWindScale = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_cirrus_speed), 8.0f);
+
+	const int preset_idx = RT_CosmicSky_ApplyPreset (sky_params, CVAR_TO_INT32 (rt_sky_cosmic_preset));
+	if (preset_idx > 0)
+	{
+		RT_ApplyManualPlanetCvars (&sky_params->proceduralPlanets[0]);
+		return;
+	}
+
+	const int style = CLAMP (0, CVAR_TO_INT32 (rt_sky_cosmic_style), 4);
+	sky_params->proceduralCosmicStyle = (QrCosmicSkyStyle)style;
+	sky_params->proceduralCosmicIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_cosmic_intensity), 4.0f);
+	sky_params->proceduralCosmicSeed = CVAR_TO_FLOAT (rt_sky_cosmic_seed);
+	sky_params->proceduralCosmicScale = CLAMP (0.15f, CVAR_TO_FLOAT (rt_sky_cosmic_scale), 4.0f);
+	RT_GetCosmicPrimaryColor (sky_params->proceduralCosmicPrimaryColor.data);
+	RT_GetCosmicSecondaryColor (sky_params->proceduralCosmicSecondaryColor.data);
+	sky_params->proceduralSpaceFactor = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_space_factor), 1.0f);
+	RT_ApplyManualPlanetCvars (&sky_params->proceduralPlanets[0]);
+}
+
 static void GL_PopulatePhysicalSkyParams (QrDrawFrameSkyParams *sky_params,
                                           qboolean              materials_only,
                                           const vec3_t          celestial_sun_dir,
@@ -4182,6 +4273,7 @@ static void GL_PopulatePhysicalSkyParams (QrDrawFrameSkyParams *sky_params,
 	sky_params->atmosphereDensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_atmosphere_density), 4.0f);
 	sky_params->atmosphereMie = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_mie), 4.0f);
 	sky_params->atmosphereOzone = CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_ozone), 4.0f);
+	GL_PopulateProceduralCosmicAndCirrusParams (sky_params, materials_only);
 }
 
 static void GL_ResolveVolumetricSkySource (qboolean     usePhysicalSky,

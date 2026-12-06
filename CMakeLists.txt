@@ -684,6 +684,23 @@ if(BUILD_TESTING)
 
     add_test(NAME vid_texfilter_tests COMMAND vid_texfilter_tests)
 
+    add_executable(rt_cosmic_sky_tests
+        tests/rt_cosmic_sky_tests.c
+    )
+    target_include_directories(rt_cosmic_sky_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/shared
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rt_cosmic_sky_tests PRIVATE QR_STATIC)
+
+    if(MSVC)
+        target_compile_options(rt_cosmic_sky_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_cosmic_sky_tests PRIVATE -Wall -Wextra)
+    endif()
+
+    add_test(NAME rt_cosmic_sky_tests COMMAND rt_cosmic_sky_tests)
+
     add_executable(qray_cluster_lists_tests
         tests/qray_cluster_lists_tests.cpp
         Quake/rt_light_admit.c
