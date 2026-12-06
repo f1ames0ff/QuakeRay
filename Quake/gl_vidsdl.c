@@ -212,12 +212,14 @@ atomic_uint32_t rt_end_task_running;
 	CVAR_DEF_T (rt_world_batch_merge, "1") \
 	CVAR_DEF_T (rt_brush_persistent, "1") \
 	CVAR_DEF_T (rt_alias_persistent, "1") \
+	CVAR_DEF_T (rt_alias_instancing, "1") \
 	/* 0 keeps the positional reuse test (the current list must be a prefix of the create-time
 	   shape with the identity fields equal); 1, the default, compares the primitive counts
 	   rank-wise instead - a superset of the positional test that also ignores the list order,
 	   because the allocation depends on the geometry count and the primitive counts alone. */ \
 	CVAR_DEF_T (rt_dyn_blas_sorted, "1") \
 CVAR_DEF_T (rt_dyn_blas_update, "0") \
+CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	/* Percent of create-time slack in a dynamic BLAS handle: the create descriptors pad every \
 	   geometry's primitive and vertex counts by this much (with small floors) and append this \
 	   many percent more geometry slots, so a list that fluctuates within the padding reuses the \
@@ -575,6 +577,12 @@ static uint64_t rt_bench_dyn_blas_builds;
 static uint64_t rt_bench_dyn_blas_recreations;
 static double   rt_bench_dyn_blas_create_ms;
 static uint32_t rt_bench_dyn_blas_samples;
+static uint64_t rt_bench_static_world_rebuilds;
+static uint64_t rt_bench_static_movable_rebuilds;
+static uint64_t rt_bench_static_movable_refits;
+static uint64_t rt_bench_tlas_recreations;
+static uint32_t rt_bench_instanced_mesh_max;
+static uint64_t rt_bench_instanced_instance_sum;
 static uint32_t rt_bench_dyn_filter_id[QR_DYNAMIC_BLAS_FILTER_MAX];
 static uint64_t rt_bench_dyn_filter_builds[QR_DYNAMIC_BLAS_FILTER_MAX];
 static uint64_t rt_bench_dyn_filter_recreates[QR_DYNAMIC_BLAS_FILTER_MAX];
@@ -639,6 +647,7 @@ static THREAD_LOCAL rt_prof_tls_t *rt_prof_tls;
 static qboolean          rt_upload_trace_on;
 static qboolean          rt_dyn_blas_sorted_on;
 static qboolean          rt_dyn_blas_update_on = true;
+static qboolean          rt_movable_blas_refit_on = true;
 static uint32_t          rt_dyn_blas_headroom_on = 25;
 extern atomic_uint32_t   rs_alias_enhanced_draws;
 extern atomic_uint32_t   rs_alias_pose_draws, rs_alias_pose_static, rs_alias_pose_repeat;
@@ -839,6 +848,12 @@ void RT_Bench_Start (void)
 	rt_bench_dyn_blas_recreations = 0;
 	rt_bench_dyn_blas_create_ms = 0;
 	rt_bench_dyn_blas_samples = 0;
+	rt_bench_static_world_rebuilds = 0;
+	rt_bench_static_movable_rebuilds = 0;
+	rt_bench_static_movable_refits = 0;
+	rt_bench_tlas_recreations = 0;
+	rt_bench_instanced_mesh_max = 0;
+	rt_bench_instanced_instance_sum = 0;
 	rt_bench_dyn_filter_count = 0;
 	rt_cluster_cache_hits = 0;
 	rt_cluster_cache_misses = 0;
@@ -937,6 +952,14 @@ void RT_Prof_FrameStart (void)
 	{
 		rt_dyn_blas_update_on = dyn_blas_update;
 		qrSetDynamicShapeRefit (vulkan_globals.instance, dyn_blas_update);
+	}
+
+	const qboolean movable_blas_refit = CVAR_TO_BOOL (rt_movable_blas_refit);
+
+	if (movable_blas_refit != rt_movable_blas_refit_on)
+	{
+		rt_movable_blas_refit_on = movable_blas_refit;
+		qrSetMovableBlasRefit (vulkan_globals.instance, movable_blas_refit);
 	}
 
 	const uint32_t dyn_blas_headroom = (uint32_t)CLAMP (0.0f, rt_dyn_blas_headroom.value, 100.0f);
@@ -1161,6 +1184,22 @@ static void RT_Bench_AddDynamicFilterStats (const QrFrameStats *stats)
 	}
 }
 
+static void RT_Bench_AddRendererStats (const QrFrameStats *stats)
+{
+	rt_bench_dyn_blas_builds += stats->dynamicBlasBuilds;
+	rt_bench_dyn_blas_recreations += stats->dynamicBlasRecreations;
+	rt_bench_dyn_blas_create_ms += stats->dynamicBlasCreateMs;
+	rt_bench_static_world_rebuilds += stats->staticWorldRebuilds;
+	rt_bench_static_movable_rebuilds += stats->staticMovableRebuilds;
+	rt_bench_static_movable_refits += stats->staticMovableRefits;
+	rt_bench_tlas_recreations += stats->tlasRecreations;
+	if (stats->instancedMeshCount > rt_bench_instanced_mesh_max)
+		rt_bench_instanced_mesh_max = stats->instancedMeshCount;
+	rt_bench_instanced_instance_sum += stats->instancedInstanceCount;
+	++rt_bench_dyn_blas_samples;
+	RT_Bench_AddDynamicFilterStats (stats);
+}
+
 static void RT_Prof_RecordRenderer (void)
 {
 	QrFrameStats stats = {0};
@@ -1172,11 +1211,7 @@ static void RT_Prof_RecordRenderer (void)
 	if (rt_bench_active)
 	{
 		rt_bench_renderer_stats = stats;
-		rt_bench_dyn_blas_builds += stats.dynamicBlasBuilds;
-		rt_bench_dyn_blas_recreations += stats.dynamicBlasRecreations;
-		rt_bench_dyn_blas_create_ms += stats.dynamicBlasCreateMs;
-		++rt_bench_dyn_blas_samples;
-		RT_Bench_AddDynamicFilterStats (&stats);
+		RT_Bench_AddRendererStats (&stats);
 	}
 
 	++rt_renderer_cpu_samples;
@@ -1223,11 +1258,7 @@ static void RT_Prof_RecordEndResult (void *context)
 
 		if (rt_bench_active)
 		{
-			rt_bench_dyn_blas_builds += stats->dynamicBlasBuilds;
-			rt_bench_dyn_blas_recreations += stats->dynamicBlasRecreations;
-			rt_bench_dyn_blas_create_ms += stats->dynamicBlasCreateMs;
-			++rt_bench_dyn_blas_samples;
-			RT_Bench_AddDynamicFilterStats (stats);
+			RT_Bench_AddRendererStats (stats);
 		}
 	}
 
@@ -1603,11 +1634,22 @@ qboolean RT_Bench_Report (const char *demo)
 	         (double)rt_bench_covered_emissive_us_sum / frames / 1000.0);
 
 	if (rt_bench_dyn_blas_samples > 0)
+	{
 		fprintf (f, "as.dynamic builds_avg=%.2f recreations_avg=%.2f create_avg_ms=%.3f samples=%u\n",
 		         (double)rt_bench_dyn_blas_builds / rt_bench_dyn_blas_samples,
 		         (double)rt_bench_dyn_blas_recreations / rt_bench_dyn_blas_samples,
 		         rt_bench_dyn_blas_create_ms / rt_bench_dyn_blas_samples,
 		         rt_bench_dyn_blas_samples);
+		fprintf (f,
+		         "as.static world_rebuilds=%llu movable_rebuilds=%llu movable_refits=%llu tlas_recreations=%llu "
+		         "instanced_meshes=%u instanced_instances_avg=%.2f\n",
+		         (unsigned long long)rt_bench_static_world_rebuilds,
+		         (unsigned long long)rt_bench_static_movable_rebuilds,
+		         (unsigned long long)rt_bench_static_movable_refits,
+		         (unsigned long long)rt_bench_tlas_recreations,
+		         rt_bench_instanced_mesh_max,
+		         (double)rt_bench_instanced_instance_sum / rt_bench_dyn_blas_samples);
+	}
 
 	for (uint32_t i = 0; i < rt_bench_dyn_filter_count && rt_bench_dyn_blas_samples > 0; i++)
 		fprintf (f, "as.filter filter=0x%08x builds_avg=%.2f recreates_avg=%.2f pfail_avg=%.2f sord_avg=%.2f sset_avg=%.2f scount_avg=%.2f sshape_avg=%.2f len_avg=%.1f len_min=%u len_max=%u len_first=%u len_last=%u env_avg=%.1f env_min=%u env_max=%u fdelta_avg=%+.2f fdelta_min=%d fdelta_max=%d len_samples=%u env_prims_avg=%.0f len_prims_avg=%.0f\n",
@@ -1661,8 +1703,10 @@ qboolean RT_Bench_Report (const char *demo)
 	RT_Bench_Setting (f, "rt_world_batch_merge");
 	RT_Bench_Setting (f, "rt_brush_persistent");
 	RT_Bench_Setting (f, "rt_alias_persistent");
+	RT_Bench_Setting (f, "rt_alias_instancing");
 	RT_Bench_Setting (f, "rt_dyn_blas_sorted");
 	RT_Bench_Setting (f, "rt_dyn_blas_update");
+	RT_Bench_Setting (f, "rt_movable_blas_refit");
 	RT_Bench_Setting (f, "rt_dyn_blas_headroom");
 	RT_Bench_Setting (f, "rt_upload_trace");
 	RT_Bench_Setting (f, "rt_wmodel_lights_batch");

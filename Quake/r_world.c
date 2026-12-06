@@ -4249,7 +4249,7 @@ extern atomic_uint32_t rt_require_static_submit;
 void RT_DtalRequestRebuild (void)
 {
 	rt_dtal_groups_rebuild_pending = true;
-	Atomic_StoreUInt32 (&rt_require_static_submit, true);
+	Atomic_StoreUInt32 (&rt_require_world_light_recollect, true);
 }
 
 void RT_DtalRebuild_f (void)
@@ -6311,7 +6311,7 @@ void RT_UploadAllWorldModelLights (void)
 
 		if (rt_dtal_groups_rebuild_pending)
 		{
-			Atomic_StoreUInt32 (&rt_require_static_submit, true);
+			Atomic_StoreUInt32 (&rt_require_world_light_recollect, true);
 		}
 
 		if (RT_LightBudgetTake (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount))

@@ -667,6 +667,23 @@ if(BUILD_TESTING)
 
     add_test(NAME rt_light_admit_tests COMMAND rt_light_admit_tests)
 
+    add_executable(rt_alias_instancing_tests
+        tests/rt_alias_instancing_tests.c
+    )
+    target_include_directories(rt_alias_instancing_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rt_alias_instancing_tests PRIVATE QR_STATIC)
+
+    if(MSVC)
+        target_compile_options(rt_alias_instancing_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_alias_instancing_tests PRIVATE -Wall -Wextra)
+    endif()
+
+    add_test(NAME rt_alias_instancing_tests COMMAND rt_alias_instancing_tests)
+
     add_executable(vid_texfilter_tests
         tests/vid_texfilter_tests.c
     )
