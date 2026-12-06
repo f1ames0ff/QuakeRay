@@ -130,7 +130,6 @@ extern cvar_t rt_sky_time_enable;
 extern cvar_t rt_sky_moon;
 extern cvar_t rt_sky_moon_phase;
 extern cvar_t rt_materials_only;
-extern cvar_t rt_cluster_dlights;
 extern cvar_t rt_particle_proxy_gate;
 extern cvar_t rt_glass_particles;
 extern cvar_t rt_viewm_scale;
@@ -627,15 +626,6 @@ static void RT_UploadAllDlights ()
 
 			RT_TRACK_Light (info.position.data, info.radius, info.color.data,
 			                uid, RT_LIGHT_KIND_CUSTOM, "");
-
-			if (CVAR_TO_FLOAT (rt_cluster_dlights) != 0)
-			{
-				const float power = (info.color.data[0] * 0.2125f + info.color.data[1] * 0.7154f +
-				                     info.color.data[2] * 0.0721f) *
-				                    info.radius * info.radius;
-
-				RT_ClusterLightAddPower (uid, position, RT_ClusterLightReach (), power);
-			}
 		}
 	}
 
@@ -687,15 +677,6 @@ static void RT_UploadAllDlights ()
 
 		QrResult r = qrUploadSphericalLight (vulkan_globals.instance, &info);
 		QR_CHECK (r);
-
-		if (CVAR_TO_FLOAT (rt_cluster_dlights) != 0)
-		{
-			const float power = (info.color.data[0] * 0.2125f + info.color.data[1] * 0.7154f +
-			                     info.color.data[2] * 0.0721f) *
-			                    info.radius * info.radius;
-
-			RT_ClusterLightAddPower (info.uniqueID, position, RT_ClusterLightReach (), power);
-		}
 	}
 
 	RT_UploadSunLight ();
@@ -921,7 +902,7 @@ void R_SetupViewBeforeMark (void *unused)
 	}
 	// johnfitz
 
-	RT_ClusterLightListsReset ();
+	RT_LightGridReachReset ();
 
 	RT_UploadAllDlights ();
 
@@ -1446,33 +1427,9 @@ static void R_DrawViewModelTask (void *unused)
 	RT_Distortion_UploadFrame ();
 	R_PinnedNails_Upload ();
 	qrUploadLanePop (vulkan_globals.instance);
+	RT_LightGridReachFlush ();
 
 	RT_Prof_End (RT_PROF_VIEWMODEL, prof_task);
-}
-
-static void R_ClusterLightListsPrepareTask (void *unused)
-{
-	RT_ClusterLightListsPrepare (RT_CLUSTER_SLICES);
-}
-
-static void R_ClusterTopUpSliceTask (int index, void *unused)
-{
-	RT_ClusterLightListsSlice ((uint32_t)index, RT_CLUSTER_SLICES);
-}
-
-static void R_ClusterLightListsFinishTask (void *unused)
-{
-	RT_ClusterLightListsFinish ();
-}
-
-static void R_ClusterPublishSliceTask (int index, void *unused)
-{
-	RT_ClusterLightListsPublishSlice (index, RT_CLUSTER_SLICES);
-}
-
-static void R_ClusterLightListsCommitTask (void *unused)
-{
-	RT_ClusterLightListsCommit ();
 }
 
 /*
@@ -1545,24 +1502,6 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 		Task_AddDependency (begin_rendering_task, draw_view_model_task);
 		Task_AddDependency (draw_view_model_task, draw_done_task);
 
-		task_handle_t cluster_prepare_task = Task_AllocateAndAssignFunc (R_ClusterLightListsPrepareTask, NULL, 0);
-		Task_AddDependency (draw_view_model_task, cluster_prepare_task);
-
-		task_handle_t cluster_topup_task =
-		    Task_AllocateAndAssignIndexedFunc (R_ClusterTopUpSliceTask, RT_CLUSTER_SLICES, NULL, 0);
-		Task_AddDependency (cluster_prepare_task, cluster_topup_task);
-
-		task_handle_t cluster_finish_task = Task_AllocateAndAssignFunc (R_ClusterLightListsFinishTask, NULL, 0);
-		Task_AddDependency (cluster_topup_task, cluster_finish_task);
-
-		task_handle_t cluster_publish_task =
-		    Task_AllocateAndAssignIndexedFunc (R_ClusterPublishSliceTask, RT_CLUSTER_SLICES, NULL, 0);
-		Task_AddDependency (cluster_finish_task, cluster_publish_task);
-
-		task_handle_t cluster_commit_task = Task_AllocateAndAssignFunc (R_ClusterLightListsCommitTask, NULL, 0);
-		Task_AddDependency (cluster_publish_task, cluster_commit_task);
-		Task_AddDependency (cluster_commit_task, draw_done_task);
-
 		// The editor's GUI reads what the draw tasks uploaded (the tracked lights
 		// of the frame), so it has to wait for the task that carries them.
 		rt_editor_draw_done_task = draw_view_model_task;
@@ -1594,8 +1533,7 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 		Task_AddDependency (draw_world_task, draw_particles_task);
 
 		task_handle_t tasks[] = {before_mark,          store_efrags,		                         draw_world_task,     draw_sky_and_water_task,
-		                         draw_view_model_task, draw_entities_task, draw_alpha_entities_task, draw_particles_task,
-		                         cluster_prepare_task, cluster_topup_task, cluster_finish_task, cluster_publish_task, cluster_commit_task};
+		                         draw_view_model_task, draw_entities_task, draw_alpha_entities_task, draw_particles_task};
 		Tasks_Submit ((sizeof (tasks) / sizeof (task_handle_t)), tasks);
 		if (store_efrags != cull_surfaces)
 		{

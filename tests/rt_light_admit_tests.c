@@ -105,7 +105,7 @@ static void TestBudget (void)
 {
     rt_light_budget_t budget;
 
-    CHECK (RT_LIGHT_REGISTRY_CAPACITY == (int) QR_CLUSTER_MAX_REGISTERED_LIGHTS, "the budget matches the renderer's registry capacity");
+    CHECK (RT_LIGHT_REGISTRY_CAPACITY == (int) QR_MAX_REGISTERED_LIGHTS, "the budget matches the renderer's registry capacity");
 
     RT_LightBudgetInit (&budget);
     CHECK (RT_LightBudgetRemaining (&budget) == RT_LIGHT_REGISTRY_CAPACITY, "a fresh budget holds every light");

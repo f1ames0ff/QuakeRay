@@ -54,18 +54,13 @@ struct CapturedState
 {
     std::vector<QrDtalGroupUploadInfo> dtalGroups;
     std::vector<QrDtalMemberUpload> dtalMembers;
-    std::vector<QrClusterLightSource> clusterLights;
     std::vector<uint64_t> reachOverrideIds;
     std::vector<float> reachOverrideMeters;
 
-    QrClusterLightSourcesUploadInfo clusterInfo = {};
     QrDrawFrameInfo drawInfo = {};
     QrDrawFrameIlluminationParams illumination = {};
 
     int dtalCalls = 0;
-    int clusterUploadCalls = 0;
-    int clusterBeginCalls = 0;
-    uint32_t clusterSliceCount = 0;
     int drawFrameCalls = 0;
 
     QrDrawFrameSkyParams sky = {};
@@ -212,43 +207,6 @@ QrResult QRCONV qrUploadDtalGroups(QrInstance, const QrDtalGroupUploadBatch *pUp
     return QR_SUCCESS;
 }
 
-QrResult QRCONV qrUploadClusterLightSources(QrInstance, const QrClusterLightSourcesUploadInfo *pUploadInfo)
-{
-    g_captured.clusterUploadCalls++;
-    g_captured.clusterLights.clear();
-    if (pUploadInfo != nullptr)
-    {
-        g_captured.clusterInfo = *pUploadInfo;
-        if (pUploadInfo->pLights != nullptr && pUploadInfo->numLights > 0)
-        {
-            g_captured.clusterLights.assign(pUploadInfo->pLights, pUploadInfo->pLights + pUploadInfo->numLights);
-        }
-    }
-    return QR_SUCCESS;
-}
-
-QrResult QRCONV qrBeginClusterLightSources(QrInstance, const QrClusterLightSourcesUploadInfo *pUploadInfo,
-                                           uint32_t sliceCount)
-{
-    g_captured.clusterBeginCalls++;
-    g_captured.clusterSliceCount = sliceCount;
-    g_captured.clusterLights.clear();
-    if (pUploadInfo != nullptr)
-    {
-        g_captured.clusterInfo = *pUploadInfo;
-        if (pUploadInfo->pLights != nullptr && pUploadInfo->numLights > 0)
-        {
-            g_captured.clusterLights.assign(pUploadInfo->pLights, pUploadInfo->pLights + pUploadInfo->numLights);
-        }
-    }
-    return QR_SUCCESS;
-}
-
-QrResult QRCONV qrUploadWorldLights(QrInstance, const QrWorldLightsUploadInfo *)
-{
-    return QR_SUCCESS;
-}
-
 QrResult QRCONV qrSetFogVolumes(QrInstance, uint32_t, const QrFogVolume *)
 {
     return QR_SUCCESS;
@@ -342,46 +300,6 @@ void TestDtalGroupEstimatedPowerConversion()
     CHECK(ApproxEqual(outMember.area, 1600.0f * kArea), "member.area must scale by 0.025^2");
 
     CHECK(ApproxEqual(group.estimatedPower, 3200.0f), "input group.estimatedPower must not be mutated");
-}
-
-void TestClusterLightSourcePowerConversion()
-{
-    ResetCaptured();
-
-    QrClusterLightSource sources[2] = {};
-    sources[0].uniqueID = 100u;
-    sources[0].origin = { { 400.0f, 200.0f, -40.0f } };
-    sources[0].reach = 1000.0f;
-    sources[0].radius = 20.0f;
-    sources[0].power = 4800.0f;
-
-    sources[1].uniqueID = 101u;
-    sources[1].origin = { { -80.0f, 0.0f, 80.0f } };
-    sources[1].reach = 400.0f;
-    sources[1].radius = 0.0f;
-    sources[1].power = 0.0f;
-
-    QrClusterLightSourcesUploadInfo info = {};
-    info.numLights = 2u;
-    info.pLights = sources;
-    info.topUpReach = 1200.0f;
-    info.viewOrigin = { { 40.0f, -80.0f, 120.0f } };
-
-    const QrResult res = QR_QuakeBeginClusterLightSources(nullptr, &info, 4u);
-    CHECK(res == QR_SUCCESS, "QR_QuakeBeginClusterLightSources must succeed");
-    CHECK(g_captured.clusterBeginCalls == 1 && g_captured.clusterSliceCount == 4u,
-          "Begin cluster upload must forward slice count");
-    CHECK(ApproxEqual(g_captured.clusterInfo.topUpReach, 1200.0f * kUnit), "topUpReach mismatch");
-    CHECK(ApproxEqual(g_captured.clusterInfo.viewOrigin.data[0], 40.0f * kUnit), "viewOrigin.x mismatch");
-    CHECK(g_captured.clusterLights.size() == 2u, "cluster light count mismatch");
-
-    CHECK(ApproxEqual(g_captured.clusterLights[0].origin.data[0], 400.0f * kUnit), "source[0].origin.x mismatch");
-    CHECK(ApproxEqual(g_captured.clusterLights[0].reach, 1000.0f * kUnit), "source[0].reach mismatch");
-    CHECK(ApproxEqual(g_captured.clusterLights[0].radius, 20.0f * kUnit), "source[0].radius mismatch");
-    CHECK(ApproxEqual(g_captured.clusterLights[0].power, 4800.0f * kArea),
-          "source[0].power must scale by 0.025^2 (got %f)", g_captured.clusterLights[0].power);
-    CHECK(ApproxEqual(g_captured.clusterLights[1].power, 0.0f), "zero cluster power must remain zero");
-    CHECK(ApproxEqual(sources[0].power, 4800.0f), "input source.power must not be mutated");
 }
 
 void TestDrawFrameIdTech8IlluminationConversion()
@@ -548,7 +466,6 @@ void TestLightVolumeLocalResetAndBoundsValidation()
 int main()
 {
     TestDtalGroupEstimatedPowerConversion();
-    TestClusterLightSourcePowerConversion();
     TestDrawFrameIdTech8IlluminationConversion();
     TestLightVolumeLocalResetAndBoundsValidation();
 

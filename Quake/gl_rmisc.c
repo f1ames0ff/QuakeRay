@@ -440,7 +440,7 @@ void R_NewMap (void)
 	GL_BuildLightmaps ();
 	GL_BuildBModelVertexBuffer ();
 	RT_WorldCensus ();
-	RT_UploadWorldLights ();
+	RT_UploadSkyVisibility ();
 	RT_StaticMovableClear ();
 	RT_StaticAliasClear ();
 	// RT: submit world geometry once

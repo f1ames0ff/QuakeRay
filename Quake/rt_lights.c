@@ -34,8 +34,6 @@
 
 #define RT_LIGHT_CAP RT_LIGHT_NAMES_MAX
 
-extern cvar_t rt_cluster_dlights;
-
 static rt_light_t rt_lights[RT_LIGHT_CAP];
 static int        rt_light_count = 0;
 static char       rt_light_inherited_names[RT_LIGHT_CAP][RT_LIGHT_NAME_MAX];
@@ -539,9 +537,9 @@ void RT_LIGHT_Emit(const rt_emitter_light_t *emitter)
     RT_TRACK_Light(position, METRIC_TO_QUAKEUNIT(resolved.radius), resolved.color,
                    emitter->uniqueID, emitter->kind, emitter->name ? emitter->name : "");
 
-    if (emitter->kind == RT_LIGHT_KIND_MAP || CVAR_TO_FLOAT(rt_cluster_dlights) != 0)
+    if (emitter->kind == RT_LIGHT_KIND_MAP)
     {
-        RT_ClusterLightAdd(emitter->uniqueID, position, RT_ClusterLightReach());
+        RT_LightGridReachAdd(emitter->uniqueID, RT_LightReachDynamic());
     }
 }
 

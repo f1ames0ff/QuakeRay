@@ -15,7 +15,7 @@
 // 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA.
 //
 
-/* Fast regression suite of the id Tech 8 host policy: the q2LightStatsMode gating, the menu step of
+/* Fast regression suite of the id Tech 8 host policy: the menu step of
    rt_final_gather_quality and the parity of the shipped/benchmark configs with the cvar defaults
    of gl_vidsdl.c (argv[1] is the source tree). */
 
@@ -69,30 +69,6 @@ static size_t AppendStr (char *dst, size_t dst_size, size_t pos, const char *src
 			ReportFailure (__FILE__, __LINE__, __VA_ARGS__);  \
 		}                                                     \
 	} while (0)
-
-static void TestLightStatsGating (void)
-{
-	/* Raw cvar mapping passes valid [0, 4] modes through; out-of-range values fall back to 0. */
-	CHECK (RT_Q2LightStatsCvarMode (0.0f) == 0u, "mode 0");
-	CHECK (RT_Q2LightStatsCvarMode (1.0f) == 1u, "mode 1");
-	CHECK (RT_Q2LightStatsCvarMode (3.0f) == 3u, "mode 3");
-	CHECK (RT_Q2LightStatsCvarMode (4.0f) == 4u, "mode 4");
-	CHECK (RT_Q2LightStatsCvarMode (2.5f) == 2u, "fractional truncates");
-	CHECK (RT_Q2LightStatsCvarMode (-1.0f) == 0u, "negative falls back to 0");
-	CHECK (RT_Q2LightStatsCvarMode (5.0f) == 0u, "above 4 falls back to 0");
-	CHECK (RT_Q2LightStatsCvarMode (NAN) == 0u, "NaN falls back to 0");
-
-	/* Shipped id Tech 8 stack: nothing accumulates the statistics, so the renderer gets 0. */
-	for (int mode = 0; mode <= 4; mode++)
-		CHECK (RT_EffectiveQ2LightStatsMode ((float)mode, 1, 1) == 0u, "restir+FG gates mode %d to 0", mode);
-
-	/* Legacy paths that accumulate and read the statistics keep the cvar. */
-	CHECK (RT_EffectiveQ2LightStatsMode (1.0f, 0, 1) == 1u, "restir off keeps stats");
-	CHECK (RT_EffectiveQ2LightStatsMode (1.0f, 1, 0) == 1u, "final gather off keeps stats");
-	CHECK (RT_EffectiveQ2LightStatsMode (1.0f, 0, 0) == 1u, "both off keeps stats");
-	CHECK (RT_EffectiveQ2LightStatsMode (4.0f, 0, 1) == 4u, "restir off keeps non-atomic mode");
-	CHECK (RT_EffectiveQ2LightStatsMode (0.0f, 0, 0) == 0u, "explicit 0 stays 0");
-}
 
 static void TestMenuPolicy (void)
 {
@@ -209,12 +185,16 @@ static const char *const kIdTech8StackCvars[] = {
 	"rt_ssdo",
 	"rt_async_compute",
 	"rt_transparency_froxel",
+};
+
+static const char *const kRemovedLegacyClusterCvars[] = {
 	"rt_q2_lightstats",
 	"rt_cluster_dlights",
 	"rt_cluster_incremental",
 	"rt_cluster_sampling",
 	"rt_cluster_water_cross",
 	"rt_cluster_assert",
+	"rt_worldlights_stats",
 };
 
 typedef struct cvar_expectation_s
@@ -238,12 +218,6 @@ static void TestShippedDefaultsAndVersion (const char *root, const char *vidsdl,
 		{"rt_transparency_froxel", "1"},
 		{"rt_restir_gi", "0"},
 		{"rt_worldclusters_grid", "1"},
-		{"rt_cluster_dlights", "0"},
-		{"rt_cluster_incremental", "0"},
-		{"rt_cluster_sampling", "0"},
-		{"rt_cluster_water_cross", "0"},
-		{"rt_cluster_assert", "0"},
-		{"rt_q2_lightstats", "0"},
 	};
 	char value[128];
 	char cfg_value[128];
@@ -277,13 +251,6 @@ static void TestShippedDefaultsAndVersion (const char *root, const char *vidsdl,
 	}
 }
 
-static void CheckCfgZero (const char *name, const char *cfg, const char *key)
-{
-	char cfg_value[128];
-	if (FindCfgValue (cfg, key, cfg_value, sizeof (cfg_value)))
-		CHECK (SameNumber (cfg_value, "0"), "%s must set %s 0 (found %s)", name, key, cfg_value);
-}
-
 static void TestPerfProfileParity (const char *root)
 {
 	/* Benchmark profiles must measure the shipped direct-lighting path. */
@@ -306,14 +273,6 @@ static void TestPerfProfileParity (const char *root)
 			CHECK (SameNumber (cfg_value, "1"), "%s sets rt_restir %s, the shipped stack is 1", kPerfProfiles[i], cfg_value);
 		if (FindCfgValue (cfg, "rt_final_gather", cfg_value, sizeof (cfg_value)))
 			CHECK (SameNumber (cfg_value, "1"), "%s turns final gather off", kPerfProfiles[i]);
-		if (i < 2)
-		{
-			CheckCfgZero (kPerfProfiles[i], cfg, "rt_q2_lightstats");
-			CheckCfgZero (kPerfProfiles[i], cfg, "rt_cluster_dlights");
-			CheckCfgZero (kPerfProfiles[i], cfg, "rt_cluster_incremental");
-			CheckCfgZero (kPerfProfiles[i], cfg, "rt_cluster_sampling");
-			CheckCfgZero (kPerfProfiles[i], cfg, "rt_cluster_water_cross");
-		}
 
 		free (cfg);
 	}
@@ -348,6 +307,13 @@ static void TestConfigParity (const char *root)
 			CHECK (SameNumber (cfg_value, value), "Misc/default.cfg sets %s \"%s\" but the engine default is \"%s\"", name, cfg_value, value);
 	}
 
+	for (size_t i = 0; i < sizeof (kRemovedLegacyClusterCvars) / sizeof (kRemovedLegacyClusterCvars[0]); i++)
+	{
+		const char *name = kRemovedLegacyClusterCvars[i];
+		CHECK (!FindCvarDefault (vidsdl, name, value, sizeof (value)), "%s must be removed from gl_vidsdl.c", name);
+		CHECK (!FindCfgValue (defcfg, name, cfg_value, sizeof (cfg_value)), "%s must be removed from Misc/default.cfg", name);
+	}
+
 	TestPerfProfileParity (root);
 
 	/* The benchmark validators expect the same ReSTIR state the profiles set. */
@@ -374,16 +340,12 @@ static void TestConfigParity (const char *root)
 		free (menu);
 	}
 
-	/* The renderer receives the gated statistics mode. */
-	CHECK (strstr (vidsdl, "RT_EffectiveQ2LightStatsMode (") != NULL, "gl_vidsdl.c must gate q2LightStatsMode");
-
 	free (vidsdl);
 	free (defcfg);
 }
 
 int main (int argc, char **argv)
 {
-	TestLightStatsGating ();
 	TestMenuPolicy ();
 
 	if (argc > 1)

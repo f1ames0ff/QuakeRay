@@ -109,41 +109,6 @@ void QuakeTransmittancePerUnitToMeters(QrFloat3D &transmittance)
     }
 }
 
-QrResult UploadClusterLightSources(QrInstance instance,
-                                   const QrClusterLightSourcesUploadInfo *uploadInfo,
-                                   uint32_t sliceCount, bool begin)
-{
-    if (uploadInfo == nullptr)
-    {
-        return begin ? qrBeginClusterLightSources(instance, uploadInfo, sliceCount)
-                     : qrUploadClusterLightSources(instance, uploadInfo);
-    }
-
-    QrClusterLightSourcesUploadInfo converted = *uploadInfo;
-    std::vector<QrClusterLightSource> &sources = ThreadScratch<QrClusterLightSource>();
-
-    converted.topUpReach *= QR_QUAKE_UNIT_IN_METERS;
-    QuakePointToMeters(converted.viewOrigin);
-
-    if (uploadInfo->pLights != nullptr && uploadInfo->numLights > 0)
-    {
-        sources.assign(uploadInfo->pLights, uploadInfo->pLights + uploadInfo->numLights);
-
-        for (QrClusterLightSource &source : sources)
-        {
-            QuakePointToMeters(source.origin);
-            source.reach *= QR_QUAKE_UNIT_IN_METERS;
-            source.radius *= QR_QUAKE_UNIT_IN_METERS;
-            source.power *= QR_QUAKE_UNIT_IN_METERS * QR_QUAKE_UNIT_IN_METERS;
-        }
-
-        converted.pLights = sources.data();
-    }
-
-    return begin ? qrBeginClusterLightSources(instance, &converted, sliceCount)
-                 : qrUploadClusterLightSources(instance, &converted);
-}
-
 }
 
 extern "C" QrResult QRCONV QR_QuakeUploadGeometry(QrInstance instance,
@@ -465,18 +430,6 @@ extern "C" QrResult QRCONV QR_QuakeUploadDtalGroups(QrInstance instance,
     return qrUploadDtalGroups(instance, &converted);
 }
 
-extern "C" QrResult QRCONV QR_QuakeUploadClusterLightSources(
-    QrInstance instance, const QrClusterLightSourcesUploadInfo *uploadInfo)
-{
-    return UploadClusterLightSources(instance, uploadInfo, 1, false);
-}
-
-extern "C" QrResult QRCONV QR_QuakeBeginClusterLightSources(
-    QrInstance instance, const QrClusterLightSourcesUploadInfo *uploadInfo, uint32_t sliceCount)
-{
-    return UploadClusterLightSources(instance, uploadInfo, sliceCount, true);
-}
-
 extern "C" QrResult QRCONV QR_QuakeSetLightGridReachOverrides(
     QrInstance instance, const uint64_t *lightUniqueIds, const float *reaches, uint32_t count)
 {
@@ -493,47 +446,6 @@ extern "C" QrResult QRCONV QR_QuakeSetLightGridReachOverrides(
     }
 
     return qrSetLightGridReachOverrides(instance, lightUniqueIds, converted.data(), count);
-}
-
-extern "C" QrResult QRCONV QR_QuakeUploadWorldLights(
-    QrInstance instance, const QrWorldLightsUploadInfo *uploadInfo)
-{
-    if (uploadInfo == nullptr)
-    {
-        return qrUploadWorldLights(instance, uploadInfo);
-    }
-
-    QrWorldLightsUploadInfo converted = *uploadInfo;
-    std::vector<QrFloat3D> &clusterMins = ThreadScratch<QrFloat3D, 0>();
-    std::vector<QrFloat3D> &clusterMaxs = ThreadScratch<QrFloat3D, 1>();
-    std::vector<QrVertex> &faceVertices = ThreadScratch<QrVertex>();
-
-    if (uploadInfo->pClusterMins != nullptr && uploadInfo->pClusterMaxs != nullptr &&
-        uploadInfo->numClusters > 0)
-    {
-        clusterMins.assign(uploadInfo->pClusterMins, uploadInfo->pClusterMins + uploadInfo->numClusters);
-        clusterMaxs.assign(uploadInfo->pClusterMaxs, uploadInfo->pClusterMaxs + uploadInfo->numClusters);
-
-        for (QrFloat3D &point : clusterMins)
-        {
-            QuakePointToMeters(point);
-        }
-        for (QrFloat3D &point : clusterMaxs)
-        {
-            QuakePointToMeters(point);
-        }
-
-        converted.pClusterMins = clusterMins.data();
-        converted.pClusterMaxs = clusterMaxs.data();
-    }
-
-    if (uploadInfo->pFaceVertices != nullptr && uploadInfo->numFaceVertices > 0)
-    {
-        QuakeVerticesToMeters(faceVertices, uploadInfo->pFaceVertices, uploadInfo->numFaceVertices);
-        converted.pFaceVertices = faceVertices.data();
-    }
-
-    return qrUploadWorldLights(instance, &converted);
 }
 
 extern "C" QrResult QRCONV QR_QuakeSetFogVolumes(QrInstance instance, uint32_t count,

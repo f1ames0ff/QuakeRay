@@ -402,7 +402,6 @@ set(CORE_SOURCES
     Quake/r_sprite.c
     Quake/r_world.c
     Quake/rt_dtal_debug.cpp
-    Quake/rt_cluster_select.c
     Quake/rt_dtal_groups.c
     Quake/rt_dtal_lod.c
     Quake/rt_light_admit.c
@@ -633,7 +632,6 @@ if(BUILD_TESTING)
 
     add_executable(rt_lighting_tests
         tests/rt_lighting_tests.c
-        Quake/rt_cluster_select.c
         Quake/rt_dtal_groups.c
         Quake/rt_dtal_lod.c
     )
@@ -720,23 +718,6 @@ if(BUILD_TESTING)
     endif()
 
     add_test(NAME rt_cosmic_sky_tests COMMAND rt_cosmic_sky_tests)
-
-    add_executable(qray_cluster_lists_tests
-        tests/qray_cluster_lists_tests.cpp
-        Quake/rt_light_admit.c
-    )
-    target_compile_features(qray_cluster_lists_tests PRIVATE cxx_std_20)
-    target_include_directories(qray_cluster_lists_tests PRIVATE
-        ${CMAKE_SOURCE_DIR}/renderer/Source
-        ${CMAKE_SOURCE_DIR}/renderer/Include
-        ${CMAKE_SOURCE_DIR}/Quake
-    )
-    target_link_libraries(qray_cluster_lists_tests PRIVATE renderer nvrhi nvrhi_vk)
-    if(WIN32)
-        target_link_libraries(qray_cluster_lists_tests PRIVATE user32)
-    endif()
-    add_test(NAME qray_cluster_lists_tests COMMAND qray_cluster_lists_tests)
-    set_tests_properties(qray_cluster_lists_tests PROPERTIES TIMEOUT 300 ENVIRONMENT "VK_LOADER_LAYERS_DISABLE=~implicit~")
 
     add_executable(gui_draw_tests tests/gui_draw_tests.cpp Quake/qr_gui.cpp)
     target_include_directories(gui_draw_tests PRIVATE

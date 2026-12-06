@@ -56,7 +56,6 @@ typedef struct
 float rt_viewmodel_depth_near = 0.0f;
 float rt_viewmodel_depth_far = 0.0f;
 extern cvar_t rt_dlight_intensity, rt_dlight_radius;
-extern cvar_t rt_cluster_dlights;
 
 // up to 16 color translated skins
 gltexture_t* playertextures[MAX_SCOREBOARD]; // johnfitz -- changed to an array of pointers

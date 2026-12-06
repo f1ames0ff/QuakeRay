@@ -113,10 +113,7 @@ QrResult QRCONV qrUploadPolygonalLight (QrInstance, const QrPolygonalLightUpload
 QrResult QRCONV qrUploadTexturedAreaLight (QrInstance, const QrTexturedAreaLightUploadInfo *) { return QR_SUCCESS; }
 QrResult QRCONV qrUploadTexturedAreaLights (QrInstance, const QrTexturedAreaLightUploadInfo *, uint32_t) { return QR_SUCCESS; }
 QrResult QRCONV qrUploadDtalGroups (QrInstance, const QrDtalGroupUploadBatch *) { return QR_SUCCESS; }
-QrResult QRCONV qrUploadClusterLightSources (QrInstance, const QrClusterLightSourcesUploadInfo *) { return QR_SUCCESS; }
-QrResult QRCONV qrBeginClusterLightSources (QrInstance, const QrClusterLightSourcesUploadInfo *, uint32_t) { return QR_SUCCESS; }
 QrResult QRCONV qrSetLightGridReachOverrides (QrInstance, const uint64_t *, const float *, uint32_t) { return QR_SUCCESS; }
-QrResult QRCONV qrUploadWorldLights (QrInstance, const QrWorldLightsUploadInfo *) { return QR_SUCCESS; }
 QrResult QRCONV qrSetFogVolumes (QrInstance, uint32_t, const QrFogVolume *) { return QR_SUCCESS; }
 QrResult QRCONV qrUploadDistortions (QrInstance, uint32_t, const QrDistortionPrimitive *) { return QR_SUCCESS; }
 QrResult QRCONV qrDrawFrame (QrInstance, const QrDrawFrameInfo *) { return QR_SUCCESS; }

@@ -225,7 +225,7 @@ static const struct qre_param_s
 	[PARAM_EMISSIVE] = { NULL, "texture_emissive", QRE_T_TEXT,  0, 0, 0,
 	                     "A luma mask image: what is bright in it is what the surface emits. Replaces luma." },
 	[PARAM_OVERLAY]  = { NULL, "texture_overlay",  QRE_T_TEXT,  0, 0, 0,
-	                     "RGBA paint: alpha sets coverage and RGB sets colour. On traced glass a separate matte layer uses the sun, up to 16 cluster lights with visibility tests and environment ambient, then blends continuously over the glass. It does not use the lighting of the background seen through the pane. No random coverage switching; base cutouts remain unchanged. rt_no_textures 1 shows unlit overlay coverage for diagnosis." },
+	                     "RGBA paint: alpha sets coverage and RGB sets colour. On traced glass a separate matte layer uses the sun, local lights from the light grid with visibility tests and environment ambient, then blends continuously over the glass. It does not use the lighting of the background seen through the pane. No random coverage switching; base cutouts remain unchanged. rt_no_textures 1 shows unlit overlay coverage for diagnosis." },
 	[PARAM_GLOSS]    = { NULL, "texture_gloss",    QRE_T_TEXT,  0, 0, 0,
 	                     "White means mirror-smooth, black means rough (roughness = 1 - gloss). Ignored while roughness_override is set." },
 	[PARAM_SSS_TEX]  = { NULL, "texture_sss",      QRE_T_TEXT,  0, 0, 0,
@@ -7746,7 +7746,7 @@ static const qre_global_t qre_globals[] = {
 	  "Light a monster or another character model from its emissive geometry (DTAL) instead of its generated dlight; the limits in the material editor's DTAL (models) section still bound what qualifies. The level's own light models answer to the switch below instead. With this off the is_light surface keeps its glow and only the cast light falls back to a dlight.",
 	  NULL, NULL, QRE_COND_NONE, "DTAL models" },
 	{ NULL, "rt_level_lights",      QRE_G_BOOL,  0, 0,
-	  "Light the models named in rt_level_light_models -- the torches, the flames and the flying lights of the level -- from their emissive geometry instead of their generated dlight. With this off they keep their dlights, which are held to the reach of a moving light (rt_light_reach_dynamic); with it on their lights are rebuilt as they move, and the rooms they cross pay for it in their light lists.",
+	  "Light the models named in rt_level_light_models -- the torches, the flames and the flying lights of the level -- from their emissive geometry instead of their generated dlight. With this off they keep their dlights (held to rt_light_reach_dynamic); with it on their emissive geometry is rebuilt as they move.",
 	  NULL, NULL, QRE_COND_NONE, "DTAL level lights" },
 	{ "Global", "rt_brightness",    QRE_G_FLOAT, 0, 3,
 	  "The brightness of the whole ray-traced image." },
@@ -10355,7 +10355,7 @@ static const char *qre_yaml_header =
 	"# transparency keep reading the base texture. Non-glass and rasterized\n"
 	"# surfaces use a baked albedo composite. On traced `material_glass` the\n"
 	"# overlay is a separate matte surface: RGB is its reflectance and alpha\n"
-	"# is its coverage. The sun, up to 16 cluster lights and environment\n"
+	"# is its coverage. The sun, local light-grid lights and environment\n"
 	"# ambient shade the paint independently of the background. It is alpha-blended after glass\n"
 	"# reconstruction, without switching depth or normals between frames. Shadow\n"
 	"# rays pass only the uncovered fraction of the glass transmission. A file\n"
@@ -12052,7 +12052,7 @@ static void QRE_ResetAll (void)
 		Fog_NewMap ();
 		RT_CustomLights_ApplyFog ();
 		if (cl.worldmodel != NULL)
-			RT_UploadWorldLights ();
+			RT_UploadSkyVisibility ();
 	}
 	else
 	{

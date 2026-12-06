@@ -17,23 +17,6 @@
 
 #include "rt_idtech8_policy.h"
 
-uint32_t RT_Q2LightStatsCvarMode (float cvar_value)
-{
-	/* NaN fails both comparisons below and must not reach the cast. */
-	if (!(cvar_value >= 0.0f) || cvar_value > (float)RT_Q2_LIGHTSTATS_MODE_MAX)
-		return 0u;
-
-	return (uint32_t)cvar_value;
-}
-
-uint32_t RT_EffectiveQ2LightStatsMode (float cvar_value, int restir_enabled, int final_gather_enabled)
-{
-	if (restir_enabled && final_gather_enabled)
-		return 0u;
-
-	return RT_Q2LightStatsCvarMode (cvar_value);
-}
-
 int RT_LegacyGiLevelActive (int final_gather_enabled)
 {
 	return final_gather_enabled ? 0 : 1;

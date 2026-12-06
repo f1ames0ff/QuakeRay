@@ -555,8 +555,7 @@ rt_stats $initialStatsLevel
                         @('rt_gi_level=1', 'rt_sky_godrays=1', 'rt_sky_godrays_quality=1',
                           'rt_sky_clouds=1', 'rt_physical_sky=1', 'rt_physical_sun=1',
                           'rt_sky_nee=1', 'rt_denoiser=1', 'r_particles=1', 'r_smoke=1',
-                          'rt_renderscale=0', 'rt_upscale_dlss=0', 'rt_dtal_lod=0',
-                          'rt_q2_lightstats=0')
+                          'rt_renderscale=0', 'rt_upscale_dlss=0', 'rt_dtal_lod=0')
                     } else {
                         @()
                     }
