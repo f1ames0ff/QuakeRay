@@ -370,7 +370,7 @@ void TestDrawFrameIdTech8IlluminationConversion()
               out.ssdoEnabled == 1u && ApproxEqual(out.ssdoStrength, 1.5f) &&
               ApproxEqual(out.ssdoRadius, 18.0f * kUnit) && out.asyncComputeEnabled == 1u,
           "Wave 3 illumination params & ssdoRadius meter conversion mismatch");
-    CHECK(QR_LIGHT_VOLUME_MAX_LOCAL == 100u, "Wave 3 local light volume budget must be 100");
+    static_assert(QR_LIGHT_VOLUME_MAX_LOCAL == 100u, "Wave 3 local light volume budget must be 100");
 }
 
 void TestLightVolumeLocalResetAndBoundsValidation()

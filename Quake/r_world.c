@@ -2885,9 +2885,9 @@ static void RT_AppendUnmergedLodGroups (int groupCount)
 		*parent = rt_dtal_parents[gi];
 		parent->memberBase = (uint32_t) rt_dtal_lod_upload_member_count;
 
-		for (uint32_t m = 0u; m < group->memberCount; m++)
+		for (int32_t m = 0; m < group->memberCount; m++)
 		{
-			rt_dtal_lod_upload_members[rt_dtal_lod_upload_member_count + (int)m] =
+			rt_dtal_lod_upload_members[rt_dtal_lod_upload_member_count + m] =
 			    rt_dtal_members[group->firstMember + m];
 		}
 

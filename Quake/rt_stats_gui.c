@@ -172,11 +172,6 @@ static void RT_StatsOverlayCountColor (const char *label, unsigned value, uint32
 	QR_GUI_OverlayRow (label, st, NULL, 0, color);
 }
 
-static void RT_StatsOverlayCount (const char *label, unsigned value)
-{
-	RT_StatsOverlayCountColor (label, value, RT_STATS_COLOR_TOTAL);
-}
-
 static void RT_StatsOverlayRays (const rt_stats_snapshot_t *snap)
 {
 	RT_StatsOverlayCountColor ("RAYS", snap->gpu.raysTotal, RT_STATS_COLOR_WHITE);

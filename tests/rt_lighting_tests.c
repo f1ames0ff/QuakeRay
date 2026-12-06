@@ -657,14 +657,6 @@ static void TestEstimatorSamplingDomain(void)
           "full triangle domain is unbiased: %.6f vs %.6f", fullMeanEstimate, fullMean);
 }
 
-static int CompareUint32(const void *a, const void *b)
-{
-    const uint32_t va = *(const uint32_t *)a;
-    const uint32_t vb = *(const uint32_t *)b;
-
-    return va < vb ? -1 : (va > vb ? 1 : 0);
-}
-
 static void TestBuilderBudgetFailure(void)
 {
     rt_dtal_builder_t *builder = RT_Dtal_BuilderCreate();
