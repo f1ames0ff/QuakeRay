@@ -75,6 +75,9 @@ cvar_t r_viewmodel_quake = {"r_viewmodel_quake", "1", CVAR_ARCHIVE};
 
 float v_dmg_time, v_dmg_roll, v_dmg_pitch;
 qboolean rt_dmg_inthisframe;
+extern cvar_t rt_blooddrops;
+extern cvar_t rt_aciddrops;
+
 float rt_ef_damage_pulse;
 float rt_ef_damage_peak;
 float rt_ef_damage_elapsed;
@@ -82,11 +85,16 @@ float rt_ef_lowhealth_pulse;
 float rt_ef_liquid_pulse;
 float rt_ef_pickup_pulse;
 float rt_ef_suit_pulse;
-float    rt_waterdrops_wetness = 0.0f;
-float    rt_waterdrops_elapsed = 0.0f;
-qboolean rt_waterdrops_is_slime = false;
-int      rt_waterdrops_prev_media = 0;
 static int rt_ef_prev_health = 0;
+
+static qboolean rt_sv_dmg_valid = false;
+static int      rt_sv_dmg_kind = RT_SCREEN_LIQUID_DMG_NONE;
+static float    rt_sv_dmg_amount = 0.0f;
+static double   rt_sv_dmg_time = -10.0;
+
+static qboolean rt_acid_proj_valid = false;
+static vec3_t   rt_acid_proj_pos;
+static double   rt_acid_proj_time = -10.0;
 
 void V_ResetRtEffects (void)
 {
@@ -97,19 +105,171 @@ void V_ResetRtEffects (void)
 	rt_ef_liquid_pulse = 0.0f;
 	rt_ef_pickup_pulse = 0.0f;
 	rt_ef_suit_pulse = 0.0f;
-	rt_waterdrops_wetness = 0.0f;
-	rt_waterdrops_elapsed = 0.0f;
-	rt_waterdrops_is_slime = false;
-	rt_waterdrops_prev_media = 0;
+	if (vulkan_globals.instance != NULL)
+		qrResetScreenLiquids (vulkan_globals.instance);
+	rt_sv_dmg_valid = false;
+	rt_sv_dmg_kind = RT_SCREEN_LIQUID_DMG_NONE;
+	rt_sv_dmg_amount = 0.0f;
+	rt_sv_dmg_time = -10.0;
+	rt_acid_proj_valid = false;
+	rt_acid_proj_time = -10.0;
 	rt_ef_prev_health = 0;
 	rt_dmg_inthisframe = false;
 }
 
 void RT_TriggerWaterDrops (qboolean is_slime)
 {
-	rt_waterdrops_wetness = 1.0f;
-	rt_waterdrops_elapsed = 0.0f;
-	rt_waterdrops_is_slime = is_slime;
+	if (vulkan_globals.instance == NULL)
+		return;
+	qrTriggerScreenLiquidEmerge (
+		vulkan_globals.instance,
+		is_slime ? QR_SCREEN_LIQUID_EMERGE_ACID : QR_SCREEN_LIQUID_EMERGE_WATER);
+}
+
+void RT_SplashBloodDrops (int count, float size_scale)
+{
+	RT_SplashBloodDropsPaced (count, size_scale, 0.0f);
+}
+
+void RT_SplashBloodDropsPaced (int count, float size_scale, float cooldown_sec)
+{
+	if (!CVAR_TO_BOOL (rt_blooddrops) || count <= 0 || vulkan_globals.instance == NULL)
+		return;
+	const QrScreenLiquidSplashInfo splash = {
+		.kind = QR_SCREEN_LIQUID_DROP_BLOOD,
+		.count = (uint32_t)count,
+		.sizeScale = size_scale,
+		.cooldownSec = cooldown_sec,
+		.flags = 0u,
+	};
+	qrAddScreenLiquidSplash (vulkan_globals.instance, &splash);
+}
+
+void RT_SplashAcidDrops (int count)
+{
+	RT_SplashAcidDropsPaced (count, 0.0f);
+}
+
+void RT_SplashAcidDropsPaced (int count, float cooldown_sec)
+{
+	if (!CVAR_TO_BOOL (rt_aciddrops) || count <= 0 || vulkan_globals.instance == NULL)
+		return;
+	const QrScreenLiquidSplashInfo splash = {
+		.kind = QR_SCREEN_LIQUID_DROP_ACID,
+		.count = (uint32_t)count,
+		.sizeScale = 1.0f,
+		.cooldownSec = cooldown_sec,
+		.flags = 0u,
+	};
+	qrAddScreenLiquidSplash (vulkan_globals.instance, &splash);
+}
+
+void RT_TrackAcidProjectile (const vec3_t pos)
+{
+	VectorCopy (pos, rt_acid_proj_pos);
+	rt_acid_proj_time = cl.time;
+	rt_acid_proj_valid = true;
+}
+
+qboolean RT_ScreenLiquids_IsAcidSuppressingBlood (void)
+{
+	QrScreenLiquidsStatus status = {0};
+	if (vulkan_globals.instance == NULL ||
+	    qrGetScreenLiquidsStatus (vulkan_globals.instance, &status) != QR_SUCCESS)
+	{
+		return false;
+	}
+	return status.acidSuppressingBlood != 0;
+}
+
+float RT_ScreenLiquids_ProximityStrength (
+	float dist, float max_dist, float min_strength, float max_strength)
+{
+	float t;
+	if (!isfinite (dist) || !isfinite (max_dist) || max_dist <= 1e-4f || dist < 0.0f || dist >= max_dist)
+		return 0.0f;
+	t = CLAMP (0.0f, 1.0f - CLAMP (0.0f, dist / max_dist, 1.0f), 1.0f);
+	return CLAMP (0.0f, min_strength + (max_strength - min_strength) * (t * (2.0f - t)), 1.0f);
+}
+
+static qboolean RT_IsWithinBloodBox (
+	float dx, float dy, float dz, float xy_lim, float z_min, float z_max)
+{
+	return dx <= xy_lim && dy <= xy_lim && dz >= z_min && dz <= z_max;
+}
+
+static float RT_FindNearestOtherAliasDistSq (const float org[3])
+{
+	float best_other_dist_sq = 1e30f;
+
+	for (int i = 1; i < cl.num_entities; ++i)
+	{
+		const entity_t *ent = &cl.entities[i];
+		float           ex, ey, ez, d2;
+		if (i == cl.viewentity || ent->model == NULL || ent->model->type != mod_alias ||
+		    ent->msgtime != cl.mtime[0])
+			continue;
+		ex = org[0] - ent->origin[0];
+		ey = org[1] - ent->origin[1];
+		ez = org[2] - (ent->origin[2] + 8.0f);
+		d2 = ex * ex + ey * ey + ez * ez;
+		if (d2 < best_other_dist_sq)
+			best_other_dist_sq = d2;
+	}
+
+	return best_other_dist_sq;
+}
+
+qboolean RT_IsPlayerSelfBloodOrigin (const float org[3])
+{
+	const float *porg;
+	float        dx, dy, dz;
+	float        player_dist_sq;
+	float        best_other_dist_sq;
+
+	if (org == NULL || cls.signon != SIGNONS || cl.entities == NULL ||
+	    cl.viewentity <= 0 || cl.viewentity >= cl.num_entities)
+		return false;
+
+	porg = cl.entities[cl.viewentity].origin;
+	dx = fabsf (org[0] - porg[0]);
+	dy = fabsf (org[1] - porg[1]);
+	dz = org[2] - porg[2];
+
+	if (RT_IsWithinBloodBox (dx, dy, dz, 18.0f, -26.0f, 36.0f))
+		return true;
+
+	if (!RT_IsWithinBloodBox (dx, dy, dz, 26.0f, -30.0f, 42.0f))
+		return false;
+
+	player_dist_sq = (org[0] - porg[0]) * (org[0] - porg[0]) +
+	                 (org[1] - porg[1]) * (org[1] - porg[1]) +
+	                 (org[2] - (porg[2] + 8.0f)) * (org[2] - (porg[2] + 8.0f));
+	best_other_dist_sq = RT_FindNearestOtherAliasDistSq (org);
+
+	return (player_dist_sq <= best_other_dist_sq + 64.0f);
+}
+
+void RT_TriggerDeathBloodDrops (void)
+{
+	if (!CVAR_TO_BOOL (rt_blooddrops) || vulkan_globals.instance == NULL)
+		return;
+	const QrScreenLiquidSplashInfo splash = {
+		.kind = QR_SCREEN_LIQUID_DROP_BLOOD,
+		.count = 3u,
+		.sizeScale = 0.92f,
+		.cooldownSec = 0.0f,
+		.flags = QR_SCREEN_LIQUID_SPLASH_ENSURE_MIN_COUNT_BIT | QR_SCREEN_LIQUID_SPLASH_SNAP_GRAVITY_BIT,
+	};
+	qrAddScreenLiquidSplash (vulkan_globals.instance, &splash);
+}
+
+void RT_NotifyLocalPlayerDamage (int kind, float damage)
+{
+	rt_sv_dmg_valid = true;
+	rt_sv_dmg_kind = kind;
+	rt_sv_dmg_amount = damage;
+	rt_sv_dmg_time = cl.time;
 }
 
 extern int in_forward, in_forward2, in_back;
@@ -136,7 +296,7 @@ float V_CalcRoll (vec3_t angles, vec3_t velocity)
 	AngleVectors (angles, forward, right, up);
 	float side = DotProduct(velocity, right);
 	float sign = side < 0 ? -1 : 1;
-	side = fabs (side);
+	side = fabsf (side);
 
 	float value = cl_rollangle.value;
 	//	if (cl.inwater)
@@ -173,7 +333,7 @@ float V_CalcBob (void)
 
 	float bob = sqrt(cl.velocity[0] * cl.velocity[0] + cl.velocity[1] * cl.velocity[1]) * cl_bob.value;
 	// Con_Printf ("speed: %5.1f\n", VectorLength(cl.velocity));
-	bob = bob * 0.3 + bob * 0.7 * sin (cycle);
+	bob = bob * 0.3f + bob * 0.7f * sinf (cycle);
 	if (bob > 4)
 		bob = 4;
 	else if (bob < -7)
@@ -298,6 +458,43 @@ uint8_t v_blend[4]; // rgba 0 - 255
 
 // johnfitz -- deleted BuildGammaTable(), V_CheckGamma(), gammatable[], and ramps[][]
 
+static qboolean V_IsRecentAcidProjectileHit (const vec3_t raw_from, const vec3_t player_org)
+{
+	vec3_t acid_delta;
+	float  d_from, d_player;
+
+	if (!rt_acid_proj_valid || fabs (cl.time - rt_acid_proj_time) > 0.25)
+		return false;
+
+	VectorSubtract (raw_from, rt_acid_proj_pos, acid_delta);
+	d_from = VectorLength (acid_delta);
+	VectorSubtract (player_org, rt_acid_proj_pos, acid_delta);
+	d_player = VectorLength (acid_delta);
+	return d_from < 96.0f || d_player < 160.0f;
+}
+
+static void V_TriggerDamageScreenLiquids (
+	const vec3_t raw_from, const entity_t *ent, int blood, int armor)
+{
+	const int      contents = (cl.worldmodel != NULL)
+	                              ? Mod_PointInLeaf (r_refdef.vieworg, cl.worldmodel)->contents
+	                              : CONTENTS_EMPTY;
+	const qboolean submerged = (contents == CONTENTS_WATER || contents == CONTENTS_SLIME || contents == CONTENTS_LAVA);
+
+	if (rt_sv_dmg_valid && fabs (cl.time - rt_sv_dmg_time) <= 0.15)
+	{
+		const int   kind = rt_sv_dmg_kind;
+		const float sv_amt = rt_sv_dmg_amount;
+		rt_sv_dmg_valid = false;
+		if (!submerged && kind == RT_SCREEN_LIQUID_DMG_ACID && (blood > 0 || armor > 0 || sv_amt > 0.0f))
+			RT_SplashAcidDropsPaced (1, 0.25f);
+		return;
+	}
+
+	if (!submerged && V_IsRecentAcidProjectileHit (raw_from, ent->origin))
+		RT_SplashAcidDropsPaced (1, 0.25f);
+}
+
 /*
 ===============
 V_ParseDamage
@@ -353,12 +550,16 @@ void V_ParseDamage (void)
 	}
 
 	//
-	// calculate view angle kicks
+	// calculate view angle kicks and screen liquid splashes
 	//
-	entity_t* ent = &cl.entities[cl.viewentity];
+	entity_t *ent = &cl.entities[cl.viewentity];
+	vec3_t    raw_from;
+	VectorCopy (from, raw_from);
 
 	VectorSubtract (from, ent->origin, from);
 	VectorNormalize (from);
+
+	V_TriggerDamageScreenLiquids (raw_from, ent, blood, armor);
 
 	AngleVectors (ent->angles, forward, right, up);
 
@@ -529,6 +730,9 @@ static void V_UpdateRtEffectPulses (void)
 		rt_ef_lowhealth_pulse = 0.0f;
 		rt_ef_liquid_pulse = 0.0f;
 		rt_ef_suit_pulse = 0.0f;
+		if (vulkan_globals.instance != NULL)
+			qrResetScreenLiquids (vulkan_globals.instance);
+		rt_sv_dmg_valid = false;
 	}
 	rt_ef_prev_health = cl.stats[STAT_HEALTH];
 

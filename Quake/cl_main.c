@@ -739,6 +739,28 @@ static void CL_RelinkModelTrail (vec3_t oldorg, entity_t *ent)
 	}
 }
 
+static void CL_CheckEntityScreenLiquids (entity_t *ent, unsigned int modelflags)
+{
+	if ((modelflags & (EF_GIB | EF_ZOMGIB)) && ent->forcelink &&
+	    cl.stats[STAT_HEALTH] > 0 && !RT_ScreenLiquids_IsAcidSuppressingBlood ())
+	{
+		vec3_t      delta, impact, normal;
+		VectorSubtract (ent->origin, r_refdef.vieworg, delta);
+		const float dist = VectorLength (delta);
+		if (dist < 160.0f && CL_TraceLine (r_refdef.vieworg, ent->origin, impact, normal, NULL) >= 0.99f)
+		{
+			const float s = RT_ScreenLiquids_ProximityStrength (dist, 160.0f, 0.0f, 1.0f);
+			const int   gcnt = (dist < 64.0f && (modelflags & EF_ZOMGIB)) ? 2 : 1;
+			const float gsize = 0.65f + 0.35f * s;
+			RT_SplashBloodDropsPaced (gcnt, gsize, 0.40f);
+		}
+	}
+	if ((modelflags & EF_TRACER) || (ent->model != NULL && !strcmp (ent->model->name, "progs/w_spike.mdl")))
+	{
+		RT_TrackAcidProjectile (ent->origin);
+	}
+}
+
 /*
 ===============
 CL_RelinkEntities
@@ -835,6 +857,8 @@ void CL_RelinkEntities (void)
 
 		modelflags = (ent->effects >> 24) & 0xff;
 		modelflags |= ent->model->flags;
+
+		CL_CheckEntityScreenLiquids (ent, (unsigned int)modelflags);
 
 		if (ent->forcelink || ent->lerpflags & LERP_RESETMOVE)
 			CL_ResetTrail (ent);

@@ -628,6 +628,24 @@ void R_BlobExplosion (vec3_t org)
 	}
 }
 
+static void R_MaybeSplashSoftwareBlood (vec3_t org, qboolean is_self_blood, int blood_mode)
+{
+	vec3_t      delta, impact, normal;
+	const float max_dist = 100.0f;
+	float       dist;
+
+	if (blood_mode > 0 || is_self_blood || RT_ScreenLiquids_IsAcidSuppressingBlood () || cls.signon != SIGNONS)
+		return;
+
+	VectorSubtract (org, r_refdef.vieworg, delta);
+	dist = VectorLength (delta);
+	if (dist < max_dist && CL_TraceLine (r_refdef.vieworg, org, impact, normal, NULL) >= 0.99f)
+	{
+		const float s = RT_ScreenLiquids_ProximityStrength (dist, max_dist, 0.0f, 1.0f);
+		RT_SplashBloodDropsPaced (1, 0.65f + 0.25f * s, 0.35f);
+	}
+}
+
 /*
 ===============
 R_RunParticleEffect
@@ -646,10 +664,13 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 	}
 	if (R_GpuParticles_IsBloodColor (color, count))
 	{
+		const qboolean is_self_blood = RT_IsPlayerSelfBloodOrigin (org);
+		const int      blood_mode = R_GpuParticles_BloodMode ();
+		R_MaybeSplashSoftwareBlood (org, is_self_blood, blood_mode);
 		R_PinnedNails_TryMonsterImpact (org, dir, color, count);
-		if (R_GpuParticles_BloodMode () > 0)
+		if (blood_mode > 0)
 		{
-			R_GpuParticles_SpawnBlood (org, dir, color, count);
+			R_GpuParticles_SpawnBlood (org, dir, color, count, !is_self_blood);
 			return;
 		}
 		if (color == 225 && R_GpuParticles_Enabled ())
