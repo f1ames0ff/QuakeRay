@@ -52,6 +52,7 @@
 #include "gl_heap.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
 #include "rt_dtal_debug.h"
 #include "rt_pkz.h"
 #include "keys.h"
@@ -224,7 +225,7 @@ static const struct qre_param_s
 	[PARAM_EMISSIVE] = { NULL, "texture_emissive", QRE_T_TEXT,  0, 0, 0,
 	                     "A luma mask image: what is bright in it is what the surface emits. Replaces luma." },
 	[PARAM_OVERLAY]  = { NULL, "texture_overlay",  QRE_T_TEXT,  0, 0, 0,
-	                     "RGBA paint: alpha sets coverage and RGB sets colour. On traced glass a separate matte layer uses the sun, up to 16 cluster lights with visibility tests and environment ambient, then blends continuously over the glass. It does not use the lighting of the background seen through the pane. No random coverage switching; base cutouts remain unchanged. rt_no_textures 1 shows unlit overlay coverage for diagnosis." },
+	                     "RGBA paint: alpha sets coverage and RGB sets colour. On traced glass a separate matte layer uses the sun, local lights from the light grid with visibility tests and environment ambient, then blends continuously over the glass. It does not use the lighting of the background seen through the pane. No random coverage switching; base cutouts remain unchanged. rt_no_textures 1 shows unlit overlay coverage for diagnosis." },
 	[PARAM_GLOSS]    = { NULL, "texture_gloss",    QRE_T_TEXT,  0, 0, 0,
 	                     "White means mirror-smooth, black means rough (roughness = 1 - gloss). Ignored while roughness_override is set." },
 	[PARAM_SSS_TEX]  = { NULL, "texture_sss",      QRE_T_TEXT,  0, 0, 0,
@@ -7745,7 +7746,7 @@ static const qre_global_t qre_globals[] = {
 	  "Light a monster or another character model from its emissive geometry (DTAL) instead of its generated dlight; the limits in the material editor's DTAL (models) section still bound what qualifies. The level's own light models answer to the switch below instead. With this off the is_light surface keeps its glow and only the cast light falls back to a dlight.",
 	  NULL, NULL, QRE_COND_NONE, "DTAL models" },
 	{ NULL, "rt_level_lights",      QRE_G_BOOL,  0, 0,
-	  "Light the models named in rt_level_light_models -- the torches, the flames and the flying lights of the level -- from their emissive geometry instead of their generated dlight. With this off they keep their dlights, which are held to the reach of a moving light (rt_light_reach_dynamic); with it on their lights are rebuilt as they move, and the rooms they cross pay for it in their light lists.",
+	  "Light the models named in rt_level_light_models -- the torches, the flames and the flying lights of the level -- from their emissive geometry instead of their generated dlight. With this off they keep their dlights (held to rt_light_reach_dynamic); with it on their emissive geometry is rebuilt as they move.",
 	  NULL, NULL, QRE_COND_NONE, "DTAL level lights" },
 	{ "Global", "rt_brightness",    QRE_G_FLOAT, 0, 3,
 	  "The brightness of the whole ray-traced image." },
@@ -10354,7 +10355,7 @@ static const char *qre_yaml_header =
 	"# transparency keep reading the base texture. Non-glass and rasterized\n"
 	"# surfaces use a baked albedo composite. On traced `material_glass` the\n"
 	"# overlay is a separate matte surface: RGB is its reflectance and alpha\n"
-	"# is its coverage. The sun, up to 16 cluster lights and environment\n"
+	"# is its coverage. The sun, local light-grid lights and environment\n"
 	"# ambient shade the paint independently of the background. It is alpha-blended after glass\n"
 	"# reconstruction, without switching depth or normals between frames. Shadow\n"
 	"# rays pass only the uncovered fraction of the glass transmission. A file\n"
@@ -11021,6 +11022,33 @@ static int QRE_WriteMergedSession (char (*touched)[MAX_QPATH], int touched_count
 	return QRE_WRITE_WROTE;
 }
 
+static void QRE_CustomWriteLocalVolumes (FILE *out)
+{
+	int  local_count = RT_LightVolumeLocalCount ();
+	char line[160];
+
+	if (local_count > 0)
+	{
+		fputs ("  local_volumes:\n", out);
+		for (int i = 0; i < local_count; i++)
+		{
+			const rt_light_volume_local_t *lv = RT_LightVolumeLocalGet (i);
+			if (lv == NULL)
+				continue;
+			q_snprintf (line, sizeof (line), "    - origin: %.6g %.6g %.6g\n",
+			            lv->origin[0], lv->origin[1], lv->origin[2]);
+			fputs (line, out);
+			q_snprintf (line, sizeof (line), "      half_extents: %.6g %.6g %.6g\n",
+			            lv->half_extents[0], lv->half_extents[1], lv->half_extents[2]);
+			fputs (line, out);
+		}
+	}
+	else if (RT_LightVolumeLocalHasSavedBlock ())
+	{
+		fputs ("  local_volumes: []\n", out);
+	}
+}
+
 // The current level's section: the fog that is in effect and the live custom
 // lights, in the form RT_CustomLightsParse reads back (the key is the map's own
 // level name).
@@ -11028,11 +11056,13 @@ static void QRE_CustomWriteLevel (FILE *out, const char *level)
 {
 	int                count = 0;
 	rt_custom_light_t *lights = RT_CustomLights (&count);
-	rt_custom_fog_t    fog;
+	rt_custom_fog_t    fog = { 0 };
 	float              color[4];
+	char               line[256];
 	int                i;
 
-	fprintf (out, "%s:\n", level);
+	q_snprintf (line, sizeof (line), "%s:\n", level);
+	fputs (line, out);
 
 	// The level's own sky settings, when the Global tab is in level scope: the
 	// entries that differ from the globals, so the rest of the level keeps
@@ -11043,7 +11073,6 @@ static void QRE_CustomWriteLevel (FILE *out, const char *level)
 	// The fog block is always part of the section: the Global tab authors the
 	// level's fog, so the session has to carry it even when only a light
 	// changed. (The color getter fills four floats, hence the local.)
-	memset (&fog, 0, sizeof (fog));
 	fog.has_fog = true;
 	Fog_GetColor (color);
 	fog.color[0] = color[0];
@@ -11051,20 +11080,25 @@ static void QRE_CustomWriteLevel (FILE *out, const char *level)
 	fog.color[2] = color[2];
 	fog.density = Fog_GetDensity ();
 
-	fprintf (out, "  fog:\n");
-	fprintf (out, "    color: %02x%02x%02x\n",
-	         (int)(CLAMP (0.0f, fog.color[0], 1.0f) * 255.0f + 0.5f) & 0xff,
-	         (int)(CLAMP (0.0f, fog.color[1], 1.0f) * 255.0f + 0.5f) & 0xff,
-	         (int)(CLAMP (0.0f, fog.color[2], 1.0f) * 255.0f + 0.5f) & 0xff);
-	fprintf (out, "    density: %.6g\n", fog.density);
-	fprintf (out, "    enabled: %s\n", Fog_Enabled () ? "true" : "false");
+	fputs ("  fog:\n", out);
+	q_snprintf (line, sizeof (line), "    color: %02x%02x%02x\n",
+	            (int)(CLAMP (0.0f, fog.color[0], 1.0f) * 255.0f + 0.5f) & 0xff,
+	            (int)(CLAMP (0.0f, fog.color[1], 1.0f) * 255.0f + 0.5f) & 0xff,
+	            (int)(CLAMP (0.0f, fog.color[2], 1.0f) * 255.0f + 0.5f) & 0xff);
+	fputs (line, out);
+	q_snprintf (line, sizeof (line), "    density: %.6g\n", fog.density);
+	fputs (line, out);
+	q_snprintf (line, sizeof (line), "    enabled: %s\n", Fog_Enabled () ? "true" : "false");
+	fputs (line, out);
 
 	if (count > 0)
 	{
-		fprintf (out, "  lights:\n");
+		fputs ("  lights:\n", out);
 		for (i = 0; i < count; i++)
 			RT_CustomLights_WriteEntry (out, &lights[i]);
 	}
+
+	QRE_CustomWriteLocalVolumes (out);
 }
 
 // Whether the lines indented under a just-read key form an emitter list. The
@@ -12017,6 +12051,8 @@ static void QRE_ResetAll (void)
 		RT_CustomLights_ChangeMap (cl.mapname);
 		Fog_NewMap ();
 		RT_CustomLights_ApplyFog ();
+		if (cl.worldmodel != NULL)
+			RT_UploadSkyVisibility ();
 	}
 	else
 	{

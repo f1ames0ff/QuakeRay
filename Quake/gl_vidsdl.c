@@ -32,6 +32,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cursor.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
+#include "rt_idtech8_policy.h"
 #include "rt_distortions.h"
 #include "qr_editor.h"
 #include "snd_eq.h"
@@ -172,33 +174,11 @@ atomic_uint32_t rt_end_task_running;
 	CVAR_DEF_T (rt_elight_threshold, "-1") \
     CVAR_DEF_T (rt_elight_radius, "0.01") \
     \
-	/* How far a light of the map itself is heard from where it stands, in metres. It is also the
-	   reach the top-up pass looks around a cluster with, so it bounds the lights a cluster takes
-	   beyond its own PVS. A setting of zero turns the pass off and falls back to the reach the
-	   moving lights are held to. */ \
+	/* How far a light of the map itself is heard from where it stands, in metres. */ \
 	CVAR_DEF_T (rt_light_reach_static, "25") \
-	/* Reach of a light of a moving entity, in metres: the distance it is promised not to reach
-	   past, and so the reason a torch or a flame reaches a few rooms instead of every list of
-	   the map. */ \
+	/* Reach of a light of a moving entity, in metres. */ \
 	CVAR_DEF_T (rt_light_reach_dynamic, "10") \
-	/* Kept only so old configs load without an unknown-cvar warning: the reaches are
-	   rt_light_reach_static and rt_light_reach_dynamic now. */ \
-	CVAR_DEF_T (rt_light_reach, "25") \
-	CVAR_DEF_T (rt_light_reach_max, "10") \
-	CVAR_DEF_T (rt_cluster_dlights, "1") \
-	/* 1 takes back only the slots of the lights that moved and hands them out again from where \
-	   those lights stand now: every other list of the scene keeps what the composition left, so \
-	   a moving lamp costs the lists by the rooms it covers rather than by the map. 0 keeps the \
-	   lists all or nothing, a light that moves takes every list of the scene with it, which is \
-	   what a lava ball was measured to cost. */ \
-	CVAR_DEF_T (rt_cluster_incremental, "1") \
 	CVAR_DEF_T (rt_particle_resolve_cache, "1") \
-	CVAR_DEF_T (rt_cluster_sampling, "1") \
-	CVAR_DEF_T (rt_cluster_assert, "0") \
-	/* A map's vis closes a liquid surface, and the cluster light lists are built from it, so a \
-	   light is also handed the clusters on the other side of the water that its reach covers. 0 \
-	   restores the historical lists, in which a lamp above a pool lit nothing under it. */ \
-	CVAR_DEF_T (rt_cluster_water_cross, "1") \
 	CVAR_DEF_T (rt_truelight, "1") \
 	CVAR_DEF_T (rt_materials_only, "0") \
 	CVAR_DEF_T (rt_light_styles, "1") \
@@ -495,16 +475,33 @@ CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	CVAR_DEF_T (rt_debugflags, "0") \
 	CVAR_DEF_T (rt_dtal_debug, "0") \
 	CVAR_DEF_T (rt_q2_depthgrad, "1") \
-	CVAR_DEF_T (rt_q2_lightstats, "1") \
 	CVAR_DEF_T (rt_reflrefr_earlyout, "1") \
 	CVAR_DEF_T (rt_nee_samples, "2") \
-	CVAR_DEF_T (rt_restir, "0") \
+	CVAR_DEF_T (rt_restir, "1") \
 	CVAR_DEF_T (rt_restir_candidates, "8") \
+	CVAR_DEF_T (rt_light_grid, "1") \
+	CVAR_DEF_T (rt_light_volume, "1") \
+	CVAR_DEF_T (rt_light_volume_weight, "0.25") \
+	CVAR_DEF_T (rt_light_volume_rays, "16") \
+	CVAR_DEF_T (rt_radiance_cache, "1") \
+	CVAR_DEF_T (rt_radiance_cache_age, "30") \
+	CVAR_DEF_T (rt_radiance_cache_split, "1") \
+	CVAR_DEF_T (rt_radiance_cache_cell, "10") \
+	CVAR_DEF_T (rt_radiance_cache_lod, "1024") \
+	CVAR_DEF_T (rt_restir_gi, "0") \
+	CVAR_DEF_T (rt_final_gather, "1") \
+	CVAR_DEF_T (rt_final_gather_quality, "0") \
+	CVAR_DEF_T (rt_ssdo, "1") \
+	CVAR_DEF_T (rt_ssdo_strength, "1.0") \
+	CVAR_DEF_T (rt_ssdo_radius, "18.0") \
+	CVAR_DEF_T (rt_async_compute, "1") \
+	CVAR_DEF_T (rt_transparency_froxel, "1") \
+	CVAR_DEF_T (rt_transparency_froxel_quality, "1") \
+	CVAR_DEF_T (rt_transparency_froxel_blend, "1") \
 	CVAR_DEF_T (rt_stats_panels, "0") \
 	CVAR_DEF_T (rt_stats_interval, "0.2") \
 	CVAR_DEF_T (rt_end_task_delay_ms, "0") \
 	CVAR_DEF_T (rt_worldcensus, "0") \
-	CVAR_DEF_T (rt_worldlights_stats, "0") \
 	CVAR_DEF_T (rt_particle_volume, "1") \
 	CVAR_DEF_T (rt_particle_volume_check, "0") \
 	CVAR_DEF_T (rt_worldclusters_grid, "1")
@@ -855,14 +852,6 @@ void RT_Bench_Start (void)
 	rt_bench_instanced_mesh_max = 0;
 	rt_bench_instanced_instance_sum = 0;
 	rt_bench_dyn_filter_count = 0;
-	rt_cluster_cache_hits = 0;
-	rt_cluster_cache_misses = 0;
-	rt_cluster_miss_set = 0;
-	rt_cluster_miss_move = 0;
-	rt_cluster_miss_other = 0;
-	rt_cluster_pub_skips = 0;
-	rt_cluster_pub_copies = 0;
-	rt_cluster_last_pub_mask = 0;
 	rt_particles_dropped = 0;
 	rt_particles_emit_culled = 0;
 	rt_particles_emit_faded = 0;
@@ -1326,22 +1315,6 @@ static void RT_Prof_PublishWindow (void *unused, unsigned frames, double elapsed
 	}
 	rt_prof_report.rendererSamples = rt_renderer_cpu_samples;
 
-	rt_prof_report.clusterCacheHits = rt_cluster_cache_hits;
-	rt_prof_report.clusterCacheMisses = rt_cluster_cache_misses;
-	rt_prof_report.clusterMissSet = rt_cluster_miss_set;
-	rt_prof_report.clusterMissMove = rt_cluster_miss_move;
-	rt_prof_report.clusterMissOther = rt_cluster_miss_other;
-	rt_prof_report.clusterDirty = rt_cluster_last_dirty;
-	rt_prof_report.clusterMoveFootprint = rt_cluster_last_move_footprint;
-	rt_prof_report.clusterGrants = rt_cluster_last_grants;
-	rt_prof_report.clusterDenied = rt_cluster_last_denied;
-	rt_prof_report.clusterGated = rt_cluster_last_gated;
-	rt_prof_report.clusterLights = rt_cluster_last_lights;
-	rt_prof_report.clusterAttempts = rt_cluster_last_attempts;
-	rt_prof_report.clusterDropped = rt_cluster_last_dropped;
-	rt_prof_report.clusterPublicationMask = rt_cluster_last_pub_mask;
-	rt_prof_report.clusterPublicationSkips = rt_cluster_pub_skips;
-	rt_prof_report.clusterPublicationCopies = rt_cluster_pub_copies;
 	rt_prof_report.particlesClassic = rt_particles_classic;
 	rt_prof_report.particlesFte = rt_particles_fte;
 	rt_prof_report.particlesVertices = rt_particles_vertices;
@@ -1383,14 +1356,6 @@ void RT_Prof_Update (void)
 
 	if (!rt_bench_active)
 	{
-		rt_cluster_cache_hits = 0;
-		rt_cluster_cache_misses = 0;
-		rt_cluster_miss_set = 0;
-		rt_cluster_miss_move = 0;
-		rt_cluster_miss_other = 0;
-		rt_cluster_pub_skips = 0;
-		rt_cluster_pub_copies = 0;
-		rt_cluster_last_pub_mask = 0;
 		rt_particles_dropped = 0;
 		rt_particles_emit_culled = 0;
 		rt_particles_emit_faded = 0;
@@ -1500,6 +1465,29 @@ static void RT_Bench_ReportLightShaftSettings (FILE *f)
 	RT_Bench_Setting (f, "rt_light_shafts_rays");
 }
 
+static void RT_Bench_ReportIdTech8Settings (FILE *f)
+{
+	RT_Bench_Setting (f, "rt_light_grid");
+	RT_Bench_Setting (f, "rt_light_volume");
+	RT_Bench_Setting (f, "rt_light_volume_weight");
+	RT_Bench_Setting (f, "rt_light_volume_rays");
+	RT_Bench_Setting (f, "rt_radiance_cache");
+	RT_Bench_Setting (f, "rt_radiance_cache_age");
+	RT_Bench_Setting (f, "rt_radiance_cache_split");
+	RT_Bench_Setting (f, "rt_radiance_cache_cell");
+	RT_Bench_Setting (f, "rt_radiance_cache_lod");
+	RT_Bench_Setting (f, "rt_restir_gi");
+	RT_Bench_Setting (f, "rt_final_gather");
+	RT_Bench_Setting (f, "rt_final_gather_quality");
+	RT_Bench_Setting (f, "rt_ssdo");
+	RT_Bench_Setting (f, "rt_ssdo_strength");
+	RT_Bench_Setting (f, "rt_ssdo_radius");
+	RT_Bench_Setting (f, "rt_async_compute");
+	RT_Bench_Setting (f, "rt_transparency_froxel");
+	RT_Bench_Setting (f, "rt_transparency_froxel_quality");
+	RT_Bench_Setting (f, "rt_transparency_froxel_blend");
+}
+
 qboolean RT_Bench_Report (const char *demo)
 {
 	RT_Prof_Lock ();
@@ -1530,11 +1518,6 @@ qboolean RT_Bench_Report (const char *demo)
 	double slotMax[RT_PROF_COUNT];
 	double hostSum[RT_HOST_SPEED_COUNT];
 	const int interrupted = rt_bench_interrupted;
-	const int clusterHits = rt_cluster_cache_hits;
-	const int clusterMisses = rt_cluster_cache_misses;
-	const int clusterSet = rt_cluster_miss_set;
-	const int clusterMove = rt_cluster_miss_move;
-	const int clusterOther = rt_cluster_miss_other;
 
 	memcpy (slotSum, rt_bench_sum, sizeof (slotSum));
 	memcpy (slotMax, rt_bench_max, sizeof (slotMax));
@@ -1624,10 +1607,6 @@ qboolean RT_Bench_Report (const char *demo)
 	for (int i = 0; i < RT_HOST_SPEED_COUNT; i++)
 		fprintf (f, "host.pass   %-17s avg_ms=%.2f\n", hostPasses[i], hostSum[i] / hostFrames);
 
-	fprintf (f, "cpu.cluster %-17s hits=%d misses=%d set=%d move=%d other=%d pubskips=%d pubcopies=%d\n", "lists",
-	         clusterHits, clusterMisses, clusterSet,
-	         clusterMove, clusterOther, rt_cluster_pub_skips, rt_cluster_pub_copies);
-
 	fprintf (f, "brush.covered surfaces_avg=%.1f models_avg=%.1f emissive_avg_ms=%.3f\n",
 	         (double)rt_bench_covered_surfaces_sum / frames,
 	         (double)rt_bench_covered_models_sum / frames,
@@ -1710,10 +1689,6 @@ qboolean RT_Bench_Report (const char *demo)
 	RT_Bench_Setting (f, "rt_dyn_blas_headroom");
 	RT_Bench_Setting (f, "rt_upload_trace");
 	RT_Bench_Setting (f, "rt_wmodel_lights_batch");
-	RT_Bench_Setting (f, "rt_cluster_incremental");
-	RT_Bench_Setting (f, "rt_cluster_sampling");
-	RT_Bench_Setting (f, "rt_cluster_water_cross");
-	RT_Bench_Setting (f, "rt_cluster_dlights");
 	RT_Bench_Setting (f, "rt_light_reach_static");
 	RT_Bench_Setting (f, "rt_light_reach_dynamic");
 	RT_Bench_Setting (f, "rt_light_styles");
@@ -1737,7 +1712,6 @@ qboolean RT_Bench_Report (const char *demo)
 	RT_Bench_Setting (f, "rt_dtal_lod");
 	RT_Bench_Setting (f, "rt_dtal_lod_start");
 	RT_Bench_Setting (f, "rt_dtal_lod_screen");
-	RT_Bench_Setting (f, "rt_q2_lightstats");
 	RT_Bench_Setting (f, "rt_shadowrays");
 	RT_Bench_Setting (f, "rt_sky_godrays");
 	RT_Bench_Setting (f, "rt_sky_godrays_intensity");
@@ -1768,6 +1742,7 @@ qboolean RT_Bench_Report (const char *demo)
 	RT_Bench_Setting (f, "rt_nee_samples");
 	RT_Bench_Setting (f, "rt_restir");
 	RT_Bench_Setting (f, "rt_restir_candidates");
+	RT_Bench_ReportIdTech8Settings (f);
 	RT_Bench_Setting (f, "rt_renderscale");
 	RT_Bench_Setting (f, "rt_upscale_fsr31");
 	RT_Bench_Setting (f, "rt_upscale_dlss");
@@ -1884,17 +1859,6 @@ const char *RT_ProfSlotName (int slot)
 		{ RT_PROF_ELIGHTS, "elights" },
 		{ RT_PROF_WMODEL_LIGHTS, "wmodel lights" },
 		{ RT_PROF_TELEPORTS, "teleports" },
-		{ RT_PROF_CLUSTERS, "clusters" },
-		{ RT_PROF_CLUSTERS_LISTS, "clust lists" },
-		{ RT_PROF_CLUSTERS_RESOLVE, "clust resolve" },
-		{ RT_PROF_CLUSTERS_VIS, "clust vis" },
-		{ RT_PROF_CLUSTERS_TOPUP, "clust topup" },
-		{ RT_PROF_CLUSTERS_MARK, "clust mark" },
-		{ RT_PROF_CLUSTERS_GRID, "clust grid" },
-		{ RT_PROF_CLUSTERS_FILL, "clust fill" },
-		{ RT_PROF_CLUSTERS_TAIL, "clust tail" },
-		{ RT_PROF_CLUSTERS_UPLOAD, "clust upload" },
-		{ RT_PROF_CLUSTERS_PUBLISH, "clust publish" },
 		{ RT_PROF_DRAWFRAME, "qrDrawFrame" },
 		{ RT_PROF_WAIT, "wait" },
 		{ RT_PROF_FRAME, "frame" },
@@ -1938,7 +1902,11 @@ void RT_StatsCapture (rt_stats_snapshot_t *snap)
 	snap->panels = CVAR_TO_UINT32 (rt_stats_panels);
 
 	if (vulkan_globals.instance != NULL)
+	{
 		snap->haveGpu = (qrGetFrameStatsEx (vulkan_globals.instance, &snap->gpu) == QR_SUCCESS);
+		snap->haveIdTech8Timings =
+			(qrGetIdTech8GpuTimings (vulkan_globals.instance, &snap->idTech8Timings) == QR_SUCCESS);
+	}
 
 	if (rt_prof_report.valid)
 	{
@@ -1949,11 +1917,106 @@ void RT_StatsCapture (rt_stats_snapshot_t *snap)
 	if (cl.worldmodel != NULL)
 	{
 		RT_WorldMapStats (&snap->world);
-		RT_WorldLightStats (&snap->world);
 		snap->haveWorld = true;
 	}
 }
 
+
+/*
+================
+rt_light_volume_local_add / _clear / _list
+
+The GPU irradiance volumes support eight hand-placed local 10^3 volumes on top of the six
+cascades. Positions and bounds stay in Quake units; qr_spatial_adapter converts to meters.
+================
+*/
+static void RT_LightVolumeLocalAdd_f (void)
+{
+	const int argc = Cmd_Argc ();
+	float     origin[3] = { r_origin[0], r_origin[1], r_origin[2] };
+	int       slot = RT_LIGHT_VOLUME_LOCAL_ERR_BOUNDS;
+
+	if (argc >= 7)
+	{
+		float half_extents[3];
+		origin[0] = (float)atof (Cmd_Argv (1));
+		origin[1] = (float)atof (Cmd_Argv (2));
+		origin[2] = (float)atof (Cmd_Argv (3));
+		half_extents[0] = (float)atof (Cmd_Argv (4));
+		half_extents[1] = (float)atof (Cmd_Argv (5));
+		half_extents[2] = (float)atof (Cmd_Argv (6));
+		slot = RT_LightVolumeLocalAddBox (origin, half_extents);
+	}
+	else if (argc == 5)
+	{
+		origin[0] = (float)atof (Cmd_Argv (1));
+		origin[1] = (float)atof (Cmd_Argv (2));
+		origin[2] = (float)atof (Cmd_Argv (3));
+		slot = RT_LightVolumeLocalAdd (origin, (float)atof (Cmd_Argv (4)));
+	}
+	else if (argc == 4)
+	{
+		const float half_extents[3] = {
+			(float)atof (Cmd_Argv (1)),
+			(float)atof (Cmd_Argv (2)),
+			(float)atof (Cmd_Argv (3)),
+		};
+		slot = RT_LightVolumeLocalAddBox (origin, half_extents);
+	}
+	else
+	{
+		const float bounds = (argc > 1) ? (float)atof (Cmd_Argv (1)) : 512.0f;
+		slot = RT_LightVolumeLocalAdd (origin, bounds);
+	}
+
+	if (slot == RT_LIGHT_VOLUME_LOCAL_ERR_BOUNDS)
+	{
+		Con_Printf ("rt_light_volume_local_add: bounds / half-extents must be greater than 0\n");
+		return;
+	}
+	if (slot == RT_LIGHT_VOLUME_LOCAL_ERR_FULL)
+	{
+		Con_Printf ("rt_light_volume_local_add: all %d slots are used; clear first\n",
+		            QR_LIGHT_VOLUME_MAX_LOCAL);
+		return;
+	}
+	if (slot < 0)
+	{
+		Con_Printf ("rt_light_volume_local_add: invalid origin\n");
+		return;
+	}
+
+	const rt_light_volume_local_t *volume = RT_LightVolumeLocalGet (slot);
+	Con_Printf ("rt_light_volume_local: slot %d at %.1f %.1f %.1f, half_extents %.1f %.1f %.1f\n",
+	            slot,
+	            volume->origin[0], volume->origin[1], volume->origin[2],
+	            volume->half_extents[0], volume->half_extents[1], volume->half_extents[2]);
+}
+
+static void RT_LightVolumeLocalClear_f (void)
+{
+	RT_LightVolumeLocalReset ();
+	Con_Printf ("rt_light_volume_local: cleared\n");
+}
+
+static void RT_LightVolumeLocalList_f (void)
+{
+	const int count = RT_LightVolumeLocalCount ();
+	if (count == 0)
+	{
+		Con_Printf ("rt_light_volume_local: no volumes\n");
+		return;
+	}
+
+	for (int i = 0; i < count; i++)
+	{
+		const rt_light_volume_local_t *volume = RT_LightVolumeLocalGet (i);
+		Con_Printf ("  %d: %.1f %.1f %.1f half_extents %.1f %.1f %.1f (bounds %.1f)\n", i,
+		            volume->origin[0], volume->origin[1], volume->origin[2],
+		            volume->half_extents[0], volume->half_extents[1], volume->half_extents[2],
+		            volume->bounds);
+	}
+}
 
 /*
 ================
@@ -2044,6 +2107,97 @@ static SDL_mutex         *rt_stats_dump_mutex;
 static rt_stats_dump_job_t rt_stats_dump_job;
 static qboolean           rt_stats_dump_busy;
 
+static void RT_StatsDumpCacheRays (FILE *f, const rt_stats_snapshot_t *snap)
+{
+	static const char *const names[3] = {"cache hit", "cache miss", "cache active"};
+	char                     line[96];
+
+	for (int i = 0; i < 3; i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.rays", names[i],
+		            snap->gpu.raysPerCategory[6 + i]);
+		fputs (line, f);
+	}
+}
+
+static void RT_StatsDumpGpuCounts (FILE *f, const rt_stats_snapshot_t *snap)
+{
+	static const char *const ray_names[5] = {"primary", "refl refr", "indirect", "shadow dir", "shadow ind"};
+	const uint32_t           other_calls =
+		snap->gpu.apiCalls - snap->gpu.apiCallsGeometry - snap->gpu.apiCallsRasterized - snap->gpu.apiCallsLights;
+	const struct
+	{
+		const char *label;
+		uint32_t    value;
+	} calls[5] = {
+		{"rg entry points", snap->gpu.apiCalls},
+		{"geometry", snap->gpu.apiCallsGeometry},
+		{"raster", snap->gpu.apiCallsRasterized},
+		{"lights", snap->gpu.apiCallsLights},
+		{"other", other_calls},
+	};
+	char line[96];
+
+	q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.rays", "total", snap->gpu.raysTotal);
+	fputs (line, f);
+	for (int i = 0; i < 5; i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.rays", ray_names[i], snap->gpu.raysPerCategory[i]);
+		fputs (line, f);
+	}
+	RT_StatsDumpCacheRays (f, snap);
+	for (size_t i = 0; i < countof (calls); i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.calls", calls[i].label, calls[i].value);
+		fputs (line, f);
+	}
+}
+
+static void RT_StatsDumpIdTech8 (FILE *f, const rt_stats_snapshot_t *snap)
+{
+	if (!snap->haveIdTech8Timings)
+		return;
+
+	const QrIdTech8GpuTimings *t = &snap->idTech8Timings;
+	char line[128];
+
+	q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.idtech8", "async compute", t->asyncComputeActive);
+	fputs (line, f);
+	q_snprintf (line, sizeof (line), "%-11s %-17s %.2f\n", "gpu.idtech8", "fb vram mib",
+	            (double)t->framebufferAllocatedBytes / (1024.0 * 1024.0));
+	fputs (line, f);
+	if (!t->valid)
+		return;
+
+	const struct
+	{
+		const char *label;
+		float       ms;
+	} entries[] = {
+		{ "light grid", t->lightGridMs },
+		{ "lv trace", t->lightVolumeTraceMs },
+		{ "lv shade", t->lightVolumeShadeMs },
+		{ "lv integrate", t->lightVolumeIntegrateMs },
+		{ "wrc warmup", t->wrcWarmupMs },
+		{ "final gather", t->finalGatherMs },
+		{ "gi denoise", t->giDenoiseMs },
+		{ "gi upscale", t->giUpscaleMs },
+		{ "spec hiz", t->indSpecHiZMs },
+		{ "spec trace", t->indSpecTraceMs },
+		{ "spec upscale", t->indSpecUpscaleMs },
+		{ "ssdo trace", t->ssdoTraceMs },
+		{ "ssdo denoise", t->ssdoDenoiseMs },
+		{ "froxels", t->froxelsMs },
+		{ "direct restir", t->directRestirMs },
+		{ "compose", t->streamlinedComposeMs },
+	};
+	for (size_t i = 0; i < countof (entries); i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %.3f\n", "gpu.idtech8", entries[i].label, entries[i].ms);
+		fputs (line, f);
+	}
+}
+
 static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 {
 	const rt_stats_snapshot_t *snap = &job->snap;
@@ -2061,18 +2215,8 @@ static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 		else
 			fprintf (f, "%-11s %-17s %s\n", "gpu.pass", "timings", "unavailable, the GPU timer queries did not run");
 
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "total", snap->gpu.raysTotal);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "primary", snap->gpu.raysPerCategory[0]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "refl refr", snap->gpu.raysPerCategory[1]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "indirect", snap->gpu.raysPerCategory[2]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "shadow dir", snap->gpu.raysPerCategory[3]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "shadow ind", snap->gpu.raysPerCategory[4]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "rg entry points", snap->gpu.apiCalls);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "geometry", snap->gpu.apiCallsGeometry);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "raster", snap->gpu.apiCallsRasterized);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "lights", snap->gpu.apiCallsLights);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "other",
-			snap->gpu.apiCalls - snap->gpu.apiCallsGeometry - snap->gpu.apiCallsRasterized - snap->gpu.apiCallsLights);
+		RT_StatsDumpIdTech8 (f, snap);
+		RT_StatsDumpGpuCounts (f, snap);
 	}
 	else
 	{
@@ -2084,21 +2228,12 @@ static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 	if (snap->haveWorld)
 	{
 		fprintf (f, "%-11s %-17s %d\n", "world", "clusters", snap->world.clusters);
-		fprintf (f, "%-11s %-17s %d\n", "world", "without row", snap->world.clustersWithoutRow);
-		fprintf (f, "%-11s %-17s %d\n", "world", "pvs row bytes", snap->world.rowBytes);
-		fprintf (f, "%-11s %-17s %d\n", "world", "visdata bytes", snap->world.visdataBytes);
 		fprintf (f, "%-11s %-17s %d\n", "world", "sun tracing", snap->world.skyTracing);
 		fprintf (f, "%-11s %-17s %d\n", "world", "sky holding", snap->world.skyHolding);
 		fprintf (f, "%-11s %-17s %dx%dx%d\n", "world", "volume dims", snap->world.volumeDims[0],
 			snap->world.volumeDims[1], snap->world.volumeDims[2]);
 		fprintf (f, "%-11s %-17s %d\n", "world", "volume texels", snap->world.volumeTexels);
 		fprintf (f, "%-11s %-17s %d\n", "world", "volume empty", snap->world.volumeEmpty);
-		fprintf (f, "%-11s %-17s %d\n", "world", "lights", snap->world.lightsRegistered);
-		fprintf (f, "%-11s %-17s %d\n", "world", "lights dropped", snap->world.lightsDropped);
-		fprintf (f, "%-11s %-17s %d\n", "world", "slots granted", snap->world.slotsGranted);
-		fprintf (f, "%-11s %-17s %d\n", "world", "slots denied", snap->world.slotsDenied);
-		fprintf (f, "%-11s %-17s %d / %d / %d\n", "world", "demand", snap->world.demandMax,
-			snap->world.demandMedian, snap->world.demandP95);
 	}
 	else
 	{
@@ -2127,21 +2262,6 @@ static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 			for (i = 0; i < QR_CPU_PASS_COUNT; i++)
 				fprintf (f, "%-11s %-17s avg_ms=%.3f max_ms=%.3f\n", "cpu.draw", qrGetCpuPassName (i),
 				         snap->profile.rendererAverageMs[i], snap->profile.rendererMaxMs[i]);
-
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "cache hits", snap->profile.clusterCacheHits);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "cache misses", snap->profile.clusterCacheMisses);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "miss set", snap->profile.clusterMissSet);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "miss move", snap->profile.clusterMissMove);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "miss other", snap->profile.clusterMissOther);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "grants", snap->profile.clusterGrants);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "denied", snap->profile.clusterDenied);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "gated", snap->profile.clusterGated);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "lights", snap->profile.clusterLights);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "lights add", snap->profile.clusterAttempts);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "lights drop", snap->profile.clusterDropped);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "pub skips", snap->profile.clusterPublicationSkips);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "pub copies", snap->profile.clusterPublicationCopies);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "pub mask", snap->profile.clusterPublicationMask);
 	}
 	else
 	{
@@ -2286,6 +2406,21 @@ static void RT_StatsRecordField (FILE *f, int *first)
 	*first = 0;
 }
 
+static void RT_StatsRecordCacheRays (FILE *f, const rt_stats_snapshot_t *snap, int *first)
+{
+	char buf[32];
+
+	for (int idx = 6; idx <= 8; idx++)
+	{
+		RT_StatsRecordField (f, first);
+		if (snap->haveGpu)
+		{
+			q_snprintf (buf, sizeof (buf), "%u", snap->gpu.raysPerCategory[idx]);
+			fputs (buf, f);
+		}
+	}
+}
+
 static void RT_StatsRecordWrite (FILE *f, const rt_stats_record_job_t *job)
 {
 	char name[64];
@@ -2315,16 +2450,13 @@ static void RT_StatsRecordWrite (FILE *f, const rt_stats_record_job_t *job)
 		fprintf (f, ",cpu.draw.%s_avg_ms,cpu.draw.%s_max_ms", name, name);
 	}
 
-	fputs (",clust_cache_hits,clust_cache_misses,clust_miss_set,clust_miss_move,clust_miss_other,"
-	       "clust_grants,clust_denied,clust_gated,clust_lights,clust_attempts,clust_dropped,"
-	       "clust_dirty_max,clust_move_footprint,clust_pub_mask,clust_pub_skips,clust_pub_copies",
-	       f);
 	fputs (",rays_total,rays_primary,rays_refl_refr,rays_indirect,rays_shadow_dir,rays_shadow_ind,calls,calls_geometry,calls_raster,calls_lights,calls_other,rays_particle,"
 	       "particles_classic,particles_fte,particles_vertices,particles_smoke,particles_dropped,"
 	       "fte_convert_bytes,particle_upload_bytes,particles_cache_hits,particles_cache_misses,"
 	       "particles_cache_avg_ns,raster_upload_bytes,raster_upload_dropped_batches,"
 	       "cpu.window_id,cpu.window_frames,cpu.renderer_samples,particles_emit_culled,particles_emit_faded,"
-	       "particles_volume_samples,particles_volume_mismatch,particles_volume_lost,particles_volume_extra\n", f);
+	       "particles_volume_samples,particles_volume_mismatch,particles_volume_lost,particles_volume_extra,"
+	       "rays_cache_hit,rays_cache_miss,rays_cache_active\n", f);
 
 	for (i = 0; i < job->count; i++)
 	{
@@ -2388,39 +2520,6 @@ static void RT_StatsRecordWrite (FILE *f, const rt_stats_record_job_t *job)
 			if (snap->haveProfile && rep->rendererSamples > 0)
 				fprintf (f, "%.3f", rep->rendererMaxMs[j]);
 		}
-
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterCacheHits);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterCacheMisses);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterMissSet);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterMissMove);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterMissOther);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterGrants);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterDenied);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterGated);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterLights);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterAttempts);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterDropped);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterDirty);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterMoveFootprint);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterPublicationMask);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterPublicationSkips);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterPublicationCopies);
 
 		RT_StatsRecordField (f, &first);
 		if (snap->haveGpu) fprintf (f, "%u", snap->gpu.raysTotal);
@@ -2495,6 +2594,7 @@ static void RT_StatsRecordWrite (FILE *f, const rt_stats_record_job_t *job)
 		if (snap->haveProfile) fprintf (f, "%llu", (unsigned long long)rep->volumeVerifyLost);
 		RT_StatsRecordField (f, &first);
 		if (snap->haveProfile) fprintf (f, "%llu", (unsigned long long)rep->volumeVerifyExtra);
+		RT_StatsRecordCacheRays (f, snap, &first);
 
 		fputc ('\n', f);
 	}
@@ -2698,7 +2798,7 @@ void RT_LightReportDump_f (void)
 		stamp[0] = 0;
 
 	fprintf (f, "# rt_light_report_dump %s\n", stamp);
-	RT_ClusterLightDumpHeader (f);
+	RT_LightReportDumpHeader (f);
 
 	// Mirror every report line into the file in addition to the console.
 	rt_light_report_file = f;
@@ -3728,8 +3828,11 @@ static void GL_InitInstance (void)
 
 	Cmd_AddCommand ("rt_pfnreloadshaders", RT_ReloadShaders);
 	Cmd_AddCommand ("rt_light_report", RT_LightReport_f);
+	Cmd_AddCommand ("rt_light_grid_report", RT_LightGridReport_f);
+	Cmd_AddCommand ("rt_light_volume_local_add", RT_LightVolumeLocalAdd_f);
+	Cmd_AddCommand ("rt_light_volume_local_clear", RT_LightVolumeLocalClear_f);
+	Cmd_AddCommand ("rt_light_volume_local_list", RT_LightVolumeLocalList_f);
 	Cmd_AddCommand ("rt_light_report_dump", RT_LightReportDump_f);
-	Cmd_AddCommand ("rt_cluster_lists", RT_ClusterLists_f);
 	Cmd_AddCommand ("rt_dtal_rebuild", RT_DtalRebuild_f);
 	Cmd_AddCommand ("dlightspot", RT_DlightSpot_f);
 	Cmd_AddCommand ("fog", RT_Fog_Cmd);
@@ -4595,6 +4698,31 @@ static float VID_EffectiveRayLength (void)
 	return q_max (10000.0f, diag * 2.5f);
 }
 
+static void RT_FillIdTech8Illumination (QrDrawFrameIlluminationParams *p)
+{
+	p->idTech8Configured = QR_TRUE;
+	p->lightGridEnabled = CVAR_TO_BOOL (rt_light_grid) ? 1u : 0u;
+	p->lightVolumeEnabled = CVAR_TO_BOOL (rt_light_volume) ? 1u : 0u;
+	p->lightVolumeWeight = CLAMP (0.0f, CVAR_TO_FLOAT (rt_light_volume_weight), 1.0f);
+	p->lightVolumeRays = (uint32_t)CLAMP (16.0f, CVAR_TO_FLOAT (rt_light_volume_rays), 64.0f);
+	RT_LightVolumeLocalFill (p);
+	p->radianceCacheEnabled = CVAR_TO_BOOL (rt_radiance_cache) ? 1u : 0u;
+	p->radianceCacheCellSize = CLAMP (1.0f, CVAR_TO_FLOAT (rt_radiance_cache_cell), 256.0f);
+	p->radianceCacheLodDistance = CLAMP (64.0f, CVAR_TO_FLOAT (rt_radiance_cache_lod), 65536.0f);
+	p->radianceCacheAge = CLAMP (0.0f, CVAR_TO_FLOAT (rt_radiance_cache_age), 600.0f);
+	p->radianceCacheSplitEnabled = CVAR_TO_BOOL (rt_radiance_cache_split) ? 1u : 0u;
+	p->restirGiEnabled = CVAR_TO_BOOL (rt_restir_gi) ? 1u : 0u;
+	p->finalGatherEnabled = CVAR_TO_BOOL (rt_final_gather) ? 1u : 0u;
+	p->finalGatherQuality = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_final_gather_quality), 1);
+	p->ssdoEnabled = CVAR_TO_BOOL (rt_ssdo) ? 1u : 0u;
+	p->ssdoStrength = CLAMP (0.0f, CVAR_TO_FLOAT (rt_ssdo_strength), 4.0f);
+	p->ssdoRadius = CLAMP (0.0f, CVAR_TO_FLOAT (rt_ssdo_radius), 128.0f);
+	p->asyncComputeEnabled = CVAR_TO_BOOL (rt_async_compute) ? 1u : 0u;
+	p->transparencyFroxelEnabled = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_transparency_froxel), 2);
+	p->transparencyFroxelQuality = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_transparency_froxel_quality), 2);
+	p->transparencyFroxelBlend = CLAMP (0.0f, CVAR_TO_FLOAT (rt_transparency_froxel_blend), 1.0f);
+}
+
 static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 {
 	const QrExtent2D winsize = {.width = vid.width, .height = vid.height};
@@ -4603,9 +4731,6 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	QrDrawFrameRenderResolutionParams resolution_params = {0};
 	ResolutionToQray (&resolution_params, winsize);
 	UpscaleCvarsToQray (&resolution_params);
-
-	const float q2_lightstats_value = CVAR_TO_FLOAT (rt_q2_lightstats);
-	const uint32_t q2_lightstats_mode = (q2_lightstats_value < 0.0f || q2_lightstats_value > 4.0f) ? 1u : (uint32_t)q2_lightstats_value;
 
 	// Single- vs double-sample NEE in the direct pass. The estimator divides by
 	// the count, so both values are unbiased; the range cannot go above 2 because
@@ -4629,7 +4754,6 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.specularSensitivityToChange = CVAR_TO_FLOAT (rt_sensit_spec),
 		.polygonalLightSpotlightFactor = 2.0f,
 		.q2DepthGradMode = CVAR_TO_UINT32 (rt_q2_depthgrad) != 0,
-		.q2LightStatsMode = q2_lightstats_mode,
 		.reflRefrEarlyOut = CVAR_TO_BOOL (rt_reflrefr_earlyout),
 		.neeLightSamples = nee_samples,
 		.restirEnabled = CVAR_TO_BOOL (rt_restir) ? 1u : 0u,
@@ -4648,6 +4772,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.fixedAlbedo = CVAR_TO_BOOL (rt_no_textures) ? 2.0f : 0.0f,
 		.lightUniqueIdIgnoreFirstPersonViewerShadows = NULL,
 	};
+	RT_FillIdTech8Illumination (&illum_params);
 
 	QrDrawFrameBloomParams bloom_params = {
 		.bloomIntensity = 0.0f,
@@ -4736,7 +4861,6 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	else
 	{
 		VectorCopy (skyflatcolor, sky_base_color);
-		VectorScale (sky_base_color, skyBrightness, sky_base_color);
 	}
 
 	if (materials_only)
@@ -5325,12 +5449,6 @@ static void RT_WorldCensusChanged_f (cvar_t *var)
 	RT_WorldCensus ();
 }
 
-static void RT_WorldLightsStatsChanged_f (cvar_t *var)
-{
-	(void)var;
-	RT_UploadWorldLights ();
-}
-
 static QrFogVolume rt_fog_volumes[QR_MAX_FOG_VOLUMES];
 
 static void RT_Fog_ParsePoint (const char *s, float *out)
@@ -5525,17 +5643,12 @@ void VID_Init (void)
 
 		RT_LockCvar (&rt_enable_pvs);
 		RT_LockCvar (&rt_nee_samples);
-		RT_LockCvar (&rt_restir);
-		RT_LockCvar (&rt_restir_candidates);
+		/* Keep rt_restir and rt_restir_candidates unlocked so A/B benchmark configs can toggle them. */
 		RT_LockCvar (&rt_reflrefr_depth);
 
 		Cvar_RegisterVariable (&rt_upload_trace);
 
-		/* Read-only: the incremental composition is the only mode the renderer selects. The
-		   legacy non-incremental path (0) composes every list of the scene on every frame, and
-		   the light a scene keeps was measured to flicker in it; an engine-side Cvar_SetROM is
-		   the only way to select it. A saved 0 in a configuration is ignored. */
-		rt_cluster_incremental.flags |= CVAR_ROM;
+		/* Legacy cluster list toggles are unlocked and default OFF while id Tech 8 Light Grid is active. */
 
 		Cvar_SetROM ("rt_globallight_mult", "10");
 
@@ -5580,7 +5693,6 @@ void VID_Init (void)
 	Cvar_SetCallback (&rt_dtal_lod_screen, RT_DtalLodChanged_f);
 	Cvar_SetCallback (&rt_dtal_lod_maxbands, RT_DtalLodChanged_f);
 	Cvar_SetCallback (&rt_worldcensus, RT_WorldCensusChanged_f);
-	Cvar_SetCallback (&rt_worldlights_stats, RT_WorldLightsStatsChanged_f);
 
 	Cmd_AddCommand ("vid_unlock", VID_Unlock);     // johnfitz
 	Cmd_AddCommand ("vid_restart", VID_Restart_f); // johnfitz

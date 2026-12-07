@@ -28,7 +28,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 extern cvar_t rt_model_metal, rt_model_rough;
 extern cvar_t rt_dlight_intensity, rt_dlight_radius;
-extern cvar_t rt_cluster_dlights;
 
 /*
 ================

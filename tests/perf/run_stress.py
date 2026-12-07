@@ -84,7 +84,6 @@ MEDIUM_PROFILE_SETTINGS = (
     "rt_renderscale=0",
     "rt_upscale_dlss=0",
     "rt_dtal_lod=0",
-    "rt_q2_lightstats=1",
 )
 
 
@@ -182,7 +181,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--override", action="append", default=[], help="Extra console override line (repeatable)")
     parser.add_argument("--expected-vsync", type=int, choices=(1, 2, 3), default=1)
     parser.add_argument("--expected-max-frame-latency", type=int, choices=(1,), default=1)
-    parser.add_argument("--expected-restir", type=int, choices=(0, 1), default=0)
+    parser.add_argument("--expected-restir", type=int, choices=(0, 1), default=1)
     parser.add_argument("--stats-level", type=int, choices=(0, 1, 2, 3), default=0)
     parser.add_argument("--no-sound", action="store_true")
     parser.add_argument("--enable-stats-after-warmup", action="store_true")

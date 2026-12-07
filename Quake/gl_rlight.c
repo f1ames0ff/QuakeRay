@@ -277,10 +277,7 @@ extern cvar_t rt_poi_trigger, rt_poi_func, rt_poi_weapon, rt_poi_pwrup, rt_poi_a
 extern cvar_t rt_poi_distthresh, rt_poi_distthresh_super;
 extern cvar_t rt_light_reach_static;
 extern cvar_t rt_light_reach_dynamic;
-extern cvar_t rt_cluster_incremental;
-extern cvar_t rt_cluster_sampling;
-extern cvar_t rt_cluster_assert;
-extern cvar_t rt_cluster_water_cross;
+extern cvar_t rt_light_grid;
 extern cvar_t rt_light_report_filter;
 
 
@@ -941,105 +938,29 @@ void RT_UploadAllElights ()
 	}
 }
 
-#define RT_CLUSTER_MAX_LIGHTS    QR_CLUSTER_MAX_REGISTERED_LIGHTS
+#define RT_LIGHT_GRID_MAX_LIGHTS    QR_MAX_REGISTERED_LIGHTS
+#define RT_LIGHT_GRID_UID_HINTS     4096
 
-typedef struct rt_cluster_light_s
+static uint64_t rt_grid_reach_uids[RT_LIGHT_GRID_MAX_LIGHTS];
+static float    rt_grid_reach_values[RT_LIGHT_GRID_MAX_LIGHTS];
+static int      rt_grid_reach_count;
+static uint16_t rt_grid_uid_hint[RT_LIGHT_GRID_UID_HINTS];
+
+static uint32_t RT_GridUidHint (uint64_t uniqueID)
 {
-	uint64_t uniqueID;
-	vec3_t   origin;
-	float    reach;   /* Quake units, zero when the light states no reach of its own */
-	float    radius;  /* Source bounds radius, zero for point-like sources */
-	float    power;   /* Estimated radiance power, used to rank the fast and overflow sets */
-	uint32_t cluster_count;
-	uint32_t clusters[QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS];
-} rt_cluster_light_t;
-
-static rt_cluster_light_t rt_cluster_lights[RT_CLUSTER_MAX_LIGHTS];
-static int rt_cluster_light_count;
-
-/* The cluster list a light travels with when it also has to carry the water: pass one walks
-   only the clusters named here, so the light's own cluster is the first entry and the clusters
-   of the other side of the water follow. One row per registered light. */
-static uint32_t *rt_cluster_source_clusters;
-static qboolean rt_cluster_dropped_warned;
-
-/* Slot a light's id was last registered at; the id comparison is what validates it. */
-#define RT_CLUSTER_UID_HINTS 4096
-static uint16_t rt_cluster_uid_hint[RT_CLUSTER_UID_HINTS];
-
-static uint32_t RT_ClusterUidHint (uint64_t uniqueID)
-{
-	return (uint32_t) ((uniqueID * 0x9E3779B97F4A7C15ull) >> 52) & (RT_CLUSTER_UID_HINTS - 1);
+	return (uint32_t) ((uniqueID * 0x9E3779B97F4A7C15ull) >> 52) & (RT_LIGHT_GRID_UID_HINTS - 1);
 }
 
-typedef struct rt_light_diag_s
-{
-	uint64_t uniqueID;
-	vec3_t   origin;
-	qboolean resolved;
-	int      granted;
-	int      denied;
-} rt_light_diag_t;
-
-static rt_light_diag_t rt_light_diag[RT_CLUSTER_MAX_LIGHTS];
-
-static int rt_light_diag_count;
-static int rt_light_diag_unresolved;
-static int rt_light_diag_granted;
-static int rt_light_diag_denied;
-
-static vec3_t rt_cluster_vieworg;
-
-/* Mirror of the renderer's accounting, refreshed after every upload: the composition lives there
-   now, and these counters are the only numbers the host still has on it. */
-int rt_cluster_cache_hits;    /* frames that found the light set unchanged and reused the lists */
-int rt_cluster_cache_misses;  /* frames that composed the lists again */
-int rt_cluster_pub_skips;
-int rt_cluster_pub_copies;
-int rt_cluster_last_pub_mask;
-int rt_cluster_miss_set;      /* compositions set off by lights appearing or disappearing */
-int rt_cluster_miss_move;     /* compositions set off by lights that moved, changed their reach,
-                                 or resolved into a different leaf */
-int rt_cluster_miss_other;    /* compositions with neither of those: a new map, a new top-up
-                                 reach, or a frame the incremental path turned down */
-int rt_cluster_last_grants;   /* (light, cluster) pairs the last composition granted */
-int rt_cluster_last_denied;   /* pairs it refused because the cluster had filled its slots */
-int rt_cluster_last_gated;    /* pairs it left out because the cluster stood beyond the light's reach */
-int rt_cluster_reg_attempts;  /* RT_ClusterLightAdd calls of the frame */
-int rt_cluster_reg_dropped;   /* additions refused by RT_CLUSTER_MAX_LIGHTS */
-int rt_cluster_last_lights;   /* lights in the registry of the last frame that uploaded */
-int rt_cluster_last_attempts; /* additions that frame attempted */
-int rt_cluster_last_dropped;  /* additions that frame lost to the cap */
-int rt_cluster_last_dirty;
-int rt_cluster_last_move_footprint;
-
-int rt_cluster_demand_max;        /* most accepted candidates a cluster held before ranking */
-int rt_cluster_demand_median;     /* median of the per-cluster candidate counts */
-int rt_cluster_demand_p95;        /* 95th percentile of the per-cluster candidate counts */
-int rt_cluster_tail_entries;      /* overflow entries published */
-int rt_cluster_tail_clusters;     /* clusters with a non-empty overflow tail */
-int rt_cluster_tail_budget;       /* clusters whose tail did not fit the published budget */
-int rt_cluster_full;
-int rt_cluster_tail_dropped;
-
 static rt_light_budget_t rt_light_budget;
+static SDL_mutex *rt_light_reg_mutex;
 
-static SDL_mutex *rt_cluster_reg_mutex;
-
-void RT_ClusterLightListsReset (void)
+void RT_LightGridReachReset (void)
 {
-	if (rt_cluster_reg_mutex == NULL)
-		rt_cluster_reg_mutex = SDL_CreateMutex ();
+	if (rt_light_reg_mutex == NULL)
+		rt_light_reg_mutex = SDL_CreateMutex ();
 
-	rt_cluster_light_count = 0;
-	rt_light_diag_count = 0;
-	rt_light_diag_unresolved = 0;
-	rt_light_diag_granted = 0;
-	rt_light_diag_denied = 0;
-	rt_cluster_reg_attempts = 0;
-	rt_cluster_reg_dropped = 0;
+	rt_grid_reach_count = 0;
 	RT_LightBudgetInit (&rt_light_budget);
-	VectorCopy (r_refdef.vieworg, rt_cluster_vieworg);
 }
 
 int RT_LightBudgetAvailable (void)
@@ -1051,78 +972,62 @@ qboolean RT_LightBudgetTake (int count)
 {
 	qboolean taken;
 
-	if (rt_cluster_reg_mutex == NULL)
-		rt_cluster_reg_mutex = SDL_CreateMutex ();
+	if (rt_light_reg_mutex == NULL)
+		rt_light_reg_mutex = SDL_CreateMutex ();
 
-	SDL_LockMutex (rt_cluster_reg_mutex);
-
+	SDL_LockMutex (rt_light_reg_mutex);
 	taken = RT_LightBudgetClaim (&rt_light_budget, count) != 0;
-
-	SDL_UnlockMutex (rt_cluster_reg_mutex);
+	SDL_UnlockMutex (rt_light_reg_mutex);
 
 	return taken;
 }
 
-/* The reach a light of a moving entity is registered with, from rt_light_reach_dynamic: the
-   distance the host promises such a light does not reach past, in Quake units. A light that moves
-   is what makes the lists rebuild, so this is what keeps one entity from reaching every list of
-   the map. */
-float RT_ClusterLightReach (void)
+void RT_LightBudgetRelease (int count)
+{
+	if (count <= 0)
+		return;
+
+	if (rt_light_reg_mutex == NULL)
+		rt_light_reg_mutex = SDL_CreateMutex ();
+
+	SDL_LockMutex (rt_light_reg_mutex);
+	RT_LightBudgetRefund (&rt_light_budget, count);
+	SDL_UnlockMutex (rt_light_reg_mutex);
+}
+
+float RT_LightReachDynamic (void)
 {
 	return METRIC_TO_QUAKEUNIT (CVAR_TO_FLOAT (rt_light_reach_dynamic));
 }
 
-/* The reach a light of the map itself is registered with, from rt_light_reach_static: how far a
-   light that stands where it stands is heard, in Quake units. The leaf it resolved into is where
-   its list starts, but the PVS of that leaf is what the doorways of the map make wide, and a
-   light held to the PVS alone fills the lists of every area it merely sees into, where the lights
-   that do stand there are the ones pushed out of them. It also has to be the reach the incremental
-   pass gates with, so that a light's list comes out the same whether it was composed or moved.
-   A setting of zero turns the top-up pass off and is no reach at all, so it falls back to the cap
-   the moving lights are held to instead of handing the light the whole row. */
-float RT_ClusterLightReachStatic (void)
+float RT_LightReachStatic (void)
 {
 	const float reach = CVAR_TO_FLOAT (rt_light_reach_static);
 
 	return METRIC_TO_QUAKEUNIT ((reach > 0.0f) ? reach : CVAR_TO_FLOAT (rt_light_reach_dynamic));
 }
 
-void RT_ClusterLightAddMulti (uint64_t uniqueID, const vec3_t origin, float reach, float radius,
-                              const uint32_t *clusters, uint32_t clusterCount, float power)
+void RT_LightGridReachAdd (uint64_t uniqueID, float reach)
 {
-	if (rt_cluster_reg_mutex != NULL)
-		SDL_LockMutex (rt_cluster_reg_mutex);
+	if (rt_light_reg_mutex != NULL)
+		SDL_LockMutex (rt_light_reg_mutex);
 
-	rt_cluster_reg_attempts++;
-
-	if (clusters == NULL)
-		clusterCount = 0;
-	else if (clusterCount > QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS)
-		clusterCount = QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS;
-
-	/* A light that registers twice in one frame keeps its slot, but not the position or the
-	   reach it was first seen at: a flame that is drawn by two passes, or a light that the
-	   frame registers again after it moved, must be handed to the lists where it stands now. */
-	/* The slot only says where to look; the comparison below says whether to trust it. An
-	   update of a light the frame already holds is resolved before the entry budget is
-	   consumed, so a full registry still refreshes the lights it knows. */
-	const uint32_t hint = RT_ClusterUidHint (uniqueID);
-
+	const uint32_t hint = RT_GridUidHint (uniqueID);
 	int index = -1;
 
-	if (rt_cluster_uid_hint[hint] < rt_cluster_light_count &&
-	    rt_cluster_lights[rt_cluster_uid_hint[hint]].uniqueID == uniqueID)
+	if (rt_grid_uid_hint[hint] < rt_grid_reach_count &&
+	    rt_grid_reach_uids[rt_grid_uid_hint[hint]] == uniqueID)
 	{
-		index = rt_cluster_uid_hint[hint];
+		index = rt_grid_uid_hint[hint];
 	}
 	else
 	{
-		for (int i = 0; i < rt_cluster_light_count; i++)
+		for (int i = 0; i < rt_grid_reach_count; i++)
 		{
-			if (rt_cluster_lights[i].uniqueID == uniqueID)
+			if (rt_grid_reach_uids[i] == uniqueID)
 			{
 				index = i;
-				rt_cluster_uid_hint[hint] = (uint16_t) i;
+				rt_grid_uid_hint[hint] = (uint16_t)i;
 				break;
 			}
 		}
@@ -1130,61 +1035,45 @@ void RT_ClusterLightAddMulti (uint64_t uniqueID, const vec3_t origin, float reac
 
 	if (index < 0)
 	{
-		if (rt_cluster_light_count >= RT_CLUSTER_MAX_LIGHTS)
+		if (rt_grid_reach_count >= RT_LIGHT_GRID_MAX_LIGHTS)
 		{
-			rt_cluster_reg_dropped++;
-
-			if (!rt_cluster_dropped_warned)
-			{
-				Con_DWarning ("RT: light count exceeded RT_CLUSTER_MAX_LIGHTS (%i), "
-					"some lights will not be sampled by the RT renderer.\n",
-					RT_CLUSTER_MAX_LIGHTS);
-				rt_cluster_dropped_warned = true;
-			}
-
-			if (rt_cluster_reg_mutex != NULL)
-				SDL_UnlockMutex (rt_cluster_reg_mutex);
+			if (rt_light_reg_mutex != NULL)
+				SDL_UnlockMutex (rt_light_reg_mutex);
 			return;
 		}
 
-		rt_cluster_uid_hint[hint] = (uint16_t) rt_cluster_light_count;
-		index = rt_cluster_light_count;
-		rt_cluster_light_count++;
-
-		rt_light_diag[index].uniqueID = uniqueID;
-		rt_light_diag[index].resolved = false;
-		rt_light_diag[index].granted = 0;
-		rt_light_diag[index].denied = 0;
-		rt_light_diag_count = rt_cluster_light_count;
+		rt_grid_uid_hint[hint] = (uint16_t)rt_grid_reach_count;
+		index = rt_grid_reach_count++;
+		rt_grid_reach_uids[index] = uniqueID;
 	}
 
-	rt_cluster_lights[index].uniqueID = uniqueID;
-	VectorCopy (origin, rt_cluster_lights[index].origin);
-	rt_cluster_lights[index].reach = reach;
-	rt_cluster_lights[index].radius = radius;
-	rt_cluster_lights[index].power = (isfinite (power) && power > 0.0f) ? power : 0.0f;
-	rt_cluster_lights[index].cluster_count = clusterCount;
+	rt_grid_reach_values[index] = reach;
 
-	for (uint32_t k = 0; k < clusterCount; k++)
-		rt_cluster_lights[index].clusters[k] = clusters[k];
-
-	VectorCopy (origin, rt_light_diag[index].origin);
-
-	if (rt_cluster_reg_mutex != NULL)
-		SDL_UnlockMutex (rt_cluster_reg_mutex);
+	if (rt_light_reg_mutex != NULL)
+		SDL_UnlockMutex (rt_light_reg_mutex);
 }
 
-void RT_ClusterLightAdd (uint64_t uniqueID, const vec3_t origin, float reach)
+void RT_LightGridReachFlush (void)
 {
-	RT_ClusterLightAddMulti (uniqueID, origin, reach, 0.0f, NULL, 0, 0.0f);
+	if (vulkan_globals.instance == NULL)
+		return;
+
+	if (CVAR_TO_BOOL (rt_light_grid))
+	{
+		QrResult r = qrSetLightGridReachOverrides (
+			vulkan_globals.instance,
+			rt_grid_reach_count > 0 ? rt_grid_reach_uids : NULL,
+			rt_grid_reach_count > 0 ? rt_grid_reach_values : NULL,
+			(uint32_t)rt_grid_reach_count);
+		QR_CHECK (r);
+	}
+	else
+	{
+		(void)qrSetLightGridReachOverrides (vulkan_globals.instance, NULL, NULL, 0u);
+	}
 }
 
-void RT_ClusterLightAddPower (uint64_t uniqueID, const vec3_t origin, float reach, float power)
-{
-	RT_ClusterLightAddMulti (uniqueID, origin, reach, 0.0f, NULL, 0, power);
-}
-
-static mleaf_t *RT_ResolveLightLeaf (const vec3_t origin, qmodel_t *wm)
+static mleaf_t *RT_ResolveOpenLeaf (const vec3_t origin, qmodel_t *wm)
 {
 	static const vec3_t probeDirs[6] = {
 		{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1},
@@ -1270,7 +1159,7 @@ int RT_ResolvePointClusterUncached (const vec3_t p)
 	if (wm == NULL || wm->leafs == NULL)
 		return 0;
 
-	mleaf_t *leaf = RT_ResolveLightLeaf (p, wm);
+	mleaf_t *leaf = RT_ResolveOpenLeaf (p, wm);
 
 	return leaf ? RT_MapWorldCluster ((int)(leaf - wm->leafs)) : 0;
 }
@@ -1369,362 +1258,6 @@ void RT_PointClusterCacheStats (uint64_t *hits, uint64_t *misses, double *totalM
 		*avgNs = callTotal ? nsTotal / (double)callTotal : 0.0;
 }
 
-/* Sources of the frame, handed to the renderer. It composes the per-cluster lists out of them,
-   so the slot table, the PVS cache and the top-up grid that used to live here are gone: what is
-   left on this side is the registry and the two things the renderer cannot derive from the map,
-   the leaf each origin resolved into and the reach of the light. */
-static QrClusterLightSource rt_cluster_sources[RT_CLUSTER_MAX_LIGHTS];
-
-/* The leaf a light last resolved into. The walk is a function of the origin and the map, so a
-   light that stands where it stood last frame resolves to the leaf it resolved to then, which is
-   most of them: the map's lights, the entity lights of a world that is not moving and the dlights
-   of a paused one. The identity is the light's id, never the slot, because a slot is reused by
-   whatever registers into it next. */
-typedef struct rt_leaf_cache_s
-{
-	uint64_t uniqueID;
-	vec3_t   origin;
-	int      leafIndex;  /* -1 when that origin resolved to no leaf at all */
-	qboolean valid;
-	int      acrossCount; /* -1 until the clusters across the water were asked for */
-	qboolean acrossCrossed; /* whether the cvar was on when they were */
-	uint32_t acrossClusters[QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS];
-} rt_leaf_cache_t;
-
-static rt_leaf_cache_t rt_leaf_cache[RT_CLUSTER_MAX_LIGHTS];
-
-/* What the cached leaves are leaves of. A new level can land on the very addresses the old one
-   had, so the map is identified by its parse as well, which every map load does afresh. */
-static qboolean  rt_leaf_cache_map_valid;
-static qmodel_t *rt_leaf_cache_wm;
-static mleaf_t  *rt_leaf_cache_leafs;
-static int       rt_leaf_cache_numleafs;
-static int       rt_leaf_cache_revision;
-
-static qboolean rt_cluster_pipeline_active;
-static double   rt_cluster_pipeline_start;
-static qboolean rt_cluster_publish_copy;
-static double   rt_cluster_publish_start;
-
-void RT_ClusterLightListsPrepare (uint32_t sliceCount)
-{
-	qmodel_t *wm = cl.worldmodel;
-
-	rt_cluster_pipeline_active = false;
-
-	if (!wm || wm->type != mod_brush || !wm->leafs || wm->numleafs < 2)
-		return;
-
-	rt_cluster_pipeline_active = true;
-	rt_cluster_pipeline_start = RT_Prof_Begin ();
-
-	/* The registry is what the lists are built from, so how many lights were accepted, how many
-	   additions were attempted and how many fell off the cap explain most of the churn. */
-	rt_cluster_last_lights = rt_cluster_light_count;
-	rt_cluster_last_attempts = rt_cluster_reg_attempts;
-	rt_cluster_last_dropped = rt_cluster_reg_dropped;
-
-	if (!rt_leaf_cache_map_valid || rt_leaf_cache_wm != wm || rt_leaf_cache_leafs != wm->leafs ||
-	    rt_leaf_cache_numleafs != wm->numleafs || rt_leaf_cache_revision != rt_elights_revision)
-	{
-		rt_leaf_cache_map_valid = true;
-		rt_leaf_cache_wm = wm;
-		rt_leaf_cache_leafs = wm->leafs;
-		rt_leaf_cache_numleafs = wm->numleafs;
-		rt_leaf_cache_revision = rt_elights_revision;
-
-		for (int i = 0; i < RT_CLUSTER_MAX_LIGHTS; i++)
-			rt_leaf_cache[i].valid = false;
-	}
-
-	const double prof_resolve = RT_Prof_Begin ();
-
-	for (int li = 0; li < rt_cluster_light_count; li++)
-	{
-		rt_leaf_cache_t *cached = &rt_leaf_cache[li];
-		int              leafIndex;
-
-		if (cached->valid && cached->uniqueID == rt_cluster_lights[li].uniqueID &&
-		    VectorCompare (cached->origin, rt_cluster_lights[li].origin))
-		{
-			leafIndex = cached->leafIndex;
-		}
-		else
-		{
-			mleaf_t *leaf = RT_ResolveLightLeaf (rt_cluster_lights[li].origin, wm);
-			leafIndex = leaf ? (int)(leaf - wm->leafs) : -1;
-
-			cached->valid = true;
-			cached->uniqueID = rt_cluster_lights[li].uniqueID;
-			VectorCopy (rt_cluster_lights[li].origin, cached->origin);
-			cached->leafIndex = leafIndex;
-			cached->acrossCount = -1;
-		}
-
-		const uint32_t clusterCount = rt_cluster_lights[li].cluster_count;
-
-		const uint32_t lightCluster = (leafIndex >= 0)
-			? (uint32_t)RT_MapWorldCluster (leafIndex)
-			: (uint32_t)QR_CLUSTER_LIGHT_NO_CLUSTER;
-
-		/* A liquid surface is closed in the map's vis, and the lists are built from those rows,
-		   so a light is also handed the clusters on the other side of the water that its own
-		   reach covers. A light that already carries a list of its own (a group) keeps it. */
-		const qboolean waterCross = CVAR_TO_BOOL (rt_cluster_water_cross);
-
-		if (cached->acrossCount < 0 || cached->acrossCrossed != waterCross)
-		{
-			cached->acrossCrossed = waterCross;
-			cached->acrossCount = 0;
-
-			if (waterCross && clusterCount == 0 && lightCluster != (uint32_t)QR_CLUSTER_LIGHT_NO_CLUSTER)
-			{
-				cached->acrossCount = (int)RT_WorldClustersAcrossLiquid (
-					rt_cluster_lights[li].origin, lightCluster, rt_cluster_lights[li].reach,
-					cached->acrossClusters, QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS);
-			}
-		}
-
-		if (rt_cluster_source_clusters == NULL)
-		{
-			rt_cluster_source_clusters = (uint32_t *)Mem_Alloc (
-				sizeof (uint32_t) * RT_CLUSTER_MAX_LIGHTS * QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS);
-		}
-
-		rt_cluster_sources[li].uniqueID = rt_cluster_lights[li].uniqueID;
-		VectorCopy (rt_cluster_lights[li].origin, rt_cluster_sources[li].origin.data);
-		rt_cluster_sources[li].cluster = lightCluster;
-		rt_cluster_sources[li].reach = rt_cluster_lights[li].reach;
-		rt_cluster_sources[li].radius = rt_cluster_lights[li].radius;
-		rt_cluster_sources[li].power = rt_cluster_lights[li].power;
-
-		if (clusterCount > 0)
-		{
-			rt_cluster_sources[li].clusterCount = clusterCount;
-			rt_cluster_sources[li].pClusters = rt_cluster_lights[li].clusters;
-		}
-		else if (cached->acrossCount > 0)
-		{
-			uint32_t *list = &rt_cluster_source_clusters[li * QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS];
-			uint32_t  n = 0;
-
-			if (lightCluster != (uint32_t)QR_CLUSTER_LIGHT_NO_CLUSTER)
-				list[n++] = lightCluster;
-
-			for (int k = 0; k < cached->acrossCount && n < QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS; k++)
-				list[n++] = cached->acrossClusters[k];
-
-			rt_cluster_sources[li].clusterCount = n;
-			rt_cluster_sources[li].pClusters = list;
-		}
-		else
-		{
-			rt_cluster_sources[li].clusterCount = 0;
-			rt_cluster_sources[li].pClusters = NULL;
-		}
-
-		if (clusterCount > 0 && rt_cluster_sources[li].cluster == (uint32_t)QR_CLUSTER_LIGHT_NO_CLUSTER)
-			rt_cluster_sources[li].cluster = rt_cluster_lights[li].clusters[0];
-
-		rt_light_diag[li].resolved = (leafIndex >= 0) || (clusterCount > 0);
-
-		if (leafIndex < 0 && clusterCount == 0)
-			rt_light_diag_unresolved++;
-	}
-
-	if (prof_resolve != 0.0)
-		RT_Prof_End (RT_PROF_CLUSTERS_RESOLVE, prof_resolve);
-
-	const QrClusterLightSourcesUploadInfo info = {
-		.numLights = (uint32_t)rt_cluster_light_count,
-		.pLights = rt_cluster_sources,
-		.topUpReach = METRIC_TO_QUAKEUNIT (CVAR_TO_FLOAT (rt_light_reach_static)),
-		/* 1 in every run: the cvar is read-only (CVAR_ROM), and 0 - the legacy full
-		   recomposition - is engine-selectable only (Cvar_SetROM). */
-		.allowIncremental = CVAR_TO_BOOL (rt_cluster_incremental) ? 1 : 0,
-		.allowOverflow = CVAR_TO_BOOL (rt_cluster_sampling) ? 1 : 0,
-		.validate = CVAR_TO_BOOL (rt_cluster_assert) ? 1 : 0,
-	};
-
-	QrResult r = qrBeginClusterLightSources (vulkan_globals.instance, &info, sliceCount);
-	QR_CHECK (r);
-}
-
-void RT_ClusterLightListsSlice (uint32_t slice, uint32_t sliceCount)
-{
-	if (!rt_cluster_pipeline_active)
-		return;
-
-	QrResult r = qrRunClusterLightSourceSlice (vulkan_globals.instance, slice, sliceCount);
-	QR_CHECK (r);
-}
-
-void RT_ClusterLightListsFinish (void)
-{
-	if (!rt_cluster_pipeline_active)
-		return;
-
-	QrResult r = qrFinishClusterLightSources (vulkan_globals.instance);
-	QR_CHECK (r);
-
-	QrClusterLightStats st;
-	memset (&st, 0, sizeof (st));
-
-	if (qrGetClusterLightStats (vulkan_globals.instance, &st) == QR_SUCCESS)
-	{
-		rt_cluster_last_grants = (int)st.grants;
-		rt_cluster_last_denied = (int)st.denied;
-		rt_cluster_last_gated = (int)st.reachGated;
-		rt_light_diag_granted = (int)st.grants;
-		rt_light_diag_denied = (int)st.denied;
-		rt_cluster_demand_max = (int)st.candidateMax;
-		rt_cluster_demand_median = (int)st.candidateMedian;
-		rt_cluster_demand_p95 = (int)st.candidateP95;
-		rt_cluster_tail_entries = (int)st.tailEntries;
-		rt_cluster_tail_clusters = (int)st.clustersWithTail;
-		rt_cluster_tail_budget = (int)st.tailBudgetExceeded;
-		rt_cluster_full = (int)st.fullClusters;
-		rt_cluster_tail_dropped = (int)st.tailCandidatesDropped;
-		rt_cluster_last_dirty = (int)st.incrementalDirty;
-		rt_cluster_last_move_footprint = (int)st.moveFootprint;
-		rt_cluster_last_pub_mask = (int)st.publicationMask;
-
-		if (st.publicationMask & (QR_CLUSTER_PUB_SKIP_DEVICE | QR_CLUSTER_PUB_SKIP_SLOT))
-			rt_cluster_pub_skips++;
-		else if (st.publicationMask & QR_CLUSTER_PUB_COPY)
-			rt_cluster_pub_copies++;
-
-		rt_cluster_publish_copy = (st.publicationMask & QR_CLUSTER_PUB_COPY) != 0;
-
-		if (st.reusedFrames)
-			rt_cluster_cache_hits++;
-
-		if (st.composedFrames)
-		{
-			rt_cluster_cache_misses++;
-
-			if (st.addedSources || st.removedSources)
-				rt_cluster_miss_set++;
-			else if (st.movedSources)
-				rt_cluster_miss_move++;
-			else
-				rt_cluster_miss_other++;
-		}
-
-		/* The passes run inside the renderer, so their cost is reported rather than measured here:
-		   vis is the PVS walk, topup the reach pass, fill the compaction of the slots into the
-		   lists, upload the publication of them to the light manager. totalMs is the whole of
-		   SetSources, the publication included, so the row that carries it holds the four rows
-		   below it and says what the lists cost on their own rather than inside the whole
-		   bracket. */
-		RT_Prof_Sample (RT_PROF_CLUSTERS_LISTS, st.totalMs);
-		RT_Prof_Sample (RT_PROF_CLUSTERS_VIS, st.visMs);
-		RT_Prof_Sample (RT_PROF_CLUSTERS_TOPUP, st.topUpMs);
-		RT_Prof_Sample (RT_PROF_CLUSTERS_MARK, st.markMs);
-		RT_Prof_Sample (RT_PROF_CLUSTERS_GRID, st.gridMs);
-		RT_Prof_Sample (RT_PROF_CLUSTERS_FILL, st.fillMs);
-		RT_Prof_Sample (RT_PROF_CLUSTERS_TAIL, st.tailMs);
-		RT_Prof_Sample (RT_PROF_CLUSTERS_UPLOAD, st.publishMs);
-	}
-
-	/* Per-light slot accounting, already back on the order this frame registered the lights in,
-	   so that rt_light_report can print it next to the light it belongs to. */
-	static uint32_t diagGranted[RT_CLUSTER_MAX_LIGHTS];
-	static uint32_t diagDenied[RT_CLUSTER_MAX_LIGHTS];
-	uint32_t        diagCount = 0;
-
-	if (qrGetClusterLightGrants (vulkan_globals.instance, diagGranted, diagDenied,
-			(uint32_t)countof (diagGranted), &diagCount) == QR_SUCCESS)
-	{
-		const int n = (diagCount < (uint32_t)rt_light_diag_count) ? (int)diagCount : rt_light_diag_count;
-
-		for (int i = 0; i < n; i++)
-		{
-			rt_light_diag[i].granted = (int)diagGranted[i];
-			rt_light_diag[i].denied = (int)diagDenied[i];
-		}
-	}
-
-	RT_Prof_End (RT_PROF_CLUSTERS, rt_cluster_pipeline_start);
-
-	rt_cluster_publish_start = RT_Prof_Begin ();
-}
-
-void RT_ClusterLightListsPublishSlice (int slice, int sliceCount)
-{
-	if (!rt_cluster_pipeline_active)
-		return;
-
-	QrResult r = qrRunClusterListPublishSlice (vulkan_globals.instance, (uint32_t)slice, (uint32_t)sliceCount);
-	QR_CHECK (r);
-}
-
-void RT_ClusterLightListsCommit (void)
-{
-	if (!rt_cluster_pipeline_active)
-		return;
-
-	rt_cluster_pipeline_active = false;
-
-	QrResult r = qrCommitClusterListPublication (vulkan_globals.instance);
-	QR_CHECK (r);
-
-	if (rt_cluster_publish_copy)
-		RT_Prof_End (RT_PROF_CLUSTERS_PUBLISH, rt_cluster_publish_start);
-}
-
-void RT_ClusterLightListsUpload (void)
-{
-	RT_ClusterLightListsPrepare (1);
-	RT_ClusterLightListsSlice (0, 1);
-	RT_ClusterLightListsFinish ();
-	RT_ClusterLightListsPublishSlice (0, 1);
-	RT_ClusterLightListsCommit ();
-}
-
-
-static void RT_FormatLightId (char *out, size_t outSize, uint64_t uid)
-{
-	const int      type      = (int)(uid >> 60);
-	const int      triangle  = (int)((uid >> 48) & 0xFFFull);
-	const int      surfindex = (int)((uid >> 32) & 0xFFFFull);
-	const unsigned ent       = (unsigned)(uid & 0xFFFFFFFFull);
-	const char    *texname   = NULL;
-
-	if (type == 1 && ent == ENT_UNIQUEID_WORLD && cl.worldmodel && cl.worldmodel->type == mod_brush &&
-		surfindex < cl.worldmodel->numsurfaces)
-	{
-		msurface_t *surf = &cl.worldmodel->surfaces[surfindex];
-		if (surf->texinfo && surf->texinfo->texture)
-			texname = surf->texinfo->texture->name;
-	}
-
-	if (type == 1 && texname)
-		q_snprintf (out, outSize, "world  surf %-4i %s", surfindex, texname);
-	else if (type == 1)
-		q_snprintf (out, outSize, "brush  ent %-5u surf %-4i tri %i", ent, surfindex, triangle);
-	else if (type == 2)
-		q_snprintf (out, outSize, "alias  ent %u", ent);
-	else if (type == 3)
-		q_snprintf (out, outSize, "sprite ent %u", ent);
-	else
-		q_snprintf (out, outSize, "type %i uid %016llx", type, (unsigned long long)uid);
-}
-
-static float RT_LightDiagDist (const rt_light_diag_t *d)
-{
-	const float dx = d->origin[0] - rt_cluster_vieworg[0];
-	const float dy = d->origin[1] - rt_cluster_vieworg[1];
-	const float dz = d->origin[2] - rt_cluster_vieworg[2];
-	return sqrtf (dx * dx + dy * dy + dz * dz);
-}
-
-/* Slots rt_light_report prints of one cluster list. It follows the renderer's
-   Q2_LIGHT_LIST_MAX_PER_CELL, which is 128, so a whole list is printed; a longer list is still
-   reported as truncated rather than silently cut. */
-#define RT_CLUSTER_REPORT_SLOTS 128
-
-
 // While a light-report dump is being written this points at the open log file; every
 // report line is mirrored there so the dump and the console readout are identical.
 FILE *rt_light_report_file = NULL;
@@ -1744,19 +1277,24 @@ void RT_LightReportPrint (const char *fmt, ...)
 		fputs (msg, rt_light_report_file);
 }
 
-void RT_ClusterLightDumpHeader (FILE *f)
+void RT_LightReportDumpHeader (FILE *f)
 {
+	char line[1024];
+
 	if (f == NULL)
 		return;
 
-	fprintf (f, "# viewpos (%.0f %.0f %.0f) (%.0f %.0f %.0f) | engine %.2f | frame %i\n",
-		rt_cluster_vieworg[0], rt_cluster_vieworg[1], rt_cluster_vieworg[2],
+	q_snprintf (line, sizeof (line),
+		"# viewpos (%.0f %.0f %.0f) (%.0f %.0f %.0f) | engine %.2f | frame %i\n",
+		r_refdef.vieworg[0], r_refdef.vieworg[1], r_refdef.vieworg[2],
 		cl.viewangles[0], cl.viewangles[1], cl.viewangles[2],
 		ENGINE_VERSION, host_framecount);
-	fprintf (f, "# cvars rt_cluster_sampling=%s rt_dtal_groups=%s rt_dtal_spacing=%s rt_dtal_maxgroups=%s "
+	fputs (line, f);
+
+	q_snprintf (line, sizeof (line),
+		"# cvars rt_dtal_groups=%s rt_dtal_spacing=%s rt_dtal_maxgroups=%s "
 		"rt_light_reach_static=%s rt_light_reach_dynamic=%s rt_denoiser=%s rt_restir=%s "
 		"rt_antifirefly=%s rt_nee_samples=%s\n",
-		Cvar_VariableString ("rt_cluster_sampling"),
 		Cvar_VariableString ("rt_dtal_groups"),
 		Cvar_VariableString ("rt_dtal_spacing"),
 		Cvar_VariableString ("rt_dtal_maxgroups"),
@@ -1766,248 +1304,71 @@ void RT_ClusterLightDumpHeader (FILE *f)
 		Cvar_VariableString ("rt_restir"),
 		Cvar_VariableString ("rt_antifirefly"),
 		Cvar_VariableString ("rt_nee_samples"));
+	fputs (line, f);
 }
 
-#define RT_CLUSTER_TAIL_REPORT_SLOTS 512
-
-static int RT_ClusterDiagIndexForUid (uint64_t uid)
+static void RT_LightGridDumpCell (uint32_t requestedCell)
 {
-	int i;
+	uint64_t uids[128];
+	uint32_t count = 0;
 
-	for (i = 0; i < rt_light_diag_count; i++)
+	if (qrGetLightGridList (vulkan_globals.instance, requestedCell, uids,
+	                        (uint32_t)countof (uids), &count) != QR_SUCCESS)
 	{
-		if (rt_light_diag[i].uniqueID == uid)
-			return i;
-	}
-
-	return -1;
-}
-
-void RT_ClusterLists_f (void)
-{
-	uint64_t uids[RT_CLUSTER_REPORT_SLOTS];
-	uint64_t tailUids[RT_CLUSTER_TAIL_REPORT_SLOTS];
-	float    tailProb[RT_CLUSTER_TAIL_REPORT_SLOTS];
-	float    tailMarginal[RT_CLUSTER_TAIL_REPORT_SLOTS];
-	uint32_t tailAlias[RT_CLUSTER_TAIL_REPORT_SLOTS];
-	uint32_t fastCount = 0;
-	uint32_t tailCount = 0;
-	float    beta = 0.0f;
-	int      cluster = -1;
-	int      i;
-
-	if (Cmd_Argc () > 1)
-	{
-		cluster = atoi (Cmd_Argv (1));
-	}
-	else if (cl.worldmodel && cl.worldmodel->type == mod_brush)
-	{
-		mleaf_t *leaf = Mod_PointInLeaf (rt_cluster_vieworg, cl.worldmodel);
-
-		if (leaf && leaf != cl.worldmodel->leafs)
-			cluster = RT_MapWorldCluster ((int)(leaf - cl.worldmodel->leafs));
-	}
-
-	if (cluster < 0)
-	{
-		RT_LightReportPrint ("rt_cluster_lists: no cluster; pass one or stand where the world draw runs\n");
+		RT_LightReportPrint ("  cell %u: the renderer did not return the list\n", requestedCell);
 		return;
 	}
 
-	if (qrGetClusterLightTail (vulkan_globals.instance, (uint32_t)cluster, tailUids, tailProb, tailMarginal,
-			tailAlias, &beta, (uint32_t)countof (tailUids), &tailCount) != QR_SUCCESS)
-	{
-		tailCount = 0;
-	}
-
-	if (qrGetClusterLightList (vulkan_globals.instance, (uint32_t)cluster, uids,
-			(uint32_t)countof (uids), &fastCount) != QR_SUCCESS)
-	{
-		fastCount = 0;
-	}
-
-	RT_LightReportPrint ("cluster %i: %u fast, %u tail, beta %.3f\n", cluster, fastCount, tailCount, beta);
-
-	for (i = 0; i < (int)fastCount; i++)
-	{
-		const int di = RT_ClusterDiagIndexForUid (uids[i]);
-		char      id[64];
-
-		RT_FormatLightId (id, sizeof (id), uids[i]);
-
-		if (di >= 0)
-			RT_LightReportPrint ("  fast %3i  %-34s granted %i denied %i\n", i, id,
-				rt_light_diag[di].granted, rt_light_diag[di].denied);
-		else
-			RT_LightReportPrint ("  fast %3i  %-34s not in the frame's registry table\n", i, id);
-	}
-
-	{
-		double probSum = 0.0;
-		double marginalSum = 0.0;
-
-		for (i = 0; i < (int)tailCount; i++)
-		{
-			probSum += (double)tailProb[i];
-			marginalSum += (double)tailMarginal[i];
-		}
-
-		RT_LightReportPrint ("  tail sums: prob %.5f, marginal %.5f%s\n", probSum, marginalSum,
-			(tailCount < RT_CLUSTER_TAIL_REPORT_SLOTS) ? "" : " (read stopped at the slot count)");
-	}
-
-	for (i = 0; i < (int)tailCount; i++)
-	{
-		const int di = RT_ClusterDiagIndexForUid (tailUids[i]);
-		char      id[64];
-
-		RT_FormatLightId (id, sizeof (id), tailUids[i]);
-		RT_LightReportPrint ("  tail %3i  prob %.5f marginal %.6f alias %u  %s%s\n", i, tailProb[i],
-			tailMarginal[i], tailAlias[i], id, (di >= 0) ? "" : "  (not in the frame's registry table)");
-	}
+	RT_LightReportPrint ("  cell %u ids %u:", requestedCell, count);
+	for (uint32_t i = 0; i < count; i++)
+		RT_LightReportPrint (" %llu", (unsigned long long)uids[i]);
+	RT_LightReportPrint ("\n");
 }
 
-void RT_WorldLightStats (rt_world_report_t *out)
+void RT_LightGridReport_f (void)
 {
-	out->lightsRegistered = rt_cluster_light_count;
-	out->lightsDropped = rt_light_diag_unresolved;
-	out->slotsGranted = rt_light_diag_granted;
-	out->slotsDenied = rt_light_diag_denied;
-	out->demandMax = rt_cluster_demand_max;
-	out->demandMedian = rt_cluster_demand_median;
-	out->demandP95 = rt_cluster_demand_p95;
-}
+	QrLightGridStats st;
+	const int        requestedCell = (Cmd_Argc () > 1) ? atoi (Cmd_Argv (1)) : -1;
 
-void RT_ClusterLightReport_f (void)
-{
-	const int maxLines = (rt_light_report_file != NULL) ? RT_CLUSTER_MAX_LIGHTS
-		: (Cmd_Argc () > 1) ? atoi (Cmd_Argv (1)) : 64;
-
-	if (rt_light_diag_count <= 0)
+	if (qrGetLightGridStats (vulkan_globals.instance, &st) != QR_SUCCESS)
 	{
-		RT_LightReportPrint ("RT lights: no cluster light state yet - load a map and look at the world first.\n");
+		RT_LightReportPrint ("rt_light_grid_report: the renderer did not return the grid\n");
 		return;
 	}
 
-	RT_LightReportPrint ("RT lights: %i registered, %i dropped (no open leaf), %i cluster slots granted, %i denied\n",
-		rt_cluster_light_count, rt_light_diag_unresolved, rt_light_diag_granted, rt_light_diag_denied);
-	RT_LightReportPrint ("cluster demand: max %i, median %i, p95 %i; %i full; overflow tail: %i entries in %i clusters, %i over budget, %i dropped\n",
-		rt_cluster_demand_max, rt_cluster_demand_median, rt_cluster_demand_p95,
-		rt_cluster_full, rt_cluster_tail_entries, rt_cluster_tail_clusters, rt_cluster_tail_budget,
-		rt_cluster_tail_dropped);
+	RT_LightReportPrint ("light grid: enabled %u, sources %u, cells %u (%u cascades), occupied %u, "
+	            "ids %u, cells_tail %u, tail_ids %u, dropped %u, candidates p50 %u p95 %u max %u, "
+	            "build %.2f ms\n",
+	            st.enabled, st.sources, st.cells, st.cascades, st.occupiedCells,
+	            st.fastEntries, st.cellsWithTail, st.tailEntries, st.tailDropped,
+	            st.candidateMedian, st.candidateP95, st.candidateMax, st.buildMs);
+	RT_LightReportPrint ("  cell sizes:");
 
-	int      viewCluster = -1;
-	int      viewFill = 0;
-	uint64_t viewUids[RT_CLUSTER_REPORT_SLOTS];
-	uint32_t viewCount = 0;
+	for (uint32_t c = 0; c < st.cascades; c++)
+		RT_LightReportPrint (" %.2f", st.cellSize[c]);
+	RT_LightReportPrint ("\n");
 
-	if (cl.worldmodel && cl.worldmodel->type == mod_brush)
+	for (uint32_t c = 0; c < st.cascades; c++)
+		RT_LightReportPrint ("  cascade %u origin %.2f %.2f %.2f\n", c,
+		            st.origin[c].data[0], st.origin[c].data[1], st.origin[c].data[2]);
+
+	if (requestedCell >= 0)
+		RT_LightGridDumpCell ((uint32_t)requestedCell);
+
+	QrIdTech8GpuTimings timings = {0};
+	if (qrGetIdTech8GpuTimings (vulkan_globals.instance, &timings) == QR_SUCCESS)
 	{
-		mleaf_t *viewleaf = Mod_PointInLeaf (rt_cluster_vieworg, cl.worldmodel);
-
-		if (viewleaf && viewleaf != cl.worldmodel->leafs)
-		{
-			viewCluster = RT_MapWorldCluster ((int)(viewleaf - cl.worldmodel->leafs));
-
-			if (qrGetClusterLightList (vulkan_globals.instance, (uint32_t)viewCluster,
-					viewUids, (uint32_t)countof (viewUids), &viewCount) != QR_SUCCESS)
-			{
-				viewCount = 0;
-			}
-
-			viewFill = (int)viewCount;
-		}
+		RT_LightReportPrint ("idtech8 gpu: valid=%u async=%u fb_vram=%.1f MiB frame=%.2f grid=%.2f "
+		            "lv=%.2f+%.2f+%.2f wrc=%.2f fg=%.2f+%.2f+%.2f spec=%.2f+%.2f+%.2f "
+		            "ssdo=%.2f+%.2f froxels=%.2f direct=%.2f compose=%.2f ms\n",
+		            timings.valid, timings.asyncComputeActive,
+		            (double)timings.framebufferAllocatedBytes / (1024.0 * 1024.0),
+		            timings.frameTotalMs, timings.lightGridMs,
+		            timings.lightVolumeTraceMs, timings.lightVolumeShadeMs, timings.lightVolumeIntegrateMs,
+		            timings.wrcWarmupMs,
+		            timings.finalGatherMs, timings.giDenoiseMs, timings.giUpscaleMs,
+		            timings.indSpecHiZMs, timings.indSpecTraceMs, timings.indSpecUpscaleMs,
+		            timings.ssdoTraceMs, timings.ssdoDenoiseMs,
+		            timings.froxelsMs, timings.directRestirMs, timings.streamlinedComposeMs);
 	}
-
-	if (viewCluster < 0)
-	{
-		RT_LightReportPrint ("camera cluster: unavailable (camera is not in the world)\n");
-	}
-	else
-	{
-		RT_LightReportPrint ("camera cluster %i: %i lights sampled%s\n", viewCluster, viewFill,
-			(viewFill >= RT_CLUSTER_REPORT_SLOTS) ? "  *** the read stopped at the slot count above ***" : "");
-	}
-
-	RT_LightReportPrint ("%-3s %5s %5s %8s  %-34s %s\n", "cls", "pvs", "no!", "dist", "light", "verdict");
-
-	int shown = 0;
-
-	const char *filter = rt_light_report_filter.string;
-	static int  order[RT_CLUSTER_MAX_LIGHTS];
-	int         order_num = 0;
-
-	for (int li = 0; li < rt_light_diag_count; li++)
-	{
-		if (filter[0])
-		{
-			char probe[64];
-			RT_FormatLightId (probe, sizeof (probe), rt_light_diag[li].uniqueID);
-			if (!strstr (probe, filter))
-				continue;
-		}
-		order[order_num++] = li;
-	}
-
-
-	for (int i = 1; i < order_num; i++)
-	{
-		const int key = order[i];
-		const float keydist = RT_LightDiagDist (&rt_light_diag[key]);
-		int j = i - 1;
-		while (j >= 0 && RT_LightDiagDist (&rt_light_diag[order[j]]) > keydist)
-		{
-			order[j + 1] = order[j];
-			j--;
-		}
-		order[j + 1] = key;
-	}
-
-	if (filter[0])
-	{
-		RT_LightReportPrint ("filter \"%s\": %i of %i registered lights match\n", filter, order_num, rt_light_diag_count);
-		if (order_num == 0)
-			RT_LightReportPrint ("  (this texture registered no light at all - see the emissive pass above)\n");
-	}
-
-	for (int oi = 0; oi < order_num; oi++)
-	{
-		const rt_light_diag_t *d = &rt_light_diag[order[oi]];
-
-		qboolean inView = false;
-		for (int s = 0; s < viewFill; s++)
-		{
-			if (viewUids[s] == d->uniqueID)
-			{
-				inView = true;
-				break;
-			}
-		}
-
-		const float dist = RT_LightDiagDist (d);
-
-		const char *verdict;
-		if (!d->resolved)
-			verdict = "DROPPED: no open leaf for the light origin";
-		else if (!d->granted && d->denied)
-			verdict = "DROPPED: every cluster was full";
-		else if (!d->granted)
-			verdict = "DROPPED: no cluster accepted it";
-		else if (!inView)
-			verdict = "ok, but camera cluster does not sample it";
-		else
-			verdict = "ok";
-
-		if (shown >= maxLines)
-			break;
-		shown++;
-
-		char id[64];
-		RT_FormatLightId (id, sizeof (id), d->uniqueID);
-		RT_LightReportPrint ("%-3s %5i %5i %8.0f  %-34s %s\n", inView ? "yes" : "-", d->granted, d->denied, dist, id, verdict);
-	}
-
-	if (shown < order_num)
-		RT_LightReportPrint ("... %i more matches (rt_light_report <line count>%s to print more)\n",
-			order_num - shown, filter[0] ? " <texture>" : "");
 }

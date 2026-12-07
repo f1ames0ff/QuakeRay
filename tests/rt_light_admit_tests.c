@@ -105,7 +105,7 @@ static void TestBudget (void)
 {
     rt_light_budget_t budget;
 
-    CHECK (RT_LIGHT_REGISTRY_CAPACITY == (int) QR_CLUSTER_MAX_REGISTERED_LIGHTS, "the budget matches the renderer's registry capacity");
+    CHECK (RT_LIGHT_REGISTRY_CAPACITY == (int) QR_MAX_REGISTERED_LIGHTS, "the budget matches the renderer's registry capacity");
 
     RT_LightBudgetInit (&budget);
     CHECK (RT_LightBudgetRemaining (&budget) == RT_LIGHT_REGISTRY_CAPACITY, "a fresh budget holds every light");
@@ -120,6 +120,8 @@ static void TestBudget (void)
     CHECK (RT_LightBudgetClaim (&budget, -2) == 0, "a negative claim is refused");
     CHECK (RT_LightBudgetClaim (&budget, 7) == 1, "a small claim is taken");
     CHECK (RT_LightBudgetRemaining (&budget) == RT_LIGHT_REGISTRY_CAPACITY - 7, "a taken claim is accounted for");
+    RT_LightBudgetRefund (&budget, 3);
+    CHECK (RT_LightBudgetRemaining (&budget) == RT_LIGHT_REGISTRY_CAPACITY - 4, "a buried-light refund restores budget slots");
 }
 
 static void TestKeepColor (void)
@@ -128,6 +130,7 @@ static void TestKeepColor (void)
     float switchedOff[3] = { 0.0f, 0.0f, 0.0f };
     float barelyLit[3] = { 1e-7f, 0.0f, 0.0f };
     float negative[3] = { -1.0f, -2.0f, 0.0f };
+    float pointOff[3] = { 0.0f, 0.0f, 0.0f };
 
     RT_KeepEmissiveLightColor (visible);
     CHECK (visible[0] == 1.0f && visible[1] == 0.5f && visible[2] == 0.2f, "a colour above the threshold is left alone");
@@ -140,6 +143,10 @@ static void TestKeepColor (void)
 
     RT_KeepEmissiveLightColor (negative);
     CHECK (ColorSum (negative) >= RT_LIGHT_RENDERER_KEEP_SUM, "a colour with no positive channel is raised");
+
+    RT_KeepPointLightColor (pointOff);
+    CHECK ((ColorSum (pointOff) / 1600.0f) >= RT_LIGHT_RENDERER_KEEP_SUM,
+           "a switched-off point/spot light stays above renderer threshold after 1/1600 meter conversion");
 }
 
 static void TestRegistryConsistency (void)

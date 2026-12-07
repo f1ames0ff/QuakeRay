@@ -45,24 +45,12 @@ from machine_guard import (  # noqa: E402
 
 PLACE_SLOTS = (
     "frame",
-    "clusters",
-    "clust lists",
-    "clust resolve",
-    "clust vis",
-    "clust topup",
-    "clust fill",
-    "clust tail",
-    "clust upload",
-    "clust publish",
+    "qrDrawFrame",
 )
 BENCH_HEADER_RE = re.compile(
     r"^#\s*rt_bench\s+(.*?)\s+demo=(\S+)\s+frames=(\d+)\s+seconds=([0-9.]+)\s+fps=([0-9.]+)\s+interrupted=(\d+)"
 )
-SAMPLING_RE = re.compile(r"^settings\s+.*?rt_cluster_sampling=(\d+)")
 SLOT_RE = re.compile(r"^cpu\.slot\s+(.+?)\s+avg_ms=([0-9.]+)\s+max_ms=([0-9.]+)")
-CLUSTER_LISTS_RE = re.compile(
-    r"^cpu\.cluster\s+lists\s+hits=(\d+)\s+misses=(\d+)\s+set=(\d+)\s+move=(\d+)\s+other=(\d+)"
-)
 
 
 def parse_place_blocks(lines: list[str]) -> list[dict[str, Any]]:
@@ -77,33 +65,17 @@ def parse_place_blocks(lines: list[str]) -> list[dict[str, Any]]:
                 "seconds": float(header.group(4)),
                 "fps": float(header.group(5)),
                 "interrupted": int(header.group(6)),
-                "sampling": None,
                 "slots": {},
-                "cluster_lists": None,
             }
             blocks.append(current)
             continue
         if current is None:
-            continue
-        sampling = SAMPLING_RE.match(line)
-        if sampling:
-            current["sampling"] = int(sampling.group(1))
             continue
         slot = SLOT_RE.match(line)
         if slot:
             slot_name = slot.group(1).strip()
             if slot_name in PLACE_SLOTS:
                 current["slots"][slot_name] = (slot.group(2), slot.group(3))
-            continue
-        lists = CLUSTER_LISTS_RE.match(line)
-        if lists:
-            current["cluster_lists"] = {
-                "hits": int(lists.group(1)),
-                "misses": int(lists.group(2)),
-                "set": int(lists.group(3)),
-                "move": int(lists.group(4)),
-                "other": int(lists.group(5)),
-            }
     return blocks
 
 
@@ -115,15 +87,8 @@ def format_place_blocks(blocks: list[dict[str, Any]]) -> str:
             f"== demo={block['demo']} frames={block['frames']} seconds={block['seconds']} "
             f"fps={block['fps']} interrupted={block['interrupted']}"
         )
-        if block["sampling"] is not None:
-            out.append(f"   sampling={block['sampling']}")
         for slot_name, (avg_ms, max_ms) in block["slots"].items():
             out.append(f"   {slot_name:<12} avg={avg_ms:>8} max={max_ms:>8}")
-        if block["cluster_lists"]:
-            cl = block["cluster_lists"]
-            out.append(
-                f"   hits={cl['hits']} misses={cl['misses']} set={cl['set']} move={cl['move']} other={cl['other']}"
-            )
     return "\n".join(out)
 
 
@@ -252,8 +217,7 @@ def run_place(args: argparse.Namespace) -> list[Path]:
                     run_cfg = (
                         template.read_text(encoding="utf-8", errors="replace").rstrip("\r\n")
                         + f"\nload {save_name}\necho ==== SAVE_LOADED\n"
-                        + f'bind F4 "rt_cluster_sampling 1; load {save_name}; echo ==== RELOAD_S1"\n'
-                        + f'bind F5 "rt_cluster_sampling 0; load {save_name}; echo ==== RELOAD_S0"\n'
+                        + f'bind F4 "load {save_name}; echo ==== RELOAD"\n'
                         + 'bind F10 "menu_main; toggleconsole; quit; echo ==== QUIT"\n'
                     )
                     mode_cfg.write_text(run_cfg, encoding="ascii")
@@ -295,7 +259,7 @@ def run_place(args: argparse.Namespace) -> list[Path]:
                         x11.force_focus(win_id, proc.pid, retries=10, sleep_s=0.25)
                         time.sleep(2 + args.warmup)
 
-                        for arm_key, reload_marker in (("F4", "==== RELOAD_S1"), ("F5", "==== RELOAD_S0")):
+                        for arm_key, reload_marker in (("F4", "==== RELOAD"),):
                             win_id = _send_key_and_wait_marker(
                                 x11,
                                 waiter,

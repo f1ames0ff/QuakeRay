@@ -172,11 +172,6 @@ static void RT_StatsOverlayCountColor (const char *label, unsigned value, uint32
 	QR_GUI_OverlayRow (label, st, NULL, 0, color);
 }
 
-static void RT_StatsOverlayCount (const char *label, unsigned value)
-{
-	RT_StatsOverlayCountColor (label, value, RT_STATS_COLOR_TOTAL);
-}
-
 static void RT_StatsOverlayRays (const rt_stats_snapshot_t *snap)
 {
 	RT_StatsOverlayCountColor ("RAYS", snap->gpu.raysTotal, RT_STATS_COLOR_WHITE);
@@ -185,6 +180,9 @@ static void RT_StatsOverlayRays (const rt_stats_snapshot_t *snap)
 	RT_StatsOverlayCountColor ("INDIRECT", snap->gpu.raysPerCategory[2], RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor ("SHADOW DIR", snap->gpu.raysPerCategory[3], RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor ("SHADOW IND", snap->gpu.raysPerCategory[4], RT_STATS_COLOR_WHITE);
+	RT_StatsOverlayCountColor ("CACHE HIT", snap->gpu.raysPerCategory[6], RT_STATS_COLOR_WHITE);
+	RT_StatsOverlayCountColor ("CACHE MISS", snap->gpu.raysPerCategory[7], RT_STATS_COLOR_WHITE);
+	RT_StatsOverlayCountColor ("CACHE ACT", snap->gpu.raysPerCategory[8], RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor ("CALLS", snap->gpu.apiCalls, RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor (" geometry", snap->gpu.apiCallsGeometry, RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor (" raster", snap->gpu.apiCallsRasterized, RT_STATS_COLOR_WHITE);
@@ -214,6 +212,29 @@ static void RT_StatsOverlayGpu (const rt_stats_snapshot_t *snap)
 
 	for (i = 0; i < QR_GPU_PASS_COUNT; i++)
 		RT_StatsOverlayMs (qrGetGpuPassName (i), snap->gpu.gpuPassMs[i], &rt_stats_series_gpu_pass[i]);
+
+	if (snap->haveIdTech8Timings)
+	{
+		const QrIdTech8GpuTimings *t = &snap->idTech8Timings;
+		char                       vramSt[32];
+
+		q_snprintf (vramSt, sizeof (vramSt), "%.1f MiB",
+		            (double)t->framebufferAllocatedBytes / (1024.0 * 1024.0));
+		QR_GUI_OverlayRow ("FB VRAM", vramSt, NULL, 0, RT_STATS_COLOR_NEUTRAL);
+		QR_GUI_OverlayRow ("ASYNC COMP", t->asyncComputeActive ? "on" : "off", NULL, 0,
+		                   RT_STATS_COLOR_NEUTRAL);
+		if (t->valid)
+		{
+			RT_StatsOverlayNeutralMs (" grid build", t->lightGridMs, NULL);
+			RT_StatsOverlayNeutralMs (" lv trace", t->lightVolumeTraceMs, NULL);
+			RT_StatsOverlayNeutralMs (" lv shade", t->lightVolumeShadeMs, NULL);
+			RT_StatsOverlayNeutralMs (" lv integ", t->lightVolumeIntegrateMs, NULL);
+			RT_StatsOverlayNeutralMs (" fg trace", t->finalGatherMs, NULL);
+			RT_StatsOverlayNeutralMs (" fg filter", t->giDenoiseMs + t->giUpscaleMs, NULL);
+			RT_StatsOverlayNeutralMs (" ind spec", t->indSpecHiZMs + t->indSpecTraceMs + t->indSpecUpscaleMs, NULL);
+			RT_StatsOverlayNeutralMs (" ssdo", t->ssdoTraceMs + t->ssdoDenoiseMs, NULL);
+		}
+	}
 }
 
 static void RT_StatsOverlayCpuSlotRow (const rt_stats_snapshot_t *snap, int slot)
@@ -253,7 +274,6 @@ static const int *RT_StatsCpuSlots (int *count)
 static void RT_StatsOverlayCpu (const rt_stats_snapshot_t *snap)
 {
 	const rt_prof_report_t *rep = &snap->profile;
-	char                    st[64];
 	int                     slotCount;
 	const int              *slots;
 
@@ -273,25 +293,6 @@ static void RT_StatsOverlayCpu (const rt_stats_snapshot_t *snap)
 
 	for (int i = 0; i < (slotCount + 1) / 2; i++)
 		RT_StatsOverlayCpuSlotRow (snap, slots[i]);
-
-	const int cacheFrames = rep->clusterCacheHits + rep->clusterCacheMisses;
-
-	if (cacheFrames > 0)
-	{
-		q_snprintf (st, sizeof (st), "clust cache %3i%% of %i", (100 * rep->clusterCacheHits) / cacheFrames, cacheFrames);
-		QR_GUI_OverlayNote (st);
-	}
-
-	q_snprintf (st, sizeof (st), "clust miss set %i move %i other %i", rep->clusterMissSet, rep->clusterMissMove,
-	            rep->clusterMissOther);
-	QR_GUI_OverlayNote (st);
-
-	q_snprintf (st, sizeof (st), "clust grants %i denied %i gated %i", rep->clusterGrants, rep->clusterDenied, rep->clusterGated);
-	QR_GUI_OverlayNote (st);
-
-	q_snprintf (st, sizeof (st), "clust lights %i add %i drop %i", rep->clusterLights, rep->clusterAttempts,
-	            rep->clusterDropped);
-	QR_GUI_OverlayNote (st);
 }
 
 static void RT_StatsOverlayCpuSlotsTail (const rt_stats_snapshot_t *snap)
@@ -367,10 +368,6 @@ static void RT_StatsOverlayWorld (const rt_stats_snapshot_t *snap)
 	}
 
 	RT_StatsOverlayCountColor ("CLUSTERS", (unsigned)w->clusters, RT_STATS_COLOR_WHITE);
-	RT_StatsOverlayCountColor (" no row", (unsigned)w->clustersWithoutRow, RT_STATS_COLOR_WHITE);
-	RT_StatsOverlayCountColor ("PVS ROW", (unsigned)w->rowBytes, RT_STATS_COLOR_WHITE);
-	q_snprintf (st, sizeof (st), "%.1f K", w->visdataBytes / 1024.0);
-	QR_GUI_OverlayRow ("VISDATA", st, NULL, 0, RT_STATS_COLOR_WHITE);
 	q_snprintf (st, sizeof (st), "%d / %d", w->skyTracing, w->clusters);
 	QR_GUI_OverlayRow ("SUN TRACE", st, NULL, 0, RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor (" sky holds", (unsigned)w->skyHolding, RT_STATS_COLOR_WHITE);
@@ -378,12 +375,6 @@ static void RT_StatsOverlayWorld (const rt_stats_snapshot_t *snap)
 	QR_GUI_OverlayRow ("VOLUME", st, NULL, 0, RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor (" texels", (unsigned)w->volumeTexels, RT_STATS_COLOR_WHITE);
 	RT_StatsOverlayCountColor (" empty", (unsigned)w->volumeEmpty, RT_STATS_COLOR_WHITE);
-	RT_StatsOverlayCountColor ("LIGHTS", (unsigned)w->lightsRegistered, RT_STATS_COLOR_WHITE);
-	RT_StatsOverlayCountColor (" dropped", (unsigned)w->lightsDropped, RT_STATS_COLOR_WHITE);
-	RT_StatsOverlayCountColor (" granted", (unsigned)w->slotsGranted, RT_STATS_COLOR_WHITE);
-	RT_StatsOverlayCountColor (" denied", (unsigned)w->slotsDenied, RT_STATS_COLOR_WHITE);
-	q_snprintf (st, sizeof (st), "%d / %d / %d", w->demandMax, w->demandMedian, w->demandP95);
-	QR_GUI_OverlayRow ("DEMAND", st, NULL, 0, RT_STATS_COLOR_WHITE);
 }
 
 void RT_StatsDrawGui (void)

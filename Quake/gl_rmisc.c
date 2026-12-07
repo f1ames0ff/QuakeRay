@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "observer.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
 #include "rt_distortions.h"
 #include "rt_weapon_fx.h"
 #include <float.h>
@@ -402,6 +403,7 @@ void R_NewMap (void)
 	QR_Editor_OnNewMap ();
 	PhotoCam_OnNewMap ();
 	Observer_OnNewMap ();
+	RT_LightVolumeLocalReset ();
 	RT_Distortion_Clear ();
 
 	// Load per-map materials (if not already loaded during Mod_LoadBrushModel,
@@ -438,7 +440,7 @@ void R_NewMap (void)
 	GL_BuildLightmaps ();
 	GL_BuildBModelVertexBuffer ();
 	RT_WorldCensus ();
-	RT_UploadWorldLights ();
+	RT_UploadSkyVisibility ();
 	RT_StaticMovableClear ();
 	RT_StaticAliasClear ();
 	// RT: submit world geometry once

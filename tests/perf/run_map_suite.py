@@ -58,7 +58,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fullscreen", type=int, choices=(0, 1, 2), default=2)
     parser.add_argument("--expected-vsync", type=int, choices=(1, 2, 3), default=1)
     parser.add_argument("--expected-max-frame-latency", type=int, choices=(1,), default=1)
-    parser.add_argument("--expected-restir", type=int, choices=(0, 1), default=0)
+    parser.add_argument("--expected-restir", type=int, choices=(0, 1), default=1)
     parser.add_argument("--override", action="append", default=[])
     parser.add_argument("--tag", default="map-suite")
     parser.add_argument("--no-sound", action="store_true")

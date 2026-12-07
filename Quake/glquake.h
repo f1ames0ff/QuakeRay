@@ -386,69 +386,21 @@ void RT_UploadAllElights (void);
 float RT_NearestStyledLightDistance (int style, const vec3_t point);
 qboolean RT_AllowFakeLights (void);
 
-void RT_ClusterLightListsReset (void);
-// Registers a light for the per-cluster lists of this frame. reach is a distance in Quake units
-// up to which the light belongs in a list, and it is what keeps a light of a moving entity from
-// reaching every cluster of the map; zero means the light states no reach of its own, which holds
-// it to nothing but the PVS row of the leaf it stands in, and no light of the renderer asks for
-// that. A light that is registered twice in one frame with the same uniqueID keeps the last
-// origin and reach it was given.
-void RT_ClusterLightAdd (uint64_t uniqueID, const vec3_t origin, float reach);
-void RT_ClusterLightAddPower (uint64_t uniqueID, const vec3_t origin, float reach, float power);
-void RT_ClusterLightAddMulti (uint64_t uniqueID, const vec3_t origin, float reach, float radius,
-                              const uint32_t *clusters, uint32_t clusterCount, float power);
-// Reach of a light of a moving entity, from rt_light_reach_dynamic: the distance the host promises
-// such a light does not reach past. The lights of the map itself pass the reach of
-// RT_ClusterLightReachStatic instead.
-float RT_ClusterLightReach (void);
-// Reach of a light of the map itself, from rt_light_reach_static: the distance such a light is
-// heard from where it stands. A setting of zero falls back to the cap of RT_ClusterLightReach.
-float RT_ClusterLightReachStatic (void);
+void RT_LightGridReachReset (void);
+// Registers a light's reach override for the LightGrid of this frame (in Quake units).
+// A light registered twice in one frame with the same uniqueID keeps the latest reach.
+void RT_LightGridReachAdd (uint64_t uniqueID, float reach);
+void RT_LightGridReachFlush (void);
+// Reach of a light of a moving entity, from rt_light_reach_dynamic.
+float RT_LightReachDynamic (void);
+// Reach of a light of the map itself, from rt_light_reach_static (0 falls back to RT_LightReachDynamic).
+float RT_LightReachStatic (void);
 
 int RT_LightBudgetAvailable (void);
 qboolean RT_LightBudgetTake (int count);
+void RT_LightBudgetRelease (int count);
 void RT_KeepEmissiveLightColor (vec3_t color);
-void RT_ClusterLightListsUpload (void);
-#define RT_CLUSTER_SLICES 16
-void RT_ClusterLightListsPrepare (uint32_t sliceCount);
-void RT_ClusterLightListsSlice (uint32_t slice, uint32_t sliceCount);
-void RT_ClusterLightListsFinish (void);
-void RT_ClusterLightListsPublishSlice (int slice, int sliceCount);
-void RT_ClusterLightListsCommit (void);
-
-// Frames that reused the cached cluster light lists and frames that rebuilt them. The profiler
-// reads and clears them once per reporting window, so the panel can show a hit rate.
-extern int rt_cluster_cache_hits;
-extern int rt_cluster_pub_skips;
-extern int rt_cluster_pub_copies;
-extern int rt_cluster_last_pub_mask;
-extern int rt_cluster_cache_misses;
-
-// Why the cluster light lists were rebuilt, counted per rebuild. The set of registered lights
-// changed; or a light moved or changed the reach it states for itself, which is what the composer
-// compares (an origin it drifted more than a source quantum away from, a reach that differs, or
-// the leaf it resolves into appearing or going away); or neither of the two, which is a new map,
-// a new top-up reach, or a frame the incremental path turned down.
-extern int rt_cluster_miss_set;
-extern int rt_cluster_miss_move;
-extern int rt_cluster_miss_other;
-
-// Slots granted and refused by the last composition, reported by panel 3 of rt_stats. A non-zero
-// deny count means clusters are hitting the renderer's per-list limit and dropping lights. The
-// gated count is how many (light, cluster) pairs were left out for standing beyond the reach the
-// light states for itself, which is what keeps a light of a moving entity from being handed to
-// every list of the map.
-extern int rt_cluster_last_grants;
-extern int rt_cluster_last_denied;
-extern int rt_cluster_last_gated;
-
-// Lights accepted into the registry of the last frame that uploaded lists, how many additions
-// were attempted by the registrars, and how many were refused by RT_CLUSTER_MAX_LIGHTS.
-extern int rt_cluster_last_lights;
-extern int rt_cluster_last_attempts;
-extern int rt_cluster_last_dropped;
-extern int rt_cluster_last_dirty;
-extern int rt_cluster_last_move_footprint;
+void RT_KeepPointLightColor (vec3_t color);
 int RT_ResolvePointCluster (const vec3_t p);
 int RT_ResolvePointClusterUncached (const vec3_t p);
 void RT_PointClusterCacheStats (uint64_t *hits, uint64_t *misses, double *totalMs, double *avgNs);
@@ -458,10 +410,9 @@ void RT_ClusterVolumeResetVerify (void);
 void RT_PointClusterCacheSetEnabled (qboolean enabled);
 void RT_BrushClusterCacheReset (void);
 void RT_InvalidateSurfacePackCache (void);
-void RT_ClusterLightReport_f (void);
-void RT_ClusterLists_f (void);
-void RT_ClusterLightDumpHeader (FILE *f);
+void RT_LightReportDumpHeader (FILE *f);
 void RT_LightReport_f (void);
+void RT_LightGridReport_f (void);
 void RT_PrintEmissiveStats (void);
 void RT_LightReportDump_f (void);
 /* Places a spot dlight at the crosshair; the editor will create them itself later. */
@@ -471,17 +422,14 @@ void RT_DlightSpot_f (void);
 extern FILE *rt_light_report_file;
 void RT_LightReportPrint (const char *fmt, ...) FUNC_PRINTF (1, 2);
 void RT_WorldCensus (void);
-void RT_UploadWorldLights (void);
+void RT_UploadSkyVisibility (void);
 int RT_GetSurfaceCluster (const qmodel_t *m, const msurface_t *s);
 
-// The cluster tables of the map: the index the renderer indexes the offsets, the lists and the
-// statistics with. Every leaf index that leaves the host has to go through RT_MapWorldCluster
-// first, the renderer's tables being smaller than the leaf table of the shipped maps.
+// The cluster tables of the map: leaf-to-cluster mapping and cluster bounds/flags used for sky
+// visibility and automatic local light volume generation.
 void RT_BuildWorldClusters (void);
 void RT_FreeWorldClusters (void);
 int RT_MapWorldCluster (int leaf_index);
-uint32_t RT_WorldClustersAcrossLiquid (const vec3_t origin, uint32_t fromCluster, float reach,
-                                       uint32_t *out, uint32_t maxOut);
 
 void R_BuildLightMap (msurface_t *surf, byte *dest, int stride);
 
@@ -736,17 +684,6 @@ enum
 	RT_PROF_ELIGHTS,
 	RT_PROF_WMODEL_LIGHTS,
 	RT_PROF_TELEPORTS,
-	RT_PROF_CLUSTERS,
-	RT_PROF_CLUSTERS_LISTS,
-	RT_PROF_CLUSTERS_RESOLVE,
-	RT_PROF_CLUSTERS_VIS,
-	RT_PROF_CLUSTERS_TOPUP,
-	RT_PROF_CLUSTERS_MARK,
-	RT_PROF_CLUSTERS_GRID,
-	RT_PROF_CLUSTERS_FILL,
-	RT_PROF_CLUSTERS_TAIL,
-	RT_PROF_CLUSTERS_UPLOAD,
-	RT_PROF_CLUSTERS_PUBLISH,
 	RT_PROF_DRAWFRAME,
 	RT_PROF_WAIT,
 	RT_PROF_FRAME,
@@ -784,24 +721,6 @@ typedef struct
 	float    rendererAverageMs[QR_CPU_PASS_COUNT];
 	float    rendererMaxMs[QR_CPU_PASS_COUNT];
 	int      rendererSamples;
-	int      clusterCacheHits;   // frames of the window that reused the cached cluster light lists
-	int      clusterCacheMisses; // frames that had to rebuild them
-	int      clusterMissSet;     // rebuilds caused by lights appearing or disappearing
-	int      clusterMissMove;    // rebuilds set off by a light that moved, changed its reach or
-	                             // resolved into a different leaf
-	int      clusterMissOther;   // rebuilds with neither of those, i.e. a new map, a new top-up
-	                             // reach, or a frame the incremental path turned down
-	int      clusterDirty;
-	int      clusterMoveFootprint;
-	int      clusterGrants;      // slots granted by the last rebuild
-	int      clusterDenied;      // slots refused by the last rebuild
-	int      clusterGated;       // candidate slots refused for standing beyond the light's reach
-	int      clusterLights;      // lights accepted into the registry
-	int      clusterAttempts;    // additions attempted by the registrars
-	int      clusterDropped;     // additions refused because the registry was full
-	int      clusterPublicationMask;
-	int      clusterPublicationSkips;
-	int      clusterPublicationCopies;
 	int      particlesClassic;
 	int      particlesFte;
 	int      particlesVertices;
@@ -826,25 +745,14 @@ typedef struct
 typedef struct
 {
 	int clusters;
-	int clustersWithoutRow;
-	int rowBytes;
-	int visdataBytes;
 	int skyTracing;
 	int skyHolding;
 	int volumeDims[3];
 	int volumeTexels;
 	int volumeEmpty;
-	int lightsRegistered;
-	int lightsDropped;
-	int slotsGranted;
-	int slotsDenied;
-	int demandMax;
-	int demandMedian;
-	int demandP95;
 } rt_world_report_t;
 
 void RT_WorldMapStats (rt_world_report_t *out);
-void RT_WorldLightStats (rt_world_report_t *out);
 
 enum
 {
@@ -880,13 +788,15 @@ const char *RT_ProfSlotName (int slot);
 // rt_stats_dump never disagree about which frame they are showing.
 typedef struct
 {
-	qboolean         haveGpu;
-	qboolean         haveProfile;
-	unsigned int     panels;
-	QrFrameStats     gpu;
-	rt_prof_report_t profile;
-	rt_world_report_t world;
-	qboolean          haveWorld;
+	qboolean            haveGpu;
+	qboolean            haveIdTech8Timings;
+	qboolean            haveProfile;
+	unsigned int        panels;
+	QrFrameStats        gpu;
+	QrIdTech8GpuTimings idTech8Timings;
+	rt_prof_report_t    profile;
+	rt_world_report_t   world;
+	qboolean            haveWorld;
 } rt_stats_snapshot_t;
 
 void RT_StatsCapture (rt_stats_snapshot_t *snap);
