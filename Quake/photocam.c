@@ -19,7 +19,6 @@
 #include "glquake.h"
 #include "photocam.h"
 #include "observer.h"
-#include "qr_editor.h"
 #include "screen.h"
 
 extern kbutton_t in_forward, in_back, in_moveleft, in_moveright, in_up, in_down, in_jump;
@@ -80,11 +79,6 @@ static void PhotoCam_Start (void)
 	if (photocam.active)
 		return;
 
-	if (QR_Editor_Active ())
-	{
-		Con_Printf ("photocam: the qr editor is active\n");
-		return;
-	}
 	if (Observer_Active ())
 	{
 		Con_Printf ("photocam: the camera observer is active\n");

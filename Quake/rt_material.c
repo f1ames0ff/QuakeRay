@@ -56,8 +56,8 @@
 #endif
 
 #define RT_MAT_MAX_MATERIALS 2048
-#define RT_MAT_MAX_GLOBAL   RT_MAT_CAP_GLOBAL
-#define RT_MAT_MAX_MAP      RT_MAT_CAP_MAP
+#define RT_MAT_MAX_GLOBAL   4096
+#define RT_MAT_MAX_MAP      4096
 #define RT_MAT_FEATHER_MAX  128.0f
 #define RT_MAT_PARALLAX_MAX 0.25f
 
@@ -381,7 +381,7 @@ byte *RT_MAT_LoadTexture(const rt_material_t *mat, int which, int *outWidth, int
 // .mat parser (ported from Q2RTX material.c load_material_file)
 // ---------------------------------------------------------------------------
 
-void RT_MAT_InitSubsurfaceDefaults(rt_material_t *mat)
+static void RT_MAT_InitSubsurfaceDefaults(rt_material_t *mat)
 {
     mat->sss_strength = 0.0f;
     mat->has_sss_strength = false;
@@ -1966,25 +1966,6 @@ void RT_MAT_ChangeMap(const char *mapname)
     }
 }
 
-void RT_MAT_Reload(void)
-{
-    if (!rt_initialized)
-    {
-        return;
-    }
-
-    rt_global_count = 0;
-    rt_map_count = 0;
-
-    rt_mat_load_ctx_t ctx = { rt_global_materials, &rt_global_count, RT_MAT_MAX_GLOBAL };
-    rt_mat_load_global(&ctx);
-
-    if (rt_current_map[0])
-    {
-        RT_MAT_ChangeMap(rt_current_map);
-    }
-}
-
 static void rt_mat_normalize_name(const char *name, char *out, size_t outsize)
 {
     q_strlcpy(out, name, outsize);
@@ -2011,45 +1992,6 @@ static void rt_mat_normalize_name(const char *name, char *out, size_t outsize)
 void RT_MAT_NormalizeName(const char *name, char *out, size_t outsize)
 {
     rt_mat_normalize_name(name, out, outsize);
-}
-
-// "textures/+3_med25" -> 3, "progs/flame.mdl:frame2" -> 2 (a model or sprite
-// skin frame), anything else -> -1
-int RT_MAT_FrameDigit(const char *name)
-{
-    if (!q_strncasecmp(name, "textures/+", 10) && name[10] >= '0' && name[10] <= '9')
-    {
-        int         value = 0;
-        const char *p = name + 10;
-
-        while (*p >= '0' && *p <= '9' && value <= 9999)
-        {
-            value = value * 10 + (*p - '0');
-            p++;
-        }
-        return value;
-    }
-
-    {
-        const char *p = strstr(name, ":frame");
-
-        if (p && p[6] >= '0' && p[6] <= '9')
-        {
-            int value = 0;
-
-            p += 6;
-            while (*p >= '0' && *p <= '9' && value <= 9999)
-            {
-                value = value * 10 + (*p - '0');
-                p++;
-            }
-            if (*p == '\0' || *p == '_')
-            {
-                return value;
-            }
-        }
-    }
-    return -1;
 }
 
 void RT_MAT_GroupBaseOf(const char *name, char *out, size_t outsize)
@@ -2146,50 +2088,6 @@ rt_material_t *RT_MAT_Find(const char *name)
         return m;
     }
     return rt_mat_find_in(name, rt_global_materials, rt_global_count);
-}
-
-rt_material_t *RT_MAT_GetList(int which, int *outCount)
-{
-    if (which == RT_MAT_LIST_MAP)
-    {
-        if (outCount)
-            *outCount = rt_map_count;
-        return rt_map_materials;
-    }
-
-    if (outCount)
-        *outCount = rt_global_count;
-    return rt_global_materials;
-}
-
-int RT_MAT_AppendGlobal(const rt_material_t *mat)
-{
-    if (!rt_initialized || rt_global_count >= RT_MAT_MAX_GLOBAL)
-        return -1;
-
-    rt_global_materials[rt_global_count] = *mat;
-    return rt_global_count++;
-}
-
-void RT_MAT_SetListCounts(int globalCount, int mapCount)
-{
-    if (globalCount < 0)
-        globalCount = 0;
-    if (mapCount < 0)
-        mapCount = 0;
-    if (globalCount > RT_MAT_MAX_GLOBAL)
-        globalCount = RT_MAT_MAX_GLOBAL;
-    if (mapCount > RT_MAT_MAX_MAP)
-        mapCount = RT_MAT_MAX_MAP;
-
-    /* dropped entries must not stay findable through a stale valid flag */
-    for (int i = globalCount; i < rt_global_count && i < RT_MAT_MAX_GLOBAL; i++)
-        rt_global_materials[i].valid = false;
-    for (int i = mapCount; i < rt_map_count && i < RT_MAT_MAX_MAP; i++)
-        rt_map_materials[i].valid = false;
-
-    rt_global_count = globalCount;
-    rt_map_count = mapCount;
 }
 
 const char *RT_MAT_CurrentMap(void)

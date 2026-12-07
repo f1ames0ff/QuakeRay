@@ -237,7 +237,7 @@ static void TestShippedDefaultsAndVersion (const char *root, const char *vidsdl,
 	char *qdef = ReadFile (root, "Quake/quakedef.h");
 	if (qdef)
 	{
-		CHECK (strstr (qdef, "#define ENGINE_VERSION   0.70") != NULL, "quakedef.h must bump ENGINE_VERSION to 0.70");
+		CHECK (strstr (qdef, "#define ENGINE_VERSION   0.71") != NULL, "quakedef.h must bump ENGINE_VERSION to 0.71");
 		CHECK (strstr (qdef, "#define ENGINE_VER_PATCH 0") != NULL, "quakedef.h must set ENGINE_VER_PATCH 0");
 		free (qdef);
 	}
@@ -245,8 +245,8 @@ static void TestShippedDefaultsAndVersion (const char *root, const char *vidsdl,
 	char *rc = ReadFile (root, "Windows/QuakeRay.rc");
 	if (rc)
 	{
-		CHECK (strstr (rc, "FILEVERSION 0,70,0,0") != NULL, "QuakeRay.rc FILEVERSION must be 0,70,0,0");
-		CHECK (strstr (rc, "\"0.70.0\"") != NULL, "QuakeRay.rc FileVersion/ProductVersion must be 0.70.0");
+		CHECK (strstr (rc, "FILEVERSION 0,71,0,0") != NULL, "QuakeRay.rc FILEVERSION must be 0,71,0,0");
+		CHECK (strstr (rc, "\"0.71.0\"") != NULL, "QuakeRay.rc FileVersion/ProductVersion must be 0.71.0");
 		free (rc);
 	}
 }

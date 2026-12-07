@@ -4,7 +4,7 @@
 
 **QuakeRay** brings **full real-time path tracing** to the classic 1996 *Quake* on **Windows and Linux** — keeping every rocket jump, secret wall, mod, and feel of the original game intact while replacing baked 1990s lighting with physically simulated light, shadows, atmosphere, water, and reflections powered by Vulkan hardware ray tracing and [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK).
 
-[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.70.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
+[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.71.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
 
 ---
 
@@ -47,11 +47,11 @@ QuakeRay builds on QuakeSpasm and vkQuake compatibility while automatically disc
 - Specially optimized for massive community overhauls like **Arcane Dimensions** (handling huge levels with 1,500+ active lights via the GPU Light Grid, Direct ReSTIR, Irradiance Volumes, and persistent geometry caching smoothly).
 - Drop-in **Mods** menu supporting classic mod folders as well as Remastered add-ons.
 
-### 8. Live In-Game & Standalone Visual Editors (`quakerayeditor`)
+### 8. Standalone Visual Editor (`quakerayeditor`)
 Want to restyle an episode, paint glowing moss, tweak water roughness, or relight a favorite arena? You can do it live without ever opening Hammer/TrenchBroom or recompiling a `.bsp` map:
 - Paint **PBR materials** (roughness, metalness, emission, glass, water, mirror, light projectors, Relief POM depth) and **feathered SSS masks** with a live circular brush directly on surfaces, or synthesize **4x upscaled PBR texture sets** locally on GPU via the integrated Vulkan AI pipeline (`quakeray_ai_worker`).
 - Place, move, aim, and **marquee multi-select** custom point/spot lights with 3D gizmos, batch-edit groups of lights, and switch **cosmic sky / planet presets** alongside the **24-hour sky ephemeris**.
-- Available both **inside the game** and as the **standalone `quakerayeditor`** app on Windows and Linux.
+- Visual authoring lives exclusively in the **standalone `quakerayeditor`** app on Windows and Linux (no longer embedded inside the game binary); it exports `qray.materials.yaml` and `qray.lights.yaml` sidecar files loaded automatically by QuakeRay at runtime.
 
 ### 9. Cinematography, Crisp Pixel-Art or Filtered Textures & 3D Audio
 - **Native HDR & film-grade color**: Wide-gamut tone mapping (**AgX**, **ACES**, **Reinhard**, and **Q2RTX** profiles), native HDR display output, brightness-scaled physical bloom, subtle near depth-of-field, 3D volumetric smoke, and automatic exposure.
@@ -150,6 +150,9 @@ cd QuakeRay
 
 `./build_linux.sh` configures the engine, builds FidelityFX FSR 3.1 from source, compiles HLSL shaders to SPIR-V, packs `id1/qray.pkz`, and stages assets into `build/linux-debug/` (pass `QR_RUN_TESTS=1` to run the CPU test suite via CTest automatically). On Linux, the standalone `quakerayeditor` binary can be built standalone from the `renderer/` (`QuakeRaySDK`) CMake tree (`cmake -S renderer -B renderer/build`).
 
+### Developer Tools (`-developer` & `camera_observer`)
+- Launch with `-developer` (sets `developer 1`) to enable verbose diagnostic logging and the standalone `camera_observer` console command for free-flying scene inspection (press `Space` in observer mode to pause or unpause world simulation while keeping HUD/visuals clean).
+
 ### Architecture & Agent Documentation
 - [Architecture Index (`ARCHITECTURE.md`)](ARCHITECTURE.md) · [Performance Evidence (`PERFORMANCE.md`)](PERFORMANCE.md) · [Task-Graph Multithreading (`docs/multithreading.md`)](docs/multithreading.md)
 - Contributors and automated agents working in this repository must follow [`AGENTS.md`](AGENTS.md#mandatory-engine-mcp-workflow), including using the **QuakeRay engine MCP** as the primary engine-inspection interface.
@@ -179,6 +182,6 @@ These technologies help power QuakeRay. You do not need to install them separate
   </tr>
 </table>
 
-Also powered by [OpenAL Soft](https://openal-soft.org/) (3D HRTF audio) and [Dear ImGui](https://github.com/ocornut/imgui) (live visual editors and performance HUD).
+Also powered by [OpenAL Soft](https://openal-soft.org/) (3D HRTF audio) and [Dear ImGui](https://github.com/ocornut/imgui) (host dialogs and performance HUD).
 
 Logos identify the technologies used, not sponsorship or endorsement. Vulkan and the Vulkan logo are registered trademarks of the Khronos Group Inc. AMD, NVIDIA and their logos belong to their respective owners.

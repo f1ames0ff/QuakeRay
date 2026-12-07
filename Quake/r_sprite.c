@@ -34,7 +34,7 @@ extern cvar_t rt_dlight_intensity, rt_dlight_radius;
 R_GetSpriteFrame
 ================
 */
-mspriteframe_t *R_GetSpriteFrame (entity_t *currentent)
+static mspriteframe_t *R_GetSpriteFrame (entity_t *currentent)
 {
 	msprite_t      *psprite;
 	mspritegroup_t *pspritegroup;
@@ -85,8 +85,7 @@ mspriteframe_t *R_GetSpriteFrame (entity_t *currentent)
 R_CreateSpriteVertices
 ================
 */
-// The axes a sprite's quad is built on, by sprite type: R_CreateSpriteVertices
-// and the editor's picking and outline share this one switch.
+// The axes a sprite's quad is built on, by sprite type.
 static qboolean R_SpriteQuadAxes (entity_t *e, vec3_t out_up, vec3_t out_right)
 {
 	msprite_t *psprite = (msprite_t *)e->model->extradata;
@@ -130,29 +129,6 @@ static qboolean R_SpriteQuadAxes (entity_t *e, vec3_t out_up, vec3_t out_right)
 		return false;
 	}
 	return true;
-}
-
-// The four corners of the quad R_CreateSpriteVertices draws (down-left, up-left,
-// up-right, down-right): the editor's picking and outline use them, so they hit
-// and draw the sprite where it is.
-void R_GetSpriteQuadCorners (entity_t *e, mspriteframe_t *frame, vec3_t corners[4])
-{
-	vec3_t up, right;
-
-	if (!e || !e->model || !frame || !R_SpriteQuadAxes (e, up, right))
-		return;
-
-	VectorMA (e->origin, frame->down, up, corners[0]);
-	VectorMA (corners[0], frame->left, right, corners[0]);
-
-	VectorMA (e->origin, frame->up, up, corners[1]);
-	VectorMA (corners[1], frame->left, right, corners[1]);
-
-	VectorMA (e->origin, frame->up, up, corners[2]);
-	VectorMA (corners[2], frame->right, right, corners[2]);
-
-	VectorMA (e->origin, frame->down, up, corners[3]);
-	VectorMA (corners[3], frame->right, right, corners[3]);
 }
 
 static void R_CreateSpriteVertices (entity_t *e, mspriteframe_t *frame, QrVertex vertices[4])

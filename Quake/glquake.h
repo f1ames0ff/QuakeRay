@@ -68,8 +68,6 @@ extern int glx, gly, glwidth, glheight;
 void       R_TimeRefresh_f (void);
 void       R_ReadPointFile_f (void);
 texture_t *R_TextureAnimation (texture_t *base, int frame);
-void       R_SetTextureFrameOverride (const entity_t *ent, int frame);
-texture_t *R_TextureForEntityFrame (texture_t *base, const entity_t *ent);
 
 typedef enum
 {
@@ -344,12 +342,9 @@ qboolean R_CullBox (vec3_t emins, vec3_t emaxs);
 void     R_StoreEfrags (efrag_t **ppefrag);
 qboolean R_CullModelForEntity (entity_t *e);
 void     R_RotateForEntity (float matrix[16], vec3_t origin, vec3_t angles);
-mspriteframe_t *R_GetSpriteFrame (entity_t *e);
-// The four corners of the sprite quad the renderer draws, for the editor.
-void R_GetSpriteQuadCorners (entity_t *e, mspriteframe_t *frame, vec3_t corners[4]);
-// The draw task the editor's GUI has to wait for (the one that uploads the
-// frame's lights); invalid when tasks are off.
-extern task_handle_t rt_editor_draw_done_task;
+// The draw task the GUI debug overlays wait for (the one that finishes
+// viewmodel/scene upload and view matrix setup); invalid when not set.
+extern task_handle_t rt_gui_draw_done_task;
 void R_InitParticles (void);
 void R_DrawParticles (cb_context_t *cbx);
 void CL_RunParticles (void);
@@ -409,14 +404,11 @@ void RT_ClusterVolumeVerifyStats (uint64_t *samples, uint64_t *mismatch, uint64_
 void RT_ClusterVolumeResetVerify (void);
 void RT_PointClusterCacheSetEnabled (qboolean enabled);
 void RT_BrushClusterCacheReset (void);
-void RT_InvalidateSurfacePackCache (void);
 void RT_LightReportDumpHeader (FILE *f);
 void RT_LightReport_f (void);
 void RT_LightGridReport_f (void);
 void RT_PrintEmissiveStats (void);
 void RT_LightReportDump_f (void);
-/* Places a spot dlight at the crosshair; the editor will create them itself later. */
-void RT_DlightSpot_f (void);
 // Non-NULL while rt_light_report_dump is writing; RT_LightReportPrint mirrors every
 // report line into this file in addition to the console so the dump and the readout match.
 extern FILE *rt_light_report_file;
@@ -553,9 +545,6 @@ void RT_GetSkyColor (float color[3]);
 void RT_GetSunColor (float color[3]);
 void RT_GetWaterColor (float color[3]);
 void RT_GetAcidColor (float color[3]);
-// The sun editor (rt_sky_sun_edit): while it is on, the sun is placed where the
-// crosshair points, and there it stays.
-void RT_UpdateSunEditor (void);
 // The color the procedural clouds are composited over the sky with.
 void RT_GetSkyCloudsColor (float color[3]);
 // The tint color of the procedural moon and moonlight.

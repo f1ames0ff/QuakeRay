@@ -22,7 +22,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // view.c -- player eye positioning
 
 #include "quakedef.h"
-#include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
 
@@ -913,11 +912,9 @@ void V_CalcRefdef (void)
 	if (chase_active.value)
 		Chase_UpdateForDrawing (); // johnfitz
 
-	// qr light editor / photocam / camera observer: the free camera takes the
+	// photocam / camera observer: the free camera takes the
 	// view over
-	if (QR_Editor_Active ())
-		QR_Editor_UpdateView ();
-	else if (PhotoCam_Active ())
+	if (PhotoCam_Active ())
 		PhotoCam_UpdateView ();
 	else if (Observer_Active ())
 		Observer_UpdateView ();
@@ -949,7 +946,7 @@ void V_SetupFrame (void)
 	{
 		if (cl.intermission)
 			V_CalcIntermissionRefdef ();
-		else if (!cl.paused || QR_Editor_Active () || PhotoCam_Active ())
+		else if (!cl.paused || PhotoCam_Active () || Observer_Active ())
 			V_CalcRefdef ();
 	}
 }
