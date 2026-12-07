@@ -20,8 +20,7 @@
 
 #include "quakedef.h"
 
-void     Observer_Register (void);
-void     Observer_Unregister (void);
+void     Observer_Init (void);
 
 qboolean Observer_Active (void);
 qboolean Observer_Frozen (void);

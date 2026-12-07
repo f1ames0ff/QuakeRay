@@ -24,7 +24,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // screen.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "quakedef.h"
-#include "qr_editor.h"
 #include "qr_gui.h"
 #include "photocam.h"
 #include "observer.h"
@@ -73,7 +72,6 @@ extern cvar_t crosshair;
 extern cvar_t crosshair_def;
 extern cvar_t crosshair_size;
 extern cvar_t rt_dtal_debug;
-extern void   RT_ApplyPendingSunEditor (void);
 
 qboolean scr_initialized; // ready to draw
 static unsigned int scr_gui_frame_serial;
@@ -1057,17 +1055,7 @@ static void SCR_DrawGUI (void *unused)
 	}
 	else
 	{
-		// qr light editor: while it is active the whole interface belongs to it
-		// (ImGui draws the panel, the hints and the crosshair); only the console
-		// stays, being the way the editor is driven as well.
-		if (QR_Editor_Active ())
-		{
-			SCR_DrawConsole (cbx);
-			if (key_dest == key_menu)
-				M_Draw (cbx);
-			QR_Editor_DrawPanel (cbx);
-		}
-		else if (PhotoCam_Active ())
+		if (PhotoCam_Active ())
 		{
 			if (scr_con_current)
 			{
@@ -1212,14 +1200,10 @@ void SCR_UpdateScreen (qboolean wait_for_end)
 		task_handle_t setup_frame_task = Task_AllocateAndAssignFunc (SCR_SetupFrame, NULL, 0);
 		task_handle_t acquire_rendering_task = Task_AllocateAndAssignFunc (GL_AcquireRenderingTask, NULL, 0);
 		Task_AddDependency (begin_rendering_task, acquire_rendering_task);
-		// the equalizer, sun editor, and editor's queued host actions land and
-		// dirty materials are re-synthesized on the main thread before marking
-		// reads the static-submit flag (R_MarkSurfaces) and before the frame's
-		// tasks read host state; SDL2 ImGui platform work also runs here before
-		// submit
+		// Equalizer queued host actions land on the main thread before the
+		// frame's tasks read host state; SDL2 ImGui platform work also runs
+		// here before submit.
 		SNDEQ_DrainActions ();
-		RT_ApplyPendingSunEditor ();
-		QR_Editor_FlushDirty ();
 		scr_gui_frame_serial++;
 		QR_GUI_PrepareMainThreadFrame ((float) host_frametime);
 		V_RenderView (begin_rendering_task, setup_frame_task, draw_done_task);
@@ -1228,10 +1212,10 @@ void SCR_UpdateScreen (qboolean wait_for_end)
 
 		Task_AddDependency (begin_rendering_task, draw_gui_task);
 		Task_AddDependency (setup_frame_task, draw_gui_task);
-		// The GUI must not read the frame's uploaded lights
-		// (the editor's panel and its wireframes) before the draw that uploads them
-		if (rt_editor_draw_done_task != INVALID_TASK_HANDLE)
-			Task_AddDependency (rt_editor_draw_done_task, draw_gui_task);
+		// ImGui debug overlays (DTAL arrows) read frame view matrices and
+		// debug arrow buffers populated during scene upload before draw_gui_task.
+		if (rt_gui_draw_done_task != INVALID_TASK_HANDLE)
+			Task_AddDependency (rt_gui_draw_done_task, draw_gui_task);
 		Task_AddDependency (draw_gui_task, draw_done_task);
 		Task_AddDependency (draw_done_task, end_rendering_task);
 		task_handle_t tasks[] = {begin_rendering_task, acquire_rendering_task, setup_frame_task, draw_done_task, draw_gui_task, end_rendering_task};

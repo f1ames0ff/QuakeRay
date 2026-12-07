@@ -16,7 +16,6 @@
 //
 
 #include "rt_distortions.h"
-#include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
 
@@ -99,7 +98,7 @@ static double RT_Distortion_StepClock (void)
 		return rt_distortion_clock;
 	}
 
-	const qboolean frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
+	const qboolean frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
 	double         dt = rt - rt_distortion_prev_realtime;
 	rt_distortion_prev_realtime = rt;
 	if (!frozen && dt > 0.0)
@@ -709,7 +708,7 @@ void RT_Distortion_UploadFrame (void)
 	}
 
 	const double   now = RT_Distortion_StepClock ();
-	const qboolean frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
+	const qboolean frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
 
 	RT_Distortion_PruneStaleRockets (now);
 

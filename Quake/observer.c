@@ -19,7 +19,6 @@
 #include "glquake.h"
 #include "observer.h"
 #include "photocam.h"
-#include "qr_editor.h"
 #include "client.h"
 
 #define OBSERVER_DEG2RAD(a) ((a) * M_PI_DIV_180)
@@ -86,11 +85,6 @@ static void Observer_Start (void)
 	if (observer.active)
 		return;
 
-	if (QR_Editor_Active ())
-	{
-		Con_Printf ("camera_observer: the qr editor is active\n");
-		return;
-	}
 	if (PhotoCam_Active ())
 	{
 		Con_Printf ("camera_observer: photocam is active\n");
@@ -295,27 +289,12 @@ void Observer_OnNewMap (void)
 
 	observer.active = false;
 	observer.zooming = false;
+	observer.live = false;
 
 	Con_Printf ("camera_observer: off (the map changed)\n");
 }
 
-static cmd_function_t *observer_cmd;
-
-void Observer_Register (void)
+void Observer_Init (void)
 {
-	if (observer_cmd != NULL)
-		return;
-
-	observer_cmd = Cmd_AddCommand2 ("camera_observer", Observer_f, src_command);
-}
-
-void Observer_Unregister (void)
-{
-	Observer_Stop ();
-
-	if (observer_cmd != NULL)
-	{
-		Cmd_RemoveCommand (observer_cmd);
-		observer_cmd = NULL;
-	}
+	Cmd_AddCommand ("camera_observer", Observer_f);
 }

@@ -21,7 +21,6 @@
 
 #include "quakedef.h"
 #include "snd_eq.h"
-#include "qr_editor.h"
 #include "qr_gui.h"
 
 typedef struct
@@ -71,17 +70,14 @@ static void SNDEQ_SetDialogOpen (qboolean open)
 	{
 		eq_drag_band = -1;
 		QR_GUI_ClearInputState ();
-		if (!QR_Editor_Active ())
-		{
-			key_dest = eq_previous_dest;
-			Key_ClearStates ();
-			SDL_ShowCursor (SDL_ENABLE);
-			QR_GUI_SetMouseCursor (0);
-			if (key_dest == key_game)
-				IN_Activate ();
-			else
-				IN_DeactivateForMenu ();
-		}
+		key_dest = eq_previous_dest;
+		Key_ClearStates ();
+		SDL_ShowCursor (SDL_ENABLE);
+		QR_GUI_SetMouseCursor (0);
+		if (key_dest == key_game)
+			IN_Activate ();
+		else
+			IN_DeactivateForMenu ();
 	}
 }
 
@@ -92,11 +88,6 @@ qboolean SNDEQ_DialogActive (void)
 
 void SNDEQ_OpenDialog (void)
 {
-	if (QR_Editor_Active ())
-	{
-		Con_Printf ("Close the editor before opening the equalizer.\n");
-		return;
-	}
 	SNDEQ_SetDialogOpen (true);
 }
 

@@ -35,7 +35,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_light_volume_local.h"
 #include "rt_idtech8_policy.h"
 #include "rt_distortions.h"
-#include "qr_editor.h"
 #include "snd_eq.h"
 #include "photocam.h"
 #include "observer.h"
@@ -270,7 +269,6 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_sky_planet_rings, "1") \
 	CVAR_DEF_T (rt_sky_planet_ring_tilt, "24") \
 	CVAR_DEF_T (rt_flashlight, "0") \
-	CVAR_DEF_T (rt_dlightspot_intensity, "1") \
 	\
 	CVAR_DEF_T (rt_muzzleoffs_x, "0") \
 	CVAR_DEF_T (rt_muzzleoffs_y, "-30") \
@@ -514,10 +512,6 @@ cvar_t rt_upload_trace = {"rt_upload_trace", "0", CVAR_NONE};
 
 cvar_t rt_light_report_filter = {"rt_light_report_filter", "", 0};
 cvar_t r_particles_overflow = {"r_particles_overflow", "0", CVAR_ARCHIVE};
-
-// The sun editor is a mode, not a setting: it must not come back on after a
-// restart, which would grab the sun without anybody asking for it.
-cvar_t rt_sky_sun_edit = {"rt_sky_sun_edit", "0", 0};
 
 static void RT_LockCvar (cvar_t *var)
 {
@@ -3401,53 +3395,6 @@ void RT_GetAcidColor (float color[3])
 
 #define RAD2DEG(a) ((a) / M_PI_DIV_180)
 
-static atomic_uint32_t rt_sun_edit_pending;
-static float           rt_sun_edit_pitch;
-static float           rt_sun_edit_yaw;
-
-// The crosshair is the view vector of the frame, bob and weapon kick included,
-// and the sun goes exactly where it points. The light, the god rays and the sky
-// read rt_sky_sun_pitch/rt_sky_sun_yaw through AngleVectors and take -forward as the
-// direction toward the sun, so the sun's sine of pitch is the view vector's own
-// z -- which is already -sin of the view pitch -- and its yaw is the view yaw
-// turned around.
-void RT_UpdateSunEditor (void)
-{
-	float pitch, yaw;
-
-	if (!CVAR_TO_BOOL (rt_sky_sun_edit) || !CVAR_TO_BOOL (rt_physical_sun))
-		return;
-
-	if (key_dest != key_game || (QR_Editor_Active () && !QR_Editor_Flying ()))
-		return;
-
-	pitch = (float)RAD2DEG (asin (CLAMP (-1.0f, vpn[2], 1.0f)));
-	yaw = anglemod ((float)RAD2DEG (atan2 (vpn[1], vpn[0])) + 180.0f);
-	if (yaw > 180.0f)
-		yaw -= 360.0f;
-
-	// Runs inside R_SetupViewBeforeMark on a render worker thread: publish the
-	// computed angles for main-thread cvar commit in RT_ApplyPendingSunEditor.
-	rt_sun_edit_pitch = pitch;
-	rt_sun_edit_yaw = yaw;
-	Atomic_StoreUInt32 (&rt_sun_edit_pending, 1);
-}
-
-void RT_ApplyPendingSunEditor (void)
-{
-	if (Tasks_IsWorker ())
-		return;
-
-	if (!Atomic_ExchangeUInt32 (&rt_sun_edit_pending, 0))
-		return;
-
-	if (!CVAR_TO_BOOL (rt_sky_sun_edit) || !CVAR_TO_BOOL (rt_physical_sun))
-		return;
-
-	Cvar_SetValueQuick (&rt_sky_sun_pitch, rt_sun_edit_pitch);
-	Cvar_SetValueQuick (&rt_sky_sun_yaw, rt_sun_edit_yaw);
-}
-
 void RT_GetSkyCloudsColor (float color[3])
 {
 	RT_ColorGet (&rt_colors[RT_COLOR_CLOUDS], color);
@@ -3777,10 +3724,28 @@ static void GL_InitInstance (void)
 	RT_MAT_Init ();
 	RT_LIGHT_Init ();
 
-	QR_Editor_Init (); // qr light editor console commands
 	PhotoCam_Init ();
+	if (COM_CheckParm ("-developer"))
+		Observer_Init ();
 
-	QR_GUI_Init (VID_GetWindow (), (void *)(intptr_t) vulkan_globals.instance, NULL, 0);
+	{
+		int   font_handle = -1;
+		int   font_size = COM_OpenFile ("gfx/Roboto-Regular.ttf", &font_handle, NULL);
+		void *font_data = NULL;
+
+		if (font_handle != -1)
+		{
+			if (font_size > 0)
+			{
+				font_data = malloc ((size_t)font_size);
+				if (font_data)
+					Sys_FileRead (font_handle, font_data, font_size);
+			}
+			COM_CloseFile (font_handle);
+		}
+
+		QR_GUI_Init (VID_GetWindow (), (void *)(intptr_t) vulkan_globals.instance, font_data, font_data ? font_size : 0);
+	}
 
 	Cmd_AddCommand ("rt_pfnreloadshaders", RT_ReloadShaders);
 	Cmd_AddCommand ("rt_light_report", RT_LightReport_f);
@@ -3790,7 +3755,6 @@ static void GL_InitInstance (void)
 	Cmd_AddCommand ("rt_light_volume_local_list", RT_LightVolumeLocalList_f);
 	Cmd_AddCommand ("rt_light_report_dump", RT_LightReportDump_f);
 	Cmd_AddCommand ("rt_dtal_rebuild", RT_DtalRebuild_f);
-	Cmd_AddCommand ("dlightspot", RT_DlightSpot_f);
 	Cmd_AddCommand ("fog", RT_Fog_Cmd);
 	Cmd_AddCommand ("rt_stats", RT_Stats_f);
 	Cmd_AddCommand ("rt_test_waterdrops", RT_TestWaterDrops_f);
@@ -4682,7 +4646,6 @@ static void RT_FillIdTech8Illumination (QrDrawFrameIlluminationParams *p)
 static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 {
 	const QrExtent2D winsize = {.width = vid.width, .height = vid.height};
-	const qboolean editor_active = QR_Editor_Active ();
 
 	QrDrawFrameRenderResolutionParams resolution_params = {0};
 	ResolutionToQray (&resolution_params, winsize);
@@ -4777,7 +4740,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.indexOfRefractionWater = CVAR_TO_FLOAT (rt_refr_water),
 		.waterWaveSpeed = METRIC_TO_QUAKEUNIT (CVAR_TO_FLOAT (rt_water_speed)),
 		.waterWaveNormalStrength = CVAR_TO_FLOAT (rt_water_normstren),
-		.turbWarpStrength = editor_active ? 0.0f : CVAR_TO_FLOAT (rt_turb_warp),
+		.turbWarpStrength = CVAR_TO_FLOAT (rt_turb_warp),
 		.waterColor = RT_VEC3 (water_color),
 		.acidColor = RT_VEC3 (acid_color),
 		.waterWaveTextureDerivativesMultiplier = CVAR_TO_FLOAT (rt_water_normsharp),
@@ -4957,7 +4920,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	QrPostEffectsBloomParams bloom_effect = GL_BuildBloomPostParams ();
 
 	const qboolean show_near_dof =
-		!cl.intermission && !editor_active && CVAR_TO_BOOL (r_drawviewmodel) && cl.stats[STAT_HEALTH] > 0;
+		!cl.intermission && CVAR_TO_BOOL (r_drawviewmodel) && cl.stats[STAT_HEALTH] > 0;
 	QrPostEffectsNearDofParams near_dof_effect = GL_BuildNearDofParams (show_near_dof);
 
 	static QrPostEffectsSharpenParams sharpen_effect = {0};
@@ -5018,31 +4981,13 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	float cameranear = GL_GetCameraNear (DEG2RAD (r_fovx), DEG2RAD (r_fovy));
 	float camerafar = q_max (GL_GetCameraFar (), ray_length);
 
-	// The editor, photocam and observer can freeze the world clock; keep a
+	// Photocam and observer can freeze the world clock; keep a
 	// continuous render clock synced to cl.time on map changes and advance it
 	// monotonically only when unfrozen so toggling pause never teleports clouds.
-	static double    rt_render_frame_time = 0.0;
-	static double    rt_render_last_cl_time = 0.0;
-	static uint32_t  rt_render_last_ticks = 0;
-	static qboolean  rt_render_clock_init = false;
-	static qmodel_t *rt_render_clock_world = NULL;
-	const qboolean   held_clock = QR_Editor_Frozen () || PhotoCam_Active () || Observer_Active ();
-	const uint32_t   now_ticks = (uint32_t)SDL_GetTicks ();
-	const double     cl_time_sec = (double)cl.time;
-	if (!rt_render_clock_init || rt_render_clock_world != cl.worldmodel || cl_time_sec + 0.1 < rt_render_last_cl_time)
-	{
-		rt_render_frame_time = cl_time_sec;
-		rt_render_clock_init = true;
-		rt_render_clock_world = cl.worldmodel;
-	}
-	else if (!held_clock)
-	{
-		const uint32_t delta_ms = now_ticks - rt_render_last_ticks;
-		rt_render_frame_time += (double)delta_ms / 1000.0;
-	}
-	rt_render_last_ticks = now_ticks;
-	rt_render_last_cl_time = cl_time_sec;
-	const double frame_time = rt_render_frame_time;
+	static rt_render_clock_t rt_render_clock = {0};
+	const qboolean           held_clock = RT_RenderClockHeld (cl.paused, PhotoCam_Frozen (), Observer_Frozen ()) != 0;
+	const double             frame_time = RT_RenderClockStep (
+		&rt_render_clock, cl.worldmodel, (double)cl.time, (uint32_t)SDL_GetTicks (), held_clock);
 
 	QrDrawFrameInfo info = {
 		.worldUpVector = {0, 0, 1},
@@ -5068,21 +5013,21 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.postEffectParams =
 			{
 				.pChromaticAberration = &chromatic_aberration_effect,
-				.pWaves = (!editor_active && CVAR_TO_INT32(r_waterwarp) == 1) ? &waves_effect : NULL,
-				.pColorTint = (cl.intermission || editor_active) ? NULL : &tint_effect,
-				.pRadialBlur = (cl.intermission || editor_active) ? NULL : &radial_effect,
+				.pWaves = (CVAR_TO_INT32(r_waterwarp) == 1) ? &waves_effect : NULL,
+				.pColorTint = cl.intermission ? NULL : &tint_effect,
+				.pRadialBlur = cl.intermission ? NULL : &radial_effect,
 				.pBloom = &bloom_effect,
 				.pNearDof = show_near_dof ? &near_dof_effect : NULL,
 				.pSharpen = &sharpen_effect,
 				.pVignette = &vignette_effect,
 				.pFilmGrain = &filmgrain_effect,
 				.localExposure = CLAMP (0.0f, CVAR_TO_FLOAT (rt_local_exposure), 1.0f),
-				.pGameplayFeedback = (cl.intermission || editor_active) ? NULL : &feedback_effect,
+				.pGameplayFeedback = cl.intermission ? NULL : &feedback_effect,
 				.pLensFlare = &lens_flare_effect,
 				.pColorGrading = &color_grading_effect,
 				.pDistortion = &distortion_effect,
 				.pMotionBlur = &motion_blur_effect,
-				.pWaterDrops = (cl.intermission || editor_active) ? NULL : &waterdrops_effect,
+				.pWaterDrops = cl.intermission ? NULL : &waterdrops_effect,
 			},
 		.pDebugParams = &debug_params,
 		.renderUiOnly = RT_ShouldRenderUiOnly (cl.worldmodel != NULL, cls.signon == SIGNONS),
@@ -5310,37 +5255,6 @@ static void VID_InitModelist (void)
 			nummodes++;
 		}
 	}
-}
-
-static void RT_SunEditChanged_f (cvar_t *var)
-{
-	(void)var;
-
-	if (CVAR_TO_BOOL (rt_sky_sun_edit))
-	{
-		Atomic_StoreUInt32 (&rt_sun_edit_pending, 0);
-		Con_Printf ("Sun editor: the sun follows the crosshair, press fire to leave it there.\n");
-
-		if (!CVAR_TO_BOOL (rt_physical_sky))
-		{
-			Con_Printf ("Sun editor: rt_physical_sky is 0, and the classic sky has no sun to place -- set rt_physical_sky 1 first.\n");
-		}
-		else if (CVAR_TO_FLOAT (rt_sky_sun) <= 0.0f)
-		{
-			Con_Printf ("Sun editor: rt_sky_sun is 0, so there is no sun to see -- set rt_sky_sun 1 first.\n");
-		}
-	}
-	else
-	{
-		if (!Tasks_IsWorker () && Atomic_ExchangeUInt32 (&rt_sun_edit_pending, 0) && CVAR_TO_BOOL (rt_physical_sun))
-		{
-			Cvar_SetValueQuick (&rt_sky_sun_pitch, rt_sun_edit_pitch);
-			Cvar_SetValueQuick (&rt_sky_sun_yaw, rt_sun_edit_yaw);
-		}
-		Con_Printf ("Sun placed: rt_sky_sun_pitch %s, rt_sky_sun_yaw %s\n", rt_sky_sun_pitch.string, rt_sky_sun_yaw.string);
-	}
-
-	QR_Editor_SunPlacement (CVAR_TO_BOOL (rt_sky_sun_edit));
 }
 
 static void RT_SunPreset_f (cvar_t *var)
@@ -5609,7 +5523,6 @@ void VID_Init (void)
 		Cvar_SetROM ("rt_globallight_mult", "10");
 
 		Cvar_RegisterVariable (&rt_light_report_filter);
-		Cvar_RegisterVariable (&rt_sky_sun_edit);
 		Cvar_RegisterVariable (&r_particles_overflow);
 
 		Cvar_SetCallback (&rt_particle_resolve_cache, RT_ParticleResolveCacheChanged_f);
@@ -5632,7 +5545,6 @@ void VID_Init (void)
 	Cvar_SetCallback (&rt_sky_sun_preset, RT_SunPreset_f);
 	Cvar_SetCallback (&rt_sky_clouds_quality, VID_CloudsQuality_f);
 	VID_CloudsQuality_f (&rt_sky_clouds_quality);
-	Cvar_SetCallback (&rt_sky_sun_edit, RT_SunEditChanged_f);
 	Cvar_SetCallback (&rt_light_styles, RT_LightStylesChanged_f);
 	Cvar_SetCallback (&rt_light_styles_reach, RT_LightStylesChanged_f);
 	Cvar_SetCallback (&rt_brush_persistent, RT_BrushPersistentChanged_f);
@@ -5781,7 +5693,7 @@ void VID_Init (void)
 
 static void VID_UpdateMouseGrab (void)
 {
-	if (SNDEQ_DialogActive () || (QR_Editor_PanelOpen () && key_dest == key_game))
+	if (SNDEQ_DialogActive ())
 	{
 		IN_FreeCursorForGui ();
 		SDL_ShowCursor (SDL_DISABLE);

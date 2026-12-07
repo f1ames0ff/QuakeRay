@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.71.0
+
+### Removed
+- **Legacy in-game visual editor removed** — deleted the legacy coupled in-game editor (`qr_editor`, `qr_editor_stop`, `qr_lights_regen`, `qr_material_editor_debug`, `qr_devmode`, `rt_sky_sun_edit`, `dlightspot`, and `Quake/qr_editor.c`/`.h`) from the game binary. All visual authoring now lives in the standalone `quakerayeditor` application, while the QuakeRay engine retains runtime `qray.materials.yaml` / `qray.lights.yaml` loading and Dear ImGui host dialogs and telemetry HUD.
+
+### Changed
+- **`-developer` launch flag & standalone `camera_observer`** — replaced the retired `qr_devmode` cvar with the `-developer` command-line flag (`developer 1`) and promoted `camera_observer` to a standalone developer-mode console command (while keeping `photocam` available for normal play).
+
+### Fixed
+- **Unpaused animation and dynamic entities in `camera_observer` / `photocam`** — unpausing world simulation with `Space` inside free-camera modes now advances renderer shader time (`currentTime`) so lava/teleporter warps and procedural sky/clouds animate normally, and continues sending FTE entity-delta frame acknowledgments (`CL_SendMove(NULL)`) so dynamic entities such as lava balls no longer flicker or drop.
+
 ## v0.70.0
 
 ### Added

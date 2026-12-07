@@ -413,7 +413,6 @@ set(CORE_SOURCES
     Quake/rt_weapon_fx.c
     Quake/rt_pkz.c
     Quake/rt_stats_gui.c
-    Quake/qr_editor.c
     Quake/qr_gpu_context.cpp
     Quake/qr_resources.c
     Quake/qr_spatial_adapter.cpp
@@ -781,7 +780,7 @@ endif()
 # ============================================================================
 # Runtime assets
 # ============================================================================
-# The qr light editor loads the GUI font from next to the executable.
+# Copy the ImGui font next to the executable.
 add_custom_command(TARGET quakeray POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:quakeray>/fonts"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different

@@ -24,7 +24,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_misc.c
 
 #include "quakedef.h"
-#include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
 #include "rt_material.h"
@@ -398,9 +397,6 @@ void R_NewMap (void)
 {
 	int      i;
 
-	// The editor's picked surfaces and its material snapshot belong to the map
-	// that is being replaced; close it before any of that is freed.
-	QR_Editor_OnNewMap ();
 	PhotoCam_OnNewMap ();
 	Observer_OnNewMap ();
 	RT_LightVolumeLocalReset ();

@@ -1,6 +1,6 @@
 # QuakeRay Portable Toolkit — Plan
 
-Status: draft. Revision 9. Date: 2026-10-24.
+Status: draft. Revision 10. Date: 2026-12-07.
 
 Diagram: [architecture-portable-toolkit.html](architecture-portable-toolkit.html)
 
@@ -12,11 +12,12 @@ QuakeRay Portable Toolkit is a **source-level toolkit**, not an engine. The supp
 - A C++ host can declare all device requirements before creation and receive
   the SDK-owned NVRHI/Vulkan device as a borrowed shared context.
 - A host engine implements an adapter that imports its map/assets into the toolkit contracts.
-- The coupled Quake editor edits lights, materials and DTAL controls. The standalone
-  `quakerayeditor` now previews OBJ/BSP29 scenes, picks surfaces/lights, edits material,
-  light and render settings, and writes its session material/level documents. The SDK
-  now exposes the source-level host contracts and sidecar semantic model; a shared
-  engine-free editor core and file codec still remain future work.
+- The legacy coupled in-game editor (`Quake/qr_editor.c`) was retired and removed in v0.71.0;
+  all visual authoring now lives exclusively in the standalone `quakerayeditor`, which
+  previews OBJ/BSP29 scenes, picks surfaces/lights, edits material, light and render
+  settings, and writes `qray.materials.yaml` / `qray.lights.yaml` sidecars read by
+  QuakeRay at runtime. The SDK now exposes the source-level host contracts and sidecar
+  semantic model; a shared engine-free editor core and file codec still remain future work.
 - The existing `quakeray.exe` is the **reference Quake host**, not a new binary. There is no separate `qray_game` product.
 
 Out of scope for this plan:
@@ -191,9 +192,10 @@ and 4.8.
   parameters, global render settings, and session writes to material/level
   documents. PAK/archive extraction beyond the current BSP path and a generic
   engine-free authoring core remain.
-- The coupled `Quake/qr_editor.c` and `Quake/qr_gui.cpp` remain in the Quake
-  host. The next work is the engine-free editor core plus the map/material
-  adapter; the files are not copied into the SDK.
+- The legacy coupled `Quake/qr_editor.c` has been removed from the Quake host (v0.71.0);
+  `Quake/qr_gui.cpp` remains only as the Dear ImGui bridge for runtime dialogs and
+  telemetry HUD. All visual authoring lives in standalone `quakerayeditor`, while the
+  remaining work is the engine-free editor core plus the map/material adapter.
 - The current panel has `Scene`, `Entities`, `Render` and `Materials` tabs.
   Remaining work is documented in `renderer/docs/editor-parity.md`; this plan
   does not present the current session writer as the final generic sidecar.
@@ -204,7 +206,7 @@ and 4.8.
 - `renderer/Source/ClusterLightLists.cpp`, `renderer/Source/LightManager.cpp` — lighting runtime.
 - `Quake/rt_dtal_groups.c`, `Quake/rt_dtal_lod.c`, `Quake/rt_cluster_select.c` — engine-free DTAL runtime.
 - `Quake/gl_rlight.c`, `Quake/r_world.c` — Quake host / reference adapter inputs.
-- `Quake/qr_editor.c`, `Quake/qr_gui.cpp` — in-engine editor (coupled).
+- `Quake/qr_gui.cpp` — Dear ImGui bridge for host dialogs and telemetry HUD (`Quake/qr_editor.c` removed in v0.71.0).
 - `renderer/Source/VulkanDevice.cpp`, `ASManager` — Vulkan/AS ownership.
 
 ## 4.5 Spatial contract — implementation 2026-10-22
@@ -379,7 +381,7 @@ supersedes its `unitsPerMeter` and Quake-unit compatibility details.
 - Sidecar save/reload; per-entry identity report.
 - No static resubmit for the common material path; measure texture re-synthesis and upload cost.
 - No-PVS OLEF test on a synthetic scene (8 fast + tail; cluster 0; p99 OLEF).
-- Keep the slice small: `rt_material`/`rt_lights`/`qray.h` plus a test hook, not a `qr_editor.c` rewrite.
+- Keep the slice small: `rt_material`/`rt_lights`/`qray.h` plus a test hook *(note: legacy `qr_editor.c` has since been removed in v0.71.0)*.
 
 ### Phase 2 — Contract spec and conformance
 
@@ -395,9 +397,9 @@ supersedes its `unitsPerMeter` and Quake-unit compatibility details.
 
 ### Phase 3 — Standalone editor extraction
 
-- Extract a shared editor core from `qr_gui` and the authoring model.
+- Build out the shared engine-free authoring core directly inside `quakerayeditor` and `QuakeRaySDK` (the legacy coupled `Quake/qr_editor.c` has been removed from the Quake host in v0.71.0).
 - `quakerayeditor` loads a Quake map through its current BSP preview path.
-- Same fixed-camera image as the in-engine editor within tolerance.
+- Parity against reference QuakeRay captures within tolerance.
 - No game logic; no per-engine adapter code in the editor core.
 
 ### Phase 4 — Runtime updates
@@ -419,11 +421,11 @@ supersedes its `unitsPerMeter` and Quake-unit compatibility details.
   light state, saves and reloads its documents, and reports per-entry binding
   status; no game logic; no per-engine code in the core.
 - **Conformance:** `lighting`/`authoring`/`editor core` compile without engine headers; a mock host passes the contract tests; capability flags are honored.
-- **No hidden work:** with the editor off and no edits, `staticSubmits = 0`, `materialUpdates = 0`, no new allocations/locks, unchanged geometry uploads equal.
+- **No hidden work:** with no edits, `staticSubmits = 0`, `materialUpdates = 0`, no new allocations/locks, unchanged geometry uploads equal.
 - **Material path:** a common roughness/emission edit does not trigger geometry re-upload; cost is measured.
 - **No-PVS:** OLEF p99 <= 0.5% is adequate; >2% requires a visibility structure.
 - **Identity:** a no-op recompile preserves bindings; a dependency-only change does not orphan surface edits; ambiguous bindings are reported.
-- **Editor extraction:** fixed-camera image matches the in-engine editor within tolerance; `qr_gui` and the authoring model are reused, not duplicated.
+- **Editor extraction:** fixed-camera image matches reference QuakeRay output within tolerance; standalone `quakerayeditor` and the authoring model own the visual editor UI cleanly.
 
 ## 7. Non-goals
 
@@ -441,7 +443,7 @@ supersedes its `unitsPerMeter` and Quake-unit compatibility details.
 | Scope classification | Host-owned deformation, stencil/RTT, arbitrary blend equations or multi-view is mistaken for an SDK gap | State the division explicitly; require an equivalent upload or a host-owned composition path |
 | No-PVS quality | OLEF >2% or cluster 0 empty | Omitted PVS tables synthesize all-visible rows; a host with occlusion data can still provide PVS; a spatial provider remains a separate quality option |
 | Material cost | Texture re-synthesis >16 ms per edit | 1x1 updateable RME override; measure before promising interactivity |
-| Editor extraction | 9,156-line `qr_editor.c`, 106 `Cvar_`, 49 `cl.` | In-engine prototype first; extract a shared core, do not move the file |
+| Editor extraction | Historical 9,156-line `qr_editor.c` removed in v0.71.0 | Keep visual authoring isolated in standalone `quakerayeditor` rather than re-coupling to the game loop |
 | Stable IDs | No map corpus; recompile/orphan behavior untested | Build a two-BSP corpus; report unresolved entries; never guess |
 | Adapter leakage | Quake assumptions in the core | Include-path guard, package consumer and the QuakeRay reference integration |
 | Zero-overhead claims | No HEAD baseline; missing counters | Phase 0 baseline; add counters; measure before claiming |
@@ -450,4 +452,4 @@ supersedes its `unitsPerMeter` and Quake-unit compatibility details.
 
 - Whether a second real host should be added later to broaden observed adapter portability.
 - Whether HL1-style lightmaps become an explicit core term or the product is framed as "RT relight".
-- Whether the shared editor core reuses `qr_gui` panels or starts a new UI; the current plan prefers reuse.
+- Whether standalone `quakerayeditor` expands an engine-free shared ImGui panel layer or keeps specialized views.

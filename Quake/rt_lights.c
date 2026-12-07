@@ -17,18 +17,15 @@
 
 // rt_lights.c -- the dynamic lights of qray.lights.yaml (see rt_lights.h).
 //
-// The files are read once per map (the editor reloads them through its own
-// session flow): the base directory's qray.lights.yaml first, then the running
-// gamedir's, with a later file replacing the entries of an earlier one -- the
-// same precedence the materials files have.
+// The files are read once per map: the base directory's qray.lights.yaml first,
+// then the running gamedir's, with a later file replacing the entries of an
+// earlier one -- the same precedence the materials files have.
 
 #include "quakedef.h"
 #include "rt_material.h"
 #include "rt_lights.h"
 #include "rt_light_volume_local.h"
 #include "rt_pkz.h"
-#include "atomics.h"
-#include "qr_editor.h"
 
 #include <yaml.h>
 
@@ -36,134 +33,10 @@
 
 static rt_light_t rt_lights[RT_LIGHT_CAP];
 static int        rt_light_count = 0;
-static char       rt_light_inherited_names[RT_LIGHT_CAP][RT_LIGHT_NAME_MAX];
-static int        rt_light_inherited_count = 0;
 static qboolean   rt_light_initialized = false;
 
-// The lights uploaded in the current frame (see RT_TRACK_Light): the counter is
-// atomic because the uploads may come from the render tasks.
-static rt_tracked_light_t rt_tracked[RT_TRACKED_LIGHTS_MAX];
-static atomic_uint32_t    rt_tracked_count;
-
-void RT_TRACK_BeginFrame(void)
-{
-    uint32_t tracked = Atomic_LoadUInt32(&rt_tracked_count);
-    Atomic_StoreUInt32(&rt_tracked_count, 0);
-
-    if (tracked > RT_TRACKED_LIGHTS_MAX)
-        tracked = RT_TRACKED_LIGHTS_MAX;
-
-    for (uint32_t i = 0; i < tracked; ++i)
-        rt_tracked[i].ready = 0;
-}
-
-void RT_TRACK_Light(const vec3_t position, float radius, const vec3_t color,
-                    uint64_t uniqueID, int kind, const char *name)
-{
-    uint32_t index = Atomic_AddUInt32(&rt_tracked_count, 1);
-    rt_tracked_light_t *light;
-
-    if (index >= RT_TRACKED_LIGHTS_MAX)
-    {
-        /* The editor reads this list for its wireframes and picking, so a light
-           the list refused is one it cannot show or select. Say it once a run. */
-        static qboolean warned;
-
-        if (!warned)
-        {
-            Con_DWarning("RT: more than %d lights in one frame; the rest are not tracked "
-                         "(the editor cannot show or pick them)\n", RT_TRACKED_LIGHTS_MAX);
-            warned = true;
-        }
-        return;
-    }
-
-    light = &rt_tracked[index];
-    VectorCopy(position, light->position);
-    light->radius = radius;
-    VectorCopy(color, light->color);
-    light->uniqueID = uniqueID;
-    light->kind = kind;
-    q_strlcpy(light->name, name ? name : "", sizeof(light->name));
-    // published last: a reader that sees the count (or the ready flag) sees the
-    // fields too. The editor's readers also wait for the draw task that fills the
-    // list when tasks are on (gl_screen.c), so the frame's list is complete.
-    light->ready = 1;
-}
-
-const rt_tracked_light_t *RT_TRACK_Lights(int *outCount)
-{
-    uint32_t count = Atomic_LoadUInt32(&rt_tracked_count);
-
-    if (count > RT_TRACKED_LIGHTS_MAX)
-    {
-        count = RT_TRACKED_LIGHTS_MAX;
-    }
-    if (outCount)
-    {
-        *outCount = (int)count;
-    }
-    return rt_tracked;
-}
-
-static const char *rt_light_header =
-    "# Light definitions for the qray ray-traced renderer, one file per gamedir\n"
-    "# (a mod's file overrides the id1 one). Two parts live here:\n"
-    "#\n"
-    "# * `qray_lights:` -- the per-emitter dynamic-light overrides. A light belongs to\n"
-    "#   an emitter: the texture a model or a sprite draws (the same name\n"
-    "#   qray.materials.yaml uses for it), the model of the entity that asked for\n"
-    "#   a legacy dlight, or the classname of a map light entity -- classname\n"
-    "#   entries apply where the legacy light system uploads those entities\n"
-    "#   (rt_truelight 0); the editor itself runs on rt_truelight 1 and shows the\n"
-    "#   lights that system builds.\n"
-    "#     light_radius    -- the size of the light (rt_dlight_radius units)\n"
-    "#     light_intensity -- the brightness of the light (a multiplier of its colour)\n"
-    "#     light_offset    -- \"x y z\", the offset from the emitter's pivot point\n"
-    "#     light_color     -- \"rrggbb\", an explicit colour for the light\n"
-    "#     light_style     -- force a light style on the emitter, overriding its own\n"
-    "#                        (\"none\" keeps the emitter's own style)\n"
-    "#     force_rasterize -- draw the emitter in the rasterized path (material lights)\n"
-    "#     group_edit      -- true (the default) when an edit of one light of the\n"
-    "#                        group (the emitter's model) is written to all of them\n"
-    "#   An emitter without an entry uses the global rt_dlight_* settings.\n"
-    "#\n"
-    "# * one section per level, named after the map (the file name without path or\n"
-    "#   extension), with the custom dlights the level does not have, its sky settings\n"
-    "#   and its fog. The `sky:` block carries the cvars the light editor's Global\n"
-    "#   tab drives (rt_sky*, rt_sky_clouds_*, rt_sky_sun*, rt_sky_godrays*): a key\n"
-    "#   it carries wins over the config's global value for as long as the level is\n"
-    "#   loaded, the rest of the level follows the globals, and the config keeps the\n"
-    "#   global values themselves. A density of 0 draws no fog; \"enabled: false\"\n"
-    "#   renders no fog while the section's density and colour are kept for a later\n"
-    "#   change:\n"
-    "# start:\n"
-    "#   sky:\n"
-    "#     rt_sky_brightness: 2.5     # any cvar the Global tab drives\n"
-    "#     rt_sky_sun: 0.8            # its value in the console's own text form\n"
-    "#   fog:\n"
-    "#     color: 8899aa          # rrggbb\n"
-    "#     density: 1.5           # 0 turns the fog off\n"
-    "#     enabled: true          # false renders no fog at all\n"
-    "#   lights:\n"
-    "#     - origin: 512 -256 64  # x y z, Quake units\n"
-    "#       radius: 0.4          # rt_dlight_radius units, 0..10\n"
-    "#       intensity: 1.0       # a multiplier of the colour\n"
-    "#       color: ff9900        # rrggbb\n"
-    "#       offset: 0 0 16       # optional shift from the origin\n"
-    "#       spot: true           # optional: a cone instead of a sphere\n"
-    "#       dir: 0 0 1           # the axis of the cone, X Y Z\n"
-    "#       angle_inner: 0       # degrees, the cone's full-intensity core\n"
-    "#       angle_outer: 30      # degrees, where the cone falls to nothing\n"
-    "#       light_shafts: true   # draw the cone as volumetric shafts\n"
-    "#       light_shafts_power: 1 # strength/opacity of this light's shafts\n"
-    "#       light_shafts_distance: 0 # optional beam length in meters (0 = auto, 0.5..25)\n"
-    "#       light_shafts_falloff: 1 # distance fade curve (0 = flat to end, 4 = steep)\n"
-    "#       style: candle        # optional, a light style of the engine\n";
-
-// The name the editor and the renderer agree on: the normalized texture name
-// with a file extension stripped (a model skin keeps its ":frameN"). An
-// instance key ("name#id") keeps its id and normalizes the name before it.
+// Normalized emitter name with file extension stripped (a model skin keeps its
+// ":frameN"). An instance key ("name#id") keeps its id and normalizes before it.
 static void rt_light_norm(const char *name, char *out, size_t outsize)
 {
     char  buf[RT_LIGHT_NAME_MAX];
@@ -209,28 +82,6 @@ static rt_light_t *rt_light_find_in(const char *normalized)
     return NULL;
 }
 
-rt_light_t *RT_LIGHT_List(int *outCount)
-{
-    if (outCount)
-    {
-        *outCount = rt_light_count;
-    }
-    return rt_lights;
-}
-
-void RT_LIGHT_SetCount(int count)
-{
-    if (count < 0)
-    {
-        count = 0;
-    }
-    if (count > RT_LIGHT_CAP)
-    {
-        count = RT_LIGHT_CAP;
-    }
-    rt_light_count = count;
-}
-
 rt_light_t *RT_LIGHT_Find(const char *name)
 {
     char normalized[RT_LIGHT_NAME_MAX];
@@ -243,36 +94,7 @@ rt_light_t *RT_LIGHT_Find(const char *name)
     return rt_light_find_in(normalized);
 }
 
-rt_light_t *RT_LIGHT_Ensure(const char *name)
-{
-    rt_light_t *light;
-    char        normalized[RT_LIGHT_NAME_MAX];
-
-    if (!rt_light_initialized || !name || !name[0])
-    {
-        return NULL;
-    }
-
-    rt_light_norm(name, normalized, sizeof(normalized));
-    light = rt_light_find_in(normalized);
-    if (light)
-    {
-        return light;
-    }
-    if (rt_light_count >= RT_LIGHT_CAP)
-    {
-        return NULL;
-    }
-
-    light = &rt_lights[rt_light_count++];
-    memset(light, 0, sizeof(*light));
-    light->valid = true;
-    light->group_edit = true; // part of its group until the flag says otherwise
-    q_strlcpy(light->name, normalized, sizeof(light->name));
-    return light;
-}
-
-void RT_LIGHT_MakeKey(const char *name, uint64_t uniqueID, char *out, size_t outsize)
+static void RT_LIGHT_MakeKey(const char *name, uint64_t uniqueID, char *out, size_t outsize)
 {
     char normalized[RT_LIGHT_NAME_MAX];
 
@@ -280,7 +102,7 @@ void RT_LIGHT_MakeKey(const char *name, uint64_t uniqueID, char *out, size_t out
     q_snprintf(out, outsize, "%s#%llu", normalized, (unsigned long long)uniqueID);
 }
 
-rt_light_t *RT_LIGHT_FindInstance(const char *name, uint64_t uniqueID)
+static rt_light_t *RT_LIGHT_FindInstance(const char *name, uint64_t uniqueID)
 {
     char        key[RT_LIGHT_NAME_MAX];
     rt_light_t *light;
@@ -295,66 +117,11 @@ rt_light_t *RT_LIGHT_FindInstance(const char *name, uint64_t uniqueID)
     return light ? light : RT_LIGHT_Find(name);
 }
 
-rt_light_t *RT_LIGHT_EnsureInstance(const char *name, uint64_t uniqueID)
-{
-    char key[RT_LIGHT_NAME_MAX];
-
-    RT_LIGHT_MakeKey(name, uniqueID, key, sizeof(key));
-    return RT_LIGHT_Ensure(key);
-}
-
-void RT_LIGHT_Remove(const char *name)
-{
-    char        normalized[RT_LIGHT_NAME_MAX];
-    rt_light_t *light;
-    int         index;
-
-    if (!rt_light_initialized || !name || !name[0])
-    {
-        return;
-    }
-
-    rt_light_norm(name, normalized, sizeof(normalized));
-    light = rt_light_find_in(normalized);
-    if (!light)
-    {
-        return;
-    }
-
-    index = (int)(light - rt_lights);
-    for (; index + 1 < rt_light_count; index++)
-    {
-        rt_lights[index] = rt_lights[index + 1];
-    }
-    rt_light_count--;
-}
-
-qboolean RT_LIGHT_HasFields(const rt_light_t *l)
+static qboolean RT_LIGHT_HasFields(const rt_light_t *l)
 {
     return l && (l->has_radius || l->has_intensity || l->has_offset || l->has_color ||
                  l->force_rasterize || l->has_style || l->has_spot || l->has_dir || l->has_angles ||
                  !l->group_edit);
-}
-
-qboolean RT_LIGHT_HasInheritedOverride(const char *name)
-{
-    char normalized[RT_LIGHT_NAME_MAX];
-    int  i;
-
-    if (!rt_light_initialized || !name || !name[0])
-    {
-        return false;
-    }
-
-    rt_light_norm(name, normalized, sizeof(normalized));
-    for (i = 0; i < rt_light_inherited_count; i++)
-    {
-        if (!strcmp(rt_light_inherited_names[i], normalized))
-        {
-            return true;
-        }
-    }
-    return false;
 }
 
 rt_light_t *RT_LIGHT_FindEmitter(const char *name, uint64_t uniqueID)
@@ -534,61 +301,10 @@ void RT_LIGHT_Emit(const rt_emitter_light_t *emitter)
         QR_CHECK(r);
     }
 
-    RT_TRACK_Light(position, METRIC_TO_QUAKEUNIT(resolved.radius), resolved.color,
-                   emitter->uniqueID, emitter->kind, emitter->name ? emitter->name : "");
-
     if (emitter->kind == RT_LIGHT_KIND_MAP)
     {
         RT_LightGridReachAdd(emitter->uniqueID, RT_LightReachDynamic());
     }
-}
-
-const char *RT_LIGHT_Header(void)
-{
-    return rt_light_header;
-}
-
-void RT_LIGHT_WriteEntry(FILE *f, const rt_light_t *l)
-{
-    fprintf(f, "  - name: %s\n", l->name);
-    if (l->has_radius)
-    {
-        fprintf(f, "    light_radius: %.6g\n", l->radius);
-    }
-    if (l->has_intensity)
-    {
-        fprintf(f, "    light_intensity: %.6g\n", l->intensity);
-    }
-    if (l->has_offset)
-    {
-        fprintf(f, "    light_offset: %.6g %.6g %.6g\n", l->offset[0], l->offset[1], l->offset[2]);
-    }
-    if (l->has_color)
-    {
-        fprintf(f, "    light_color: %02x%02x%02x\n",
-                (int)(l->color[0] * 255.0f + 0.5f) & 0xff,
-                (int)(l->color[1] * 255.0f + 0.5f) & 0xff,
-                (int)(l->color[2] * 255.0f + 0.5f) & 0xff);
-    }
-    if (l->has_spot)
-        fprintf(f, "    spot: %s\n", l->spot ? "true" : "false");
-    if (l->has_dir)
-        fprintf(f, "    dir: %.6g %.6g %.6g\n", l->dir[0], l->dir[1], l->dir[2]);
-    if (l->has_angles)
-    {
-        fprintf(f, "    angle_inner: %.6g\n", l->angle_inner);
-        fprintf(f, "    angle_outer: %.6g\n", l->angle_outer);
-    }
-
-    if (l->force_rasterize)
-    {
-        fprintf(f, "    force_rasterize: true\n");
-    }
-    if (l->has_style)
-    {
-        fprintf(f, "    light_style: %s\n", rt_custom_style_names[CLAMP(0, l->style, RT_CUSTOM_STYLE_COUNT - 1)]);
-    }
-    fprintf(f, "    group_edit: %s\n", l->group_edit ? "true" : "false");
 }
 
 // Trims a scalar: leading/trailing space and tab, and a pair of quotes.
@@ -1117,27 +833,6 @@ static void rt_light_load_directory(const char *dir)
     rt_light_load_file_if_present(path);
 }
 
-static void rt_light_snapshot_inherited(void)
-{
-    int i;
-
-    rt_light_inherited_count = 0;
-    for (i = 0; i < rt_light_count && rt_light_inherited_count < RT_LIGHT_CAP; i++)
-    {
-        if (!rt_lights[i].valid || !RT_LIGHT_HasFields(&rt_lights[i]))
-        {
-            continue;
-        }
-        rt_light_norm(rt_lights[i].name,
-                      rt_light_inherited_names[rt_light_inherited_count],
-                      sizeof(rt_light_inherited_names[0]));
-        if (rt_light_inherited_names[rt_light_inherited_count][0])
-        {
-            rt_light_inherited_count++;
-        }
-    }
-}
-
 void RT_LIGHT_Reload(void)
 {
     searchpath_t **prec;
@@ -1151,7 +846,6 @@ void RT_LIGHT_Reload(void)
     }
 
     rt_light_count = 0;
-    rt_light_inherited_count = 0;
 
     prec = rt_light_build_searchpath_order(&count);
     for (i = 0; i < count; i++)
@@ -1186,14 +880,8 @@ void RT_LIGHT_Reload(void)
         q_snprintf(path, sizeof(path), "%s/lights.yaml", com_gamedir);
         rt_light_load_file_if_present(path);
 
-        rt_light_snapshot_inherited();
-
         q_snprintf(path, sizeof(path), "%s/qray.lights.yaml", com_gamedir);
         rt_light_load_file_if_present(path);
-    }
-    else
-    {
-        rt_light_snapshot_inherited();
     }
 
     // Drop cleared entries (e.g. a mod's "- name: <emitter>\n  group_edit: true"
@@ -1227,166 +915,14 @@ void RT_LIGHT_Shutdown(void)
 {
     rt_light_initialized = false;
     rt_light_count = 0;
-    rt_light_inherited_count = 0;
-}
-
-int RT_LIGHT_ReadNames(const char *path, char (*names)[RT_LIGHT_NAME_MAX], int max)
-{
-    FILE    *f = fopen(path, "r");
-    char     line[1024];
-    qboolean in_emitters = true;
-    qboolean first_line = true;
-    int      count = 0;
-
-    if (!f)
-    {
-        return 0;
-    }
-
-    while (count < max && fgets(line, sizeof(line), f))
-    {
-        char    *start = line;
-        char    *p;
-        char     name[RT_LIGHT_NAME_MAX];
-        qboolean at_col0;
-        int      i, dup = 0;
-
-        if (first_line)
-        {
-            first_line = false;
-            if ((unsigned char)start[0] == 0xEF &&
-                (unsigned char)start[1] == 0xBB &&
-                (unsigned char)start[2] == 0xBF)
-            {
-                start += 3;
-            }
-        }
-
-        at_col0 = (start[0] != ' ' && start[0] != '\t');
-        p = start;
-
-        while (*p == ' ' || *p == '\t')
-        {
-            p++;
-        }
-        if (*p == '#' || *p == '\0' || *p == '\r' || *p == '\n')
-        {
-            continue;
-        }
-        if (at_col0)
-        {
-            if (!strncmp(p, "- name:", 7) || !strncmp(p, "name:", 5))
-            {
-                in_emitters = true;
-            }
-            else if (!strncmp(p, "---", 3) || !strncmp(p, "...", 3))
-            {
-                in_emitters = true;
-                continue;
-            }
-            else if (rt_light_is_emitter_section_header(p))
-            {
-                in_emitters = true;
-                continue;
-            }
-            else
-            {
-                in_emitters = false;
-                continue;
-            }
-        }
-        if (!in_emitters)
-        {
-            continue;
-        }
-        if (strncmp(p, "- name:", 7) != 0 && strncmp(p, "name:", 5) != 0)
-        {
-            continue;
-        }
-
-        p = strchr(p, ':') + 1;
-        q_strlcpy(name, p, sizeof(name));
-        rt_light_trim(name, sizeof(name));
-        q_strlwr(name);
-        if (!name[0])
-        {
-            continue;
-        }
-
-        for (i = 0; i < count; i++)
-        {
-            if (!strcmp(names[i], name))
-            {
-                dup = 1;
-            }
-        }
-        if (!dup)
-        {
-            q_strlcpy(names[count++], name, RT_LIGHT_NAME_MAX);
-        }
-    }
-
-    fclose(f);
-    return count;
-}
-
-qboolean RT_LIGHT_Write(const char *path, char (*names)[RT_LIGHT_NAME_MAX], int count)
-{
-    FILE *f;
-    int   i, written = 0;
-
-    if (!path || !names || count <= 0)
-    {
-        return false;
-    }
-
-    f = fopen(path, "w");
-    if (!f)
-    {
-        Con_DWarning("RT light: cannot write %s\n", path);
-        return false;
-    }
-
-    fprintf(f, "%s", rt_light_header);
-    fprintf(f, "qray_lights:\n");
-
-    for (i = 0; i < count; i++)
-    {
-        rt_light_t *light = rt_light_find_in(names[i]);
-
-        if (RT_LIGHT_HasFields(light))
-        {
-            RT_LIGHT_WriteEntry(f, light);
-            written++;
-        }
-    }
-
-    if (written == 0)
-    {
-        fclose(f);
-        remove(path); // an empty file is no file
-        return false;
-    }
-
-    if (ferror(f) || fflush(f) != 0)
-    {
-        Con_DWarning("RT light: write error in %s\n", path);
-        fclose(f);
-        remove(path);
-        return false;
-    }
-
-    fclose(f);
-    Con_Printf("qr editor: wrote %d lights to %s\n", written, path);
-    return true;
 }
 
 // ---------------------------------------------------------------------------
-// Custom dlights: freely placed lights the editor authors, one section per level
-// in <gamedir>/qray.lights.yaml. Only the current level's section is loaded.
+// Custom dlights: freely placed lights authored per level in
+// <gamedir>/qray.lights.yaml. Only the current level's section is loaded.
 // ---------------------------------------------------------------------------
 
-const char *const rt_custom_style_names[RT_CUSTOM_STYLE_COUNT] = {
+static const char *const rt_custom_style_names[RT_CUSTOM_STYLE_COUNT] = {
     "steady", "flicker", "slow strong pulse", "candle", "fast strobe", "gentle pulse",
     "flicker B", "candle B", "candle C", "slow strobe", "fluorescent", "slow pulse",
 };
@@ -1400,13 +936,7 @@ static int               rt_custom_light_count;
 static rt_custom_fog_t rt_custom_fog;
 static qboolean        rt_custom_fog_applied;
 
-void RT_CustomFog(rt_custom_fog_t *out)
-{
-    if (out)
-        *out = rt_custom_fog;
-}
-
-void RT_CustomFogSet(const rt_custom_fog_t *fog)
+static void RT_CustomFogSet(const rt_custom_fog_t *fog)
 {
     if (fog)
         rt_custom_fog = *fog;
@@ -1422,9 +952,8 @@ void RT_CustomLights_ApplyFog(void)
     rt_custom_fog_applied = true;
 
     /* The section's "enabled" drives the fog_enabled cvar for the loaded map;
-       the fog command below is the path the console and the editor's fog widget
-       use, and it runs on the next command-buffer pump, after the worldspawn
-       keys have been parsed, so the file's fog wins over the map's own. */
+       the fog command below runs on the next command-buffer pump, after the
+       worldspawn keys have been parsed, so the file's fog wins over the map's own. */
     if (rt_custom_fog.has_enabled)
         Cvar_SetROM("fog_enabled", rt_custom_fog.enabled ? "1" : "0");
 
@@ -1441,12 +970,7 @@ rt_custom_light_t *RT_CustomLights(int *outCount)
     return rt_custom_lights;
 }
 
-void RT_CustomLights_SetCount(int count)
-{
-    rt_custom_light_count = CLAMP(0, count, RT_CUSTOM_LIGHTS_MAX);
-}
-
-void RT_CustomLightValidate(rt_custom_light_t *light)
+static void RT_CustomLightValidate(rt_custom_light_t *light)
 {
     if (light->spot && DotProduct(light->dir, light->dir) <= 0.0f)
     {
@@ -1457,7 +981,7 @@ void RT_CustomLightValidate(rt_custom_light_t *light)
     light->angle_inner = CLAMP(0.0f, light->angle_inner, light->angle_outer);
 }
 
-rt_custom_light_t *RT_CustomLights_Ensure(void)
+static rt_custom_light_t *RT_CustomLights_Ensure(void)
 {
     rt_custom_light_t *l;
 
@@ -1477,22 +1001,9 @@ rt_custom_light_t *RT_CustomLights_Ensure(void)
     return l;
 }
 
-void RT_CustomLights_Remove(int index)
-{
-    int i;
-
-    if (index < 0 || index >= rt_custom_light_count)
-        return;
-
-    for (i = index; i + 1 < rt_custom_light_count; i++)
-        rt_custom_lights[i] = rt_custom_lights[i + 1];
-
-    rt_custom_light_count--;
-}
-
 // "maps/start.bsp" and "start" both name the level "start"; map names that
 // contain dots (e.g. "ad_v1.8" / "maps/ad_v1.8.bsp") strip only a trailing ".bsp".
-void RT_CustomLights_LevelKey(const char *mapname, char *out, size_t outsize)
+static void RT_CustomLights_LevelKey(const char *mapname, char *out, size_t outsize)
 {
     const char *base, *p;
     size_t      len;
@@ -1711,36 +1222,16 @@ static const char *const rt_sky_names[] = {
 #define RT_SKY_COUNT (int)(sizeof(rt_sky_names) / sizeof(rt_sky_names[0]))
 #define RT_SKY_VALUE_MAX 96
 
-// The globals and the level's own set, and which of the two drives the cvars.
+// The globals and the level's own sky/sun/cloud overrides.
 static char     rt_sky_globals[RT_SKY_COUNT][RT_SKY_VALUE_MAX];
 static qboolean rt_sky_globals_ready;
 static char     rt_sky_level_values[RT_SKY_COUNT][RT_SKY_VALUE_MAX];
 static qboolean rt_sky_level_set[RT_SKY_COUNT];
-static qboolean rt_sky_level_mode;
-static qboolean rt_sky_level_block;
-static qboolean rt_sky_session_active;
 
 // The block the parser just read, applied once the whole file has been loaded.
 static int  rt_sky_parsed_count;
 static int  rt_sky_parsed_index[RT_SKY_COUNT];
 static char rt_sky_parsed_value[RT_SKY_COUNT][RT_SKY_VALUE_MAX];
-
-// The editor session's snapshot of the state above (disk baseline, restored on
-// Exit without Save).
-static char     rt_sky_session_globals[RT_SKY_COUNT][RT_SKY_VALUE_MAX];
-static char     rt_sky_session_values[RT_SKY_COUNT][RT_SKY_VALUE_MAX];
-static qboolean rt_sky_session_set[RT_SKY_COUNT];
-static qboolean rt_sky_session_globals_ready;
-static qboolean rt_sky_session_block;
-
-// The editor session's Cancel checkpoint (updated on Apply, leaving the disk
-// baseline above intact).
-static char     rt_sky_checkpoint_globals[RT_SKY_COUNT][RT_SKY_VALUE_MAX];
-static char     rt_sky_checkpoint_values[RT_SKY_COUNT][RT_SKY_VALUE_MAX];
-static qboolean rt_sky_checkpoint_set[RT_SKY_COUNT];
-static qboolean rt_sky_checkpoint_globals_ready;
-static qboolean rt_sky_checkpoint_level_mode;
-static qboolean rt_sky_checkpoint_block;
 
 static int RT_SkySettings_Index(const char *name)
 {
@@ -1770,7 +1261,7 @@ static void RT_SkySettings_SetCvar(int index, const char *value)
     if (!value)
         return;
     if (strcmp(RT_SkySettings_Live(index), value))
-        QR_Editor_HostCvarSet(rt_sky_names[index], value);
+        Cvar_Set(rt_sky_names[index], value);
 }
 
 static void RT_SkySettings_CaptureGlobals(void)
@@ -1784,77 +1275,34 @@ static void RT_SkySettings_CaptureGlobals(void)
 }
 
 // The value the config carries: the global wherever the level's own set owns
-// the live cvar, the live value itself where the globals do (a session that
-// edits them is editing the config's values), and the captured global for a
-// loaded level's block.
+// the live cvar, so one level's block never leaks into another level's config.
 static const char *RT_SkySettings_ConfigValue(const cvar_t *var)
 {
     const int index = RT_SkySettings_Index(var ? var->name : NULL);
 
     if (index < 0 || !rt_sky_globals_ready)
         return NULL;
-    if (rt_sky_session_active && !rt_sky_level_mode)
-        return NULL;
-    if (rt_sky_session_active && rt_sky_level_mode)
-        return rt_sky_globals[index];
     if (rt_sky_level_set[index])
         return rt_sky_globals[index];
 
     return NULL;
 }
 
-// The active set drives the cvars.
+// Applies per-level overrides on top of the global sky settings.
 static void RT_SkySettings_ApplyScope(void)
 {
     int i;
 
     for (i = 0; i < RT_SKY_COUNT; i++)
     {
-        const char *value = rt_sky_globals[i];
-
-        if (rt_sky_level_mode && rt_sky_level_set[i])
-            value = rt_sky_level_values[i];
+        const char *value = rt_sky_level_set[i] ? rt_sky_level_values[i] : rt_sky_globals[i];
 
         RT_SkySettings_SetCvar(i, value);
     }
 }
 
-// The live cvars belong to the active set: an edit lands in the set it was made
-// in, and a value the level's set does not need anymore stops being part of it.
-void RT_SkySettings_CaptureScope(void)
-{
-    int i;
-
-    if (!rt_sky_globals_ready)
-        RT_SkySettings_CaptureGlobals();
-
-    if (!rt_sky_level_mode)
-    {
-        for (i = 0; i < RT_SKY_COUNT; i++)
-            q_strlcpy(rt_sky_globals[i], RT_SkySettings_Live(i), RT_SKY_VALUE_MAX);
-
-        return;
-    }
-
-    for (i = 0; i < RT_SKY_COUNT; i++)
-    {
-        const char *live = RT_SkySettings_Live(i);
-
-        if (strcmp(live, rt_sky_globals[i]))
-        {
-            q_strlcpy(rt_sky_level_values[i], live, RT_SKY_VALUE_MAX);
-            rt_sky_level_set[i] = true;
-        }
-        else
-        {
-            rt_sky_level_set[i] = false;
-        }
-    }
-}
-
-// The block the parser read becomes the level's own set, and the level drives
-// the cvars: loading a map is the level's scope.
-void RT_SkySettings_ApplyParsed(void)
+// The block the parser read becomes the level's own set.
+static void RT_SkySettings_ApplyParsed(void)
 {
     int i;
 
@@ -1862,7 +1310,7 @@ void RT_SkySettings_ApplyParsed(void)
     {
         RT_SkySettings_CaptureGlobals();
     }
-    else if (!rt_sky_session_active)
+    else
     {
         // Refresh globals from live cvars for every key not overridden by the
         // previous level's sky block, so Options/console edits persist across maps.
@@ -1884,265 +1332,11 @@ void RT_SkySettings_ApplyParsed(void)
         q_strlcpy(rt_sky_level_values[rt_sky_parsed_index[i]], rt_sky_parsed_value[i], RT_SKY_VALUE_MAX);
     }
 
-    rt_sky_level_block = (rt_sky_parsed_count > 0) ? true : false;
-    rt_sky_level_mode = true;
     RT_SkySettings_ApplyScope();
 }
 
-qboolean RT_SkySettings_IsManaged(const char *cvar)
-{
-    return (RT_SkySettings_Index(cvar) >= 0) ? true : false;
-}
-
-qboolean RT_SkySettings_LevelHasBlock(void)
-{
-    return rt_sky_level_block;
-}
-
-// The editor's "Global settings" box: swapping the scope takes whatever the
-// live cvars carry into the set they were edited in and puts the other set on
-// screen, so switching between global and local shows the values of each.
-void RT_SkySettings_SetScope(qboolean level)
-{
-    RT_SkySettings_CaptureScope();
-    rt_sky_level_mode = level;
-    RT_SkySettings_ApplyScope();
-}
-
-void RT_SkySettings_SetScopeNoCapture(qboolean level)
-{
-    if (!rt_sky_globals_ready)
-        RT_SkySettings_CaptureGlobals();
-    rt_sky_level_mode = level;
-    RT_SkySettings_ApplyScope();
-}
-
-qboolean RT_SkySettings_IsLevelScope(void)
-{
-    return rt_sky_level_mode;
-}
-
-const char *RT_SkySettings_ActiveBaseline(const char *cvar)
-{
-    int index;
-
-    if (!rt_sky_session_active)
-        return NULL;
-
-    index = RT_SkySettings_Index(cvar);
-    if (index < 0)
-        return NULL;
-
-    if (!rt_sky_level_mode)
-        return rt_sky_session_globals_ready ? rt_sky_session_globals[index] : NULL;
-
-    if (rt_sky_session_set[index])
-        return rt_sky_session_values[index];
-
-    return rt_sky_session_globals_ready ? rt_sky_session_globals[index] : NULL;
-}
-
-// Whether this session changed the level's "sky:" block (either editing values
-// in level scope, or switching to global scope to drop an existing level block).
-// Pure global-scope edits when the level has no block return false.
-qboolean RT_SkySettings_LevelDirty(void)
-{
-    int i;
-
-    if (!rt_sky_session_active)
-        return false;
-
-    if (!rt_sky_level_mode)
-        return rt_sky_session_block ? true : false;
-
-    if (rt_sky_session_block != rt_sky_level_block)
-        return true;
-
-    for (i = 0; i < RT_SKY_COUNT; i++)
-    {
-        if (rt_sky_session_set[i] != rt_sky_level_set[i])
-            return true;
-        if (rt_sky_level_set[i] && strcmp(rt_sky_session_values[i], rt_sky_level_values[i]))
-            return true;
-    }
-
-    return false;
-}
-
-// Whether this session changed the global (config.cfg) sky settings.
-qboolean RT_SkySettings_GlobalDirty(void)
-{
-    int i;
-
-    if (!rt_sky_session_active)
-        return false;
-
-    if (rt_sky_session_globals_ready != rt_sky_globals_ready)
-        return true;
-
-    if (!rt_sky_session_globals_ready)
-        return false;
-
-    for (i = 0; i < RT_SKY_COUNT; i++)
-    {
-        if (strcmp(rt_sky_session_globals[i], rt_sky_globals[i]))
-            return true;
-    }
-
-    return false;
-}
-
-// Whether this session changed the sky settings (either level or global).
-qboolean RT_SkySettings_SessionDirty(void)
-{
-    return (RT_SkySettings_LevelDirty() || RT_SkySettings_GlobalDirty()) ? true : false;
-}
-
-// The level's block as the session writes it: its own set, which the capture
-// above has just brought up to date with the live cvars.
-int RT_SkySettings_WriteLevel(FILE *f)
-{
-    int i, written = 0;
-
-    for (i = 0; i < RT_SKY_COUNT; i++)
-    {
-        if (!rt_sky_level_set[i] || !rt_sky_level_values[i][0])
-            continue;
-
-        if (written == 0)
-            fprintf(f, "  sky:\n");
-
-        fprintf(f, "    %s: %s\n", rt_sky_names[i], rt_sky_level_values[i]);
-        written++;
-    }
-
-    return written;
-}
-
-static void RT_SkySettings_SaveCheckpointState(void)
-{
-    int i;
-
-    rt_sky_checkpoint_globals_ready = rt_sky_globals_ready;
-
-    for (i = 0; i < RT_SKY_COUNT; i++)
-    {
-        q_strlcpy(rt_sky_checkpoint_globals[i], rt_sky_globals[i], RT_SKY_VALUE_MAX);
-        q_strlcpy(rt_sky_checkpoint_values[i], rt_sky_level_values[i], RT_SKY_VALUE_MAX);
-        rt_sky_checkpoint_set[i] = rt_sky_level_set[i];
-    }
-
-    rt_sky_checkpoint_block = rt_sky_level_block;
-    rt_sky_checkpoint_level_mode = rt_sky_level_mode;
-}
-
-void RT_SkySettings_BeginSession(void)
-{
-    int i;
-
-    rt_sky_session_globals_ready = rt_sky_globals_ready;
-
-    for (i = 0; i < RT_SKY_COUNT; i++)
-    {
-        q_strlcpy(rt_sky_session_globals[i], rt_sky_globals[i], RT_SKY_VALUE_MAX);
-        q_strlcpy(rt_sky_session_values[i], rt_sky_level_values[i], RT_SKY_VALUE_MAX);
-        rt_sky_session_set[i] = rt_sky_level_set[i];
-    }
-
-    rt_sky_session_block = rt_sky_level_block;
-    RT_SkySettings_SaveCheckpointState();
-    rt_sky_session_active = true;
-}
-
-void RT_SkySettings_CheckpointSession(void)
-{
-    if (!rt_sky_session_active)
-        return;
-
-    RT_SkySettings_CaptureScope();
-    RT_SkySettings_SaveCheckpointState();
-}
-
-void RT_SkySettings_RestoreCheckpoint(void)
-{
-    int i;
-
-    if (!rt_sky_session_active)
-        return;
-
-    rt_sky_globals_ready = rt_sky_checkpoint_globals_ready;
-
-    for (i = 0; i < RT_SKY_COUNT; i++)
-    {
-        q_strlcpy(rt_sky_globals[i], rt_sky_checkpoint_globals[i], RT_SKY_VALUE_MAX);
-        q_strlcpy(rt_sky_level_values[i], rt_sky_checkpoint_values[i], RT_SKY_VALUE_MAX);
-        rt_sky_level_set[i] = rt_sky_checkpoint_set[i];
-    }
-
-    rt_sky_level_block = rt_sky_checkpoint_block;
-    rt_sky_level_mode = rt_sky_checkpoint_level_mode;
-
-    if (rt_sky_globals_ready)
-        RT_SkySettings_ApplyScope();
-}
-
-// Discard, or an editor closed without saving: the snapshot comes back, and the
-// level's own set is what drives a loaded level again.
-void RT_SkySettings_EndSession(void)
-{
-    int i;
-
-    if (!rt_sky_session_active)
-        return;
-
-    rt_sky_globals_ready = rt_sky_session_globals_ready;
-
-    for (i = 0; i < RT_SKY_COUNT; i++)
-    {
-        q_strlcpy(rt_sky_globals[i], rt_sky_session_globals[i], RT_SKY_VALUE_MAX);
-        q_strlcpy(rt_sky_level_values[i], rt_sky_session_values[i], RT_SKY_VALUE_MAX);
-        rt_sky_level_set[i] = rt_sky_session_set[i];
-    }
-
-    rt_sky_level_block = rt_sky_session_block;
-    rt_sky_level_mode = true;
-    rt_sky_session_active = false;
-
-    RT_SkySettings_ApplyScope();
-}
-
-// The session was saved: what the save carried becomes the state. A save in
-// global scope drops the level's own set with the file's block; a save in level
-// scope keeps exactly the entries the file now holds.
-void RT_SkySettings_CommitSession(qboolean global_scope)
-{
-    int i;
-
-    RT_SkySettings_CaptureScope();
-
-    rt_sky_level_block = false;
-
-    for (i = 0; i < RT_SKY_COUNT; i++)
-    {
-        if (global_scope)
-            rt_sky_level_set[i] = false;
-        else if (rt_sky_level_set[i])
-            rt_sky_level_block = true;
-    }
-
-    rt_sky_level_mode = true;
-    rt_sky_session_active = false;
-}
-
-// The live values become the globals (the editor's Reset).
-void RT_SkySettings_AdoptGlobals(void)
-{
-    RT_SkySettings_CaptureGlobals();
-}
-
-// The "sky:" block of a level section: one entry per cvar the light editor's
-// Global tab drives (see rt_sky_names), the value in the same text form the
-// console takes. A name the list does not know is ignored.
+// The "sky:" block of a level section: one entry per cvar in rt_sky_names,
+// the value in the same text form the console takes. Unknown names are ignored.
 static void RT_CustomParseSky(yaml_document_t *document, yaml_node_t *node)
 {
     yaml_node_pair_t *field;
@@ -2570,54 +1764,4 @@ void RT_CustomLights_ChangeMap(const char *mapname)
         Con_Printf("qr custom lights: %d light(s)%s%s on '%s'\n",
                    rt_custom_light_count, rt_custom_fog.has_fog ? " and a fog" : "",
                    (rt_sky_parsed_count > 0) ? " and sky settings" : "", level);
-}
-
-static void RT_CustomWriteFloatLine(FILE *f, const char *key, float value)
-{
-    char line[96];
-
-    q_snprintf(line, sizeof(line), "      %s: %.6g\n", key, value);
-    fputs(line, f);
-}
-
-static void RT_CustomWriteLightShafts(FILE *f, const rt_custom_light_t *l)
-{
-    if (l->light_shafts)
-        fputs("      light_shafts: true\n", f);
-    if (l->light_shafts_power != 1.0f)
-        RT_CustomWriteFloatLine(f, "light_shafts_power", l->light_shafts_power);
-    if (l->light_shafts_distance > 0.0f)
-        RT_CustomWriteFloatLine(f, "light_shafts_distance", l->light_shafts_distance);
-    if (l->light_shafts_falloff != 1.0f)
-        RT_CustomWriteFloatLine(f, "light_shafts_falloff", l->light_shafts_falloff);
-}
-
-void RT_CustomLights_WriteEntry(FILE *f, const rt_custom_light_t *l)
-{
-    fprintf(f, "    - origin: %.6g %.6g %.6g\n", l->origin[0], l->origin[1], l->origin[2]);
-
-    if (l->has_offset)
-        fprintf(f, "      offset: %.6g %.6g %.6g\n", l->offset[0], l->offset[1], l->offset[2]);
-
-    fprintf(f, "      radius: %.6g\n", l->radius);
-
-    if (l->intensity != RT_CUSTOM_INTENSITY_DEFAULT)
-        fprintf(f, "      intensity: %.6g\n", l->intensity);
-
-    fprintf(f, "      color: %02x%02x%02x\n",
-            (int)(CLAMP(0.0f, l->color[0], 1.0f) * 255.0f + 0.5f) & 0xff,
-            (int)(CLAMP(0.0f, l->color[1], 1.0f) * 255.0f + 0.5f) & 0xff,
-            (int)(CLAMP(0.0f, l->color[2], 1.0f) * 255.0f + 0.5f) & 0xff);
-
-    if (l->spot)
-    {
-        fprintf(f, "      spot: true\n");
-        fprintf(f, "      dir: %.6g %.6g %.6g\n", l->dir[0], l->dir[1], l->dir[2]);
-        fprintf(f, "      angle_inner: %.6g\n", l->angle_inner);
-        fprintf(f, "      angle_outer: %.6g\n", l->angle_outer);
-        RT_CustomWriteLightShafts(f, l);
-    }
-
-    if (l->style > 0)
-        fprintf(f, "      style: %s\n", rt_custom_style_names[CLAMP(0, l->style, RT_CUSTOM_STYLE_COUNT - 1)]);
 }

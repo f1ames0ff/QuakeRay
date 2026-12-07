@@ -19,7 +19,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "gl_heap.h"
-#include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
 
@@ -437,7 +436,7 @@ void R_SmokeUpdate (void)
 		i++;
 	}
 
-	const qboolean frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
+	const qboolean frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
 	const float    dt_b = frozen ? 0.0f : CLAMP (0.0f, dt, 0.1f);
 	if (dt_b > 0.0f && barrel_smoke_count > 0)
 	{
