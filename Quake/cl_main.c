@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "photocam.h"
 #include "observer.h"
 #include "rt_light_volume_local.h"
+#include "r_gpu_part.h"
 #include "r_pinned_nails.h"
 
 // we need to declare some mouse variables here, because the menu system
@@ -156,7 +157,7 @@ void CL_ClearState (void)
 	memset (cl_beams, 0, sizeof (cl_beams));
 
 	CL_ResetRtViewState ();
-	R_PinnedNails_Clear ();
+	R_GpuParticles_Clear ();
 
 	// johnfitz -- cl_entities is now dynamically allocated
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
@@ -221,7 +222,7 @@ void CL_Disconnect (void)
 	cl.sendprespawn = false;
 
 	CL_ResetRtViewState ();
-	R_PinnedNails_Clear ();
+	R_GpuParticles_Clear ();
 }
 
 void CL_Disconnect_f (void)
