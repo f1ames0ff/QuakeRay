@@ -1,4 +1,4 @@
-![QuakeRay logo](qr-temp-logo.png)
+![QuakeRay logo](docs/media/quakeray-logo.png)
 
 # QuakeRay
 
