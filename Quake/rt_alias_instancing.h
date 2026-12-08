@@ -89,15 +89,51 @@ static inline uint64_t RT_AliasInstancedMeshKey (const char *modelName, uint32_t
 	return h != 0ULL ? h : 1ULL;
 }
 
-static inline uint64_t RT_AliasResolveInstancedMeshKey (int instancingEnabled, int isFirstPerson, int isViewer,
-                                                        const char *modelName, uint32_t surfaceIndex, int rigidPose,
-                                                        uint32_t vertexCount, uint32_t indexCount,
-                                                        uint32_t geometryFlags, QrGeometryPassThroughType passThrough)
+typedef struct rt_alias_instance_query_s
 {
-	if (!RT_AliasCanInstance (instancingEnabled, isFirstPerson, isViewer, rigidPose, geometryFlags, passThrough))
+	int                       instancingEnabled;
+	int                       isFirstPerson;
+	int                       isViewer;
+	const char               *modelName;
+	uint32_t                  surfaceIndex;
+	int                       rigidPose;
+	uint32_t                  vertexCount;
+	uint32_t                  indexCount;
+	uint32_t                  geometryFlags;
+	QrGeometryPassThroughType passThrough;
+} rt_alias_instance_query_t;
+
+static inline uint64_t RT_AliasResolveInstancedMeshKey (const rt_alias_instance_query_t *q)
+{
+	if (!q ||
+	    !RT_AliasCanInstance (q->instancingEnabled, q->isFirstPerson, q->isViewer, q->rigidPose, q->geometryFlags,
+	                          q->passThrough))
 		return 0ULL;
-	return RT_AliasInstancedMeshKey (modelName, surfaceIndex, rigidPose, vertexCount, indexCount, geometryFlags,
-	                                 passThrough);
+	return RT_AliasInstancedMeshKey (q->modelName, q->surfaceIndex, q->rigidPose, q->vertexCount, q->indexCount,
+	                                 q->geometryFlags, q->passThrough);
+}
+
+static inline uint64_t RT_AliasResolveUploadInstancedKey (int instancingEnabled,
+                                                         const char *modelName,
+                                                         uint32_t surfaceIndex,
+                                                         int rigidPose,
+                                                         const QrGeometryUploadInfo *info)
+{
+	if (!info)
+		return 0ULL;
+	const rt_alias_instance_query_t q = {
+	    .instancingEnabled = instancingEnabled,
+	    .isFirstPerson = info->visibilityType == QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON,
+	    .isViewer = info->visibilityType == QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON_VIEWER,
+	    .modelName = modelName,
+	    .surfaceIndex = surfaceIndex,
+	    .rigidPose = rigidPose,
+	    .vertexCount = info->vertexCount,
+	    .indexCount = info->indexCount,
+	    .geometryFlags = info->flags,
+	    .passThrough = info->passThroughType,
+	};
+	return RT_AliasResolveInstancedMeshKey (&q);
 }
 
 #endif

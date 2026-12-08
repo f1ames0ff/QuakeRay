@@ -1491,6 +1491,29 @@ static void RT_Bench_ReportIdTech8Settings (FILE *f)
 	RT_Bench_Setting (f, "rt_transparency_froxel_blend");
 }
 
+static void RT_Bench_ReportAccelStats (FILE *f)
+{
+	if (rt_bench_dyn_blas_samples == 0)
+		return;
+
+	char buf[512];
+	q_snprintf (buf, sizeof (buf),
+	            "as.dynamic builds_avg=%.2f recreations_avg=%.2f create_avg_ms=%.3f samples=%u\n"
+	            "as.static world_rebuilds=%llu movable_rebuilds=%llu movable_refits=%llu "
+	            "tlas_recreations=%llu instanced_meshes=%u instanced_instances_avg=%.2f\n",
+	            (double)rt_bench_dyn_blas_builds / rt_bench_dyn_blas_samples,
+	            (double)rt_bench_dyn_blas_recreations / rt_bench_dyn_blas_samples,
+	            rt_bench_dyn_blas_create_ms / rt_bench_dyn_blas_samples,
+	            rt_bench_dyn_blas_samples,
+	            (unsigned long long)rt_bench_static_world_rebuilds,
+	            (unsigned long long)rt_bench_static_movable_rebuilds,
+	            (unsigned long long)rt_bench_static_movable_refits,
+	            (unsigned long long)rt_bench_tlas_recreations,
+	            rt_bench_instanced_mesh_max,
+	            (double)rt_bench_instanced_instance_sum / rt_bench_dyn_blas_samples);
+	fputs (buf, f);
+}
+
 qboolean RT_Bench_Report (const char *demo)
 {
 	RT_Prof_Lock ();
@@ -1608,30 +1631,19 @@ qboolean RT_Bench_Report (const char *demo)
 	const int                hostFrames = rt_bench_host_frames > 0 ? rt_bench_host_frames : 1;
 
 	for (int i = 0; i < RT_HOST_SPEED_COUNT; i++)
-		fprintf (f, "host.pass   %-17s avg_ms=%.2f\n", hostPasses[i], hostSum[i] / hostFrames);
+	{
+		char passLine[128];
+		q_snprintf (passLine, sizeof (passLine), "host.pass   %-17s avg_ms=%.2f\n", hostPasses[i],
+		            hostSum[i] / hostFrames);
+		fputs (passLine, f);
+	}
 
 	fprintf (f, "brush.covered surfaces_avg=%.1f models_avg=%.1f emissive_avg_ms=%.3f\n",
 	         (double)rt_bench_covered_surfaces_sum / frames,
 	         (double)rt_bench_covered_models_sum / frames,
 	         (double)rt_bench_covered_emissive_us_sum / frames / 1000.0);
 
-	if (rt_bench_dyn_blas_samples > 0)
-	{
-		fprintf (f, "as.dynamic builds_avg=%.2f recreations_avg=%.2f create_avg_ms=%.3f samples=%u\n",
-		         (double)rt_bench_dyn_blas_builds / rt_bench_dyn_blas_samples,
-		         (double)rt_bench_dyn_blas_recreations / rt_bench_dyn_blas_samples,
-		         rt_bench_dyn_blas_create_ms / rt_bench_dyn_blas_samples,
-		         rt_bench_dyn_blas_samples);
-		fprintf (f,
-		         "as.static world_rebuilds=%llu movable_rebuilds=%llu movable_refits=%llu tlas_recreations=%llu "
-		         "instanced_meshes=%u instanced_instances_avg=%.2f\n",
-		         (unsigned long long)rt_bench_static_world_rebuilds,
-		         (unsigned long long)rt_bench_static_movable_rebuilds,
-		         (unsigned long long)rt_bench_static_movable_refits,
-		         (unsigned long long)rt_bench_tlas_recreations,
-		         rt_bench_instanced_mesh_max,
-		         (double)rt_bench_instanced_instance_sum / rt_bench_dyn_blas_samples);
-	}
+	RT_Bench_ReportAccelStats (f);
 
 	for (uint32_t i = 0; i < rt_bench_dyn_filter_count && rt_bench_dyn_blas_samples > 0; i++)
 		fprintf (f, "as.filter filter=0x%08x builds_avg=%.2f recreates_avg=%.2f pfail_avg=%.2f sord_avg=%.2f sset_avg=%.2f scount_avg=%.2f sshape_avg=%.2f len_avg=%.1f len_min=%u len_max=%u len_first=%u len_last=%u env_avg=%.1f env_min=%u env_max=%u fdelta_avg=%+.2f fdelta_min=%d fdelta_max=%d len_samples=%u env_prims_avg=%.0f len_prims_avg=%.0f\n",

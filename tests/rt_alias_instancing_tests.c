@@ -20,11 +20,13 @@
 
 #include "rt_alias_instancing.h"
 
+#define STR_HELPER(x) #x
+#define STR(x) STR_HELPER(x)
 #define REQUIRE(cond) \
 	do { \
 		if (!(cond)) \
 		{ \
-			fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #cond); \
+			fputs("FAIL line " STR(__LINE__) ": " #cond "\n", stderr); \
 			return 1; \
 		} \
 	} while (0)
@@ -76,28 +78,49 @@ int main(void)
 		QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT, QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED) != baseKey);
 
 	/* Eligibility & combined resolver */
-	REQUIRE(RT_AliasResolveInstancedMeshKey(
-		1, 0, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
-		QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE) == baseKey);
-	REQUIRE(RT_AliasResolveInstancedMeshKey(
-		0, 0, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
-		QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE) == 0ULL);
-	REQUIRE(RT_AliasResolveInstancedMeshKey(
-		1, 1, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
-		QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE) == 0ULL);
-	REQUIRE(RT_AliasResolveInstancedMeshKey(
-		1, 0, 1, "progs/pot1.mdl", 0u, 2, 128u, 360u,
-		QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE) == 0ULL);
-	REQUIRE(RT_AliasResolveInstancedMeshKey(
-		1, 0, 0, "progs/pot1.mdl", 0u, -1, 128u, 360u,
-		QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE) == 0ULL);
-	REQUIRE(RT_AliasResolveInstancedMeshKey(
-		1, 0, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
-		QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT, QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE) == 0ULL);
-	REQUIRE(RT_AliasResolveInstancedMeshKey(
-		1, 0, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
-		0u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT) == 0ULL);
+	{
+		const rt_alias_instance_query_t q = {1, 0, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
+		                                     QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+		                                     QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE};
+		REQUIRE(RT_AliasResolveInstancedMeshKey(&q) == baseKey);
+	}
+	{
+		const rt_alias_instance_query_t q = {0, 0, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
+		                                     QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+		                                     QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE};
+		REQUIRE(RT_AliasResolveInstancedMeshKey(&q) == 0ULL);
+	}
+	{
+		const rt_alias_instance_query_t q = {1, 1, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
+		                                     QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+		                                     QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE};
+		REQUIRE(RT_AliasResolveInstancedMeshKey(&q) == 0ULL);
+	}
+	{
+		const rt_alias_instance_query_t q = {1, 0, 1, "progs/pot1.mdl", 0u, 2, 128u, 360u,
+		                                     QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+		                                     QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE};
+		REQUIRE(RT_AliasResolveInstancedMeshKey(&q) == 0ULL);
+	}
+	{
+		const rt_alias_instance_query_t q = {1, 0, 0, "progs/pot1.mdl", 0u, -1, 128u, 360u,
+		                                     QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT,
+		                                     QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE};
+		REQUIRE(RT_AliasResolveInstancedMeshKey(&q) == 0ULL);
+	}
+	{
+		const rt_alias_instance_query_t q = {1, 0, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
+		                                     QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT,
+		                                     QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE};
+		REQUIRE(RT_AliasResolveInstancedMeshKey(&q) == 0ULL);
+	}
+	{
+		const rt_alias_instance_query_t q = {1, 0, 0, "progs/pot1.mdl", 0u, 2, 128u, 360u,
+		                                     0u, QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT};
+		REQUIRE(RT_AliasResolveInstancedMeshKey(&q) == 0ULL);
+	}
+	REQUIRE(RT_AliasResolveInstancedMeshKey(NULL) == 0ULL);
 
-	printf("rt_alias_instancing_tests PASSED\n");
+	puts("rt_alias_instancing_tests PASSED");
 	return 0;
 }

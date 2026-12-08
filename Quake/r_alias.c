@@ -716,10 +716,10 @@ else
 			.defaultEmission = 0,
 			.transform = transform,
 			.clusterOverride = RT_AliasClusterOverride (cluster),
-			.instancedMeshKey = RT_AliasResolveInstancedMeshKey (
-			    CVAR_TO_BOOL (rt_alias_instancing), isfirstperson, isviewer, e->model->name,
-			    0u, inst_pose, paliashdr->numverts_vbo, paliashdr->numindexes, alias_flags, pass_through),
 		};
+
+		info.instancedMeshKey = RT_AliasResolveUploadInstancedKey (
+		    CVAR_TO_BOOL (rt_alias_instancing), e->model->name, 0u, inst_pose, &info);
 
 		TexMgr_FillSubsurfaceUpload (tx, &info);
 
@@ -869,11 +869,10 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 				.defaultEmission = 0,
 				.transform = transform,
 				.clusterOverride = RT_AliasClusterOverride (cluster),
-				.instancedMeshKey = RT_AliasResolveInstancedMeshKey (
-				    CVAR_TO_BOOL (rt_alias_instancing), isfirstperson, isviewer, e->model->name,
-				    surface_index, inst_pose, (uint32_t)surf->numverts, surf->numindices,
-				    surf_flags, pass_through),
 			};
+
+			info.instancedMeshKey = RT_AliasResolveUploadInstancedKey (
+			    CVAR_TO_BOOL (rt_alias_instancing), e->model->name, surface_index, inst_pose, &info);
 
 			TexMgr_FillSubsurfaceUpload (tx, &info);
 
