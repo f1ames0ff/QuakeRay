@@ -237,18 +237,32 @@ static void TestShippedDefaultsAndVersion (const char *root, const char *vidsdl,
 	char *qdef = ReadFile (root, "Quake/quakedef.h");
 	if (qdef)
 	{
-		CHECK (strstr (qdef, "#define ENGINE_VERSION   0.71") != NULL, "quakedef.h must bump ENGINE_VERSION to 0.71");
-		CHECK (strstr (qdef, "#define ENGINE_VER_PATCH 1") != NULL, "quakedef.h must set ENGINE_VER_PATCH 1");
+		CHECK (strstr (qdef, "#define ENGINE_VERSION   0.72") != NULL, "quakedef.h must bump ENGINE_VERSION to 0.72");
+		CHECK (strstr (qdef, "#define ENGINE_VER_PATCH 0") != NULL, "quakedef.h must set ENGINE_VER_PATCH 0");
 		free (qdef);
 	}
 
 	char *rc = ReadFile (root, "Windows/QuakeRay.rc");
 	if (rc)
 	{
-		CHECK (strstr (rc, "FILEVERSION 0,71,1,0") != NULL, "QuakeRay.rc FILEVERSION must be 0,71,1,0");
-		CHECK (strstr (rc, "\"0.71.1\"") != NULL, "QuakeRay.rc FileVersion/ProductVersion must be 0.71.1");
+		CHECK (strstr (rc, "FILEVERSION 0,72,0,0") != NULL, "QuakeRay.rc FILEVERSION must be 0,72,0,0");
+		CHECK (strstr (rc, "\"0.72.0\"") != NULL, "QuakeRay.rc FileVersion/ProductVersion must be 0.72.0");
 		free (rc);
 	}
+}
+
+static void TestRetiredEqualizer (const char *defcfg, const char *menu)
+{
+	static const char *const kRetiredEqCvars[] = {
+		"s_eq_60", "s_eq_230", "s_eq_910", "s_eq_3600", "s_eq_14000",
+	};
+	char cfg_value[128];
+
+	for (size_t i = 0; i < sizeof (kRetiredEqCvars) / sizeof (kRetiredEqCvars[0]); i++)
+		CHECK (!FindCfgValue (defcfg, kRetiredEqCvars[i], cfg_value, sizeof (cfg_value)), "%s must be removed from Misc/default.cfg", kRetiredEqCvars[i]);
+
+	if (menu)
+		CHECK (strstr (menu, "SOUND_OPT_EQUALIZER") == NULL, "Sound Options menu must not reference SOUND_OPT_EQUALIZER");
 }
 
 static void TestPerfProfileParity (const char *root)
@@ -332,6 +346,7 @@ static void TestConfigParity (const char *root)
 
 	/* The options menu exposes the id Tech 8 gather, not only the legacy rt_gi_level. */
 	char *menu = ReadFile (root, "Quake/menu.c");
+	TestRetiredEqualizer (defcfg, menu);
 	if (menu)
 	{
 		CHECK (strstr (menu, "Cvar_SetValueQuick (&rt_final_gather,") != NULL, "menu must toggle rt_final_gather");

@@ -135,6 +135,18 @@ if (-not (Test-Path $standardConfig)) {
 Copy-Item $standardConfig (Join-Path $stageId1 "config.cfg") -Force
 Write-Host "Added id1\config.cfg"
 
+# 3b) Neutral HRTF dataset next to the executable.
+$hrtfSrc = Join-Path $BuildDir "hrtf\quakeray-neutral.mhr"
+if (-not (Test-Path $hrtfSrc)) {
+    $hrtfSrc = Join-Path $repoRoot "renderer\Assets\audio\quakeray-neutral.mhr"
+}
+if (Test-Path $hrtfSrc) {
+    $stageHrtf = Join-Path $stage "hrtf"
+    New-Item -ItemType Directory -Path $stageHrtf -Force | Out-Null
+    Copy-Item $hrtfSrc (Join-Path $stageHrtf "quakeray-neutral.mhr") -Force
+    Write-Host "Added hrtf\quakeray-neutral.mhr"
+}
+
 # 4) Documentation / license.
 foreach ($d in @("readme.md", "changelog.md", "LICENSE.txt")) {
     $src = Join-Path $repoRoot $d

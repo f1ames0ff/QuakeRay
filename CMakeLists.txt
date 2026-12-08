@@ -287,6 +287,7 @@ add_subdirectory(third_party/nvrhi)
 # The renderer source lives in the renderer/ subdirectory and is built as a
 # static library linked into quakeray. The public QR_* API remains an internal
 # interface (QR_STATIC is defined in renderer/CMakeLists.txt).
+set(QR_BUILD_AUDIO ON CACHE BOOL "Build the QuakeRaySDK OpenAL Soft acoustics/HRTF library" FORCE)
 add_subdirectory(renderer)
 
 message(STATUS "qray renderer: vendored (static, built from renderer/)")
@@ -418,10 +419,9 @@ set(CORE_SOURCES
     Quake/qr_spatial_adapter.cpp
     Quake/qr_gui.cpp
     Quake/sbar.c
+    Quake/snd_acoustics.c
     Quake/snd_codec.c
     Quake/snd_dma.c
-    Quake/snd_eq.c
-    Quake/snd_eq_gui.c
     Quake/snd_mem.c
     Quake/snd_openal.c
     Quake/snd_wave.c
@@ -581,20 +581,28 @@ endif()
 # ============================================================================
 target_link_libraries(quakeray PRIVATE Vulkan::Vulkan)
 target_link_libraries(quakeray PRIVATE renderer)
+target_link_libraries(quakeray PRIVATE qray::audio)
 target_link_libraries(quakeray PRIVATE libyaml)
 target_link_libraries(quakeray PRIVATE imgui)
 target_link_libraries(quakeray PRIVATE OpenAL::OpenAL)
 
 option(BUILD_AUDIO_TESTS "Build sound regression tests" OFF)
-if(BUILD_AUDIO_TESTS)
+if(BUILD_AUDIO_TESTS OR QR_BUILD_TESTS)
     enable_testing()
     add_executable(audio_regression Misc/audio_regression.c)
-    target_link_libraries(audio_regression PRIVATE OpenAL::OpenAL)
+    target_link_libraries(audio_regression PRIVATE qray::audio)
     if(NOT WIN32)
         target_link_libraries(audio_regression PRIVATE m)
     endif()
     add_test(NAME audio_regression COMMAND audio_regression)
     set_tests_properties(audio_regression PROPERTIES ENVIRONMENT "ALSOFT_DRIVERS=null")
+    add_custom_command(TARGET audio_regression POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:audio_regression>/hrtf"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/renderer/Assets/audio/quakeray-neutral.mhr"
+            "$<TARGET_FILE_DIR:audio_regression>/hrtf/quakeray-neutral.mhr"
+        COMMENT "Copying neutral HRTF dataset for audio_regression"
+    )
     if(WIN32)
         add_custom_command(TARGET audio_regression POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:OpenAL>" "$<TARGET_FILE_DIR:audio_regression>"
@@ -821,6 +829,13 @@ add_custom_command(TARGET quakeray POST_BUILD
         "${CMAKE_SOURCE_DIR}/third_party/imgui/fonts/Roboto-Regular.ttf"
         "$<TARGET_FILE_DIR:quakeray>/fonts/Roboto-Regular.ttf"
     COMMENT "Copying the GUI font"
+)
+add_custom_command(TARGET quakeray POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:quakeray>/hrtf"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/renderer/Assets/audio/quakeray-neutral.mhr"
+        "$<TARGET_FILE_DIR:quakeray>/hrtf/quakeray-neutral.mhr"
+    COMMENT "Copying neutral HRTF dataset"
 )
 
 if(QUAKERAY_PLATFORM_WINDOWS)

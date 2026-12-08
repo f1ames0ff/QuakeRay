@@ -32,41 +32,38 @@ ResampleSfx
 static void ResampleSfx (sfx_t *sfx, int inrate, int inwidth, byte *data)
 {
 	int         outcount;
-	int         srcsample;
 	int         i;
-	int         sample;
 	sfxcache_t *sc = sfx->cache;
 
-	outcount = (int)((int64_t)sc->length * snd_output.speed / inrate);
-	sc->length = outcount;
-	if (sc->loopstart != -1)
-		sc->loopstart = (int)((int64_t)sc->loopstart * snd_output.speed / inrate);
-
-	sc->speed = snd_output.speed;
+	outcount = sc->length;
+	sc->speed = inrate;
 	if (loadas8bit.value)
 		sc->width = 1;
 	else
 		sc->width = inwidth;
 	sc->stereo = 0;
 
-	// resample / decimate to the current source rate
-
-	if (inrate == snd_output.speed && inwidth == 1 && sc->width == 1)
+	/* Store decoded samples at their native rate; OpenAL handles resampling cleanly. */
+	if (inwidth == 1 && sc->width == 1)
 	{
-		// fast special case
 		for (i = 0; i < outcount; i++)
-			((signed char *)sc->data)[i] = (int)((unsigned char)(data[i]) - 128);
+			((signed char *)sc->data)[i] = (signed char)((int)data[i] - 128);
+	}
+	else if (inwidth == 2 && sc->width == 2)
+	{
+		for (i = 0; i < outcount; i++)
+			((short *)sc->data)[i] = LittleShort (((short *)data)[i]);
 	}
 	else
 	{
-		// general case
 		for (i = 0; i < outcount; i++)
 		{
-			srcsample = (int)((int64_t)i * inrate / snd_output.speed);
+			int sample;
+
 			if (inwidth == 2)
-				sample = LittleShort (((short *)data)[srcsample]);
+				sample = LittleShort (((short *)data)[i]);
 			else
-				sample = ((int)data[srcsample] - 128) * 256;
+				sample = ((int)data[i] - 128) * 256;
 			if (sc->width == 2)
 				((short *)sc->data)[i] = (short)sample;
 			else
@@ -87,6 +84,7 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	char        namebuffer[256];
 	byte       *data = NULL;
 	wavinfo_t   info;
+	int         out_width;
 	int64_t     len;
 	sfxcache_t *sc = NULL;
 
@@ -128,12 +126,11 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 		goto unlock_mutex;
 	}
 
-	if (snd_output.speed <= 0 || info.rate <= 0 || info.samples <= 0)
+	if (info.rate <= 0 || info.samples <= 0)
 		goto unlock_mutex;
 
-	len = (int64_t)info.samples * snd_output.speed / info.rate;
-
-	len = len * info.width * info.channels;
+	out_width = loadas8bit.value ? 1 : info.width;
+	len = (int64_t)info.samples * out_width * info.channels;
 
 	if (len <= 0 || len > INT_MAX - (int64_t)sizeof (sfxcache_t))
 	{

@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.72.0
+
+### Added
+- **Neutral bass-flat HRTF profile (`quakeray-neutral.mhr`)** — generated a diffuse-field-equalized HRTF dataset shipped via `QuakeRaySDK` that preserves sub-bass weight without manual EQ while retaining accurate binaural localization; selectable alongside `kemar` and `off` via `s_openal_hrtf_profile` and **Sound Options → Spatial sound**.
+- **Geometry-aware OpenAL EFX room acoustics** — added real-time BSP ray probing around the listener (`Quake/snd_acoustics.c`) driving OpenAL EFX `EAXReverb` room presets, wall/obstacle occlusion, underwater filtering, and sky-cone detection so open courtyards vent sound upward instead of echoing like indoor halls; controlled via **Sound Options → Room acoustics** (`off` / `subtle` / `normal`).
+- **Smooth exponential distance attenuation** — replaced abrupt linear distance cutoffs with smooth exponential falloff and extended dynamic range for explosions and heavy weapon fire.
+- **Reusable `qray::audio` module in `QuakeRaySDK`** — extracted the OpenAL Soft device/HRTF/resampler selection, EFX reverb/filter routing, and acoustics math into `QuakeRaySDK`'s `qray::audio` library alongside dedicated SDK audio unit tests (`qray_audio_tests`).
+
+### Changed
+- **Direct stereo bypass & native-rate Sinc resampling** — first-person weapon/player sounds, ambient tracks, UI sounds, and music bypass binaural coloration as uncolored stereo (`AL_DIRECT_CHANNELS_SOFT`), while OpenAL Soft runs at native 48 kHz / 23rd-order Sinc resampling for crisp, unaliased playback across 11–48 kHz assets.
+
+### Removed
+- **5-band graphic equalizer removed** — removed `equalizer`, `s_eq_60`, `s_eq_230`, `s_eq_910`, `s_eq_3600`, `s_eq_14000`, the Sound Options entry, and `Quake/snd_eq.{h,c}` / `Quake/snd_eq_gui.c`, which are no longer needed with the neutral bass-flat HRTF profile.
+
 ## v0.71.1
 
 ### Fixed

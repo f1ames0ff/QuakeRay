@@ -4,7 +4,7 @@
 
 **QuakeRay** brings **full real-time path tracing** to the classic 1996 *Quake* on **Windows and Linux** — keeping every rocket jump, secret wall, mod, and feel of the original game intact while replacing baked 1990s lighting with physically simulated light, shadows, atmosphere, water, and reflections powered by Vulkan hardware ray tracing and [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK).
 
-[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.71.1](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
+[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.72.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
 
 ---
 
@@ -53,10 +53,15 @@ Want to restyle an episode, paint glowing moss, tweak water roughness, or religh
 - Place, move, aim, and **marquee multi-select** custom point/spot lights with 3D gizmos, batch-edit groups of lights, and switch **cosmic sky / planet presets** alongside the **24-hour sky ephemeris**.
 - Visual authoring lives exclusively in the **standalone `quakerayeditor`** app on Windows and Linux (no longer embedded inside the game binary); it exports `qray.materials.yaml` and `qray.lights.yaml` sidecar files loaded automatically by QuakeRay at runtime.
 
-### 9. Cinematography, Crisp Pixel-Art or Filtered Textures & 3D Audio
+### 9. 3D Binaural HRTF Audio & Geometry-Aware Room Acoustics
+Powered by **OpenAL Soft** through [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK)'s reusable `qray::audio` module, QuakeRay pairs full 3D spatialization with live room acoustics derived from the level's actual geometry:
+- **Neutral Bass-Flat HRTF & Direct First-Person Audio**: Uses a custom diffuse-field-equalized **Neutral HRTF** profile (`quakeray-neutral.mhr`) that keeps low-end punch intact while delivering crisp 360-degree binaural localization — with **Neutral**, **KEMAR**, or **Off** selectable in **Options → Sound Options**. First-person weapons, player voice, ambient beds, UI sounds, and music route through **direct uncolored stereo** channels, while OpenAL Soft's **23rd-order Sinc** resampler preserves native sample rates without aliasing.
+- **Geometry-Aware OpenAL EFX Room Acoustics**: Real-time BSP ray probing around the listener adapts reverb to room scale, wall density, and open-sky exposure (**Off** / **Subtle** / **Normal** in Sound Options), letting tight stone corridors and huge arenas resonate naturally while open-sky courtyards vent sound upward instead of echoing indoors.
+- **Wall & Underwater Occlusion + Exponential Distance Attenuation**: Solid-geometry wall occlusion and underwater submersion smoothly filter high frequencies without hollowing out bass, and smooth **exponential distance attenuation** with extended dynamic reach for explosions lets you hear distant thunderous blasts echoing across connected chambers.
+
+### 10. Cinematography, Crisp Pixel-Art or Filtered Textures & Telemetry
 - **Native HDR & film-grade color**: Wide-gamut tone mapping (**AgX**, **ACES**, **Reinhard**, and **Q2RTX** profiles), native HDR display output, brightness-scaled physical bloom, subtle near depth-of-field, 3D volumetric smoke, and automatic exposure.
 - **Classic or ultra-sharp textures**: Pick classic crisp **Nearest** pixel art all the way up to **16x Anisotropic** texture filtering right in Video Options.
-- **3D Binaural Sound**: Powered by **OpenAL Soft** with headphone **HRTF spatial audio** and a 5-band equalizer so you can pinpoint ogre grenades behind walls by ear.
 - **Built-in performance HUD & benchmarks**: Frame-time breakdown, GPU/CPU telemetry, and custom Quake cursor support.
 
 > **Note:** QuakeRay is actively evolving. While core campaigns, mission packs, and major mods like Arcane Dimensions are well tested, some experimental custom mods or exotic map tricks may still show visual quirks.
@@ -74,7 +79,7 @@ Want to restyle an episode, paint glowing moss, tweak water roughness, or religh
 ## Installation & Quick Start
 
 1. Download the latest archive for your platform from [Releases](https://github.com/f1ames0ff/QuakeRay/releases) (when available), or build from source below.
-2. Extract the archive into its own folder. Keep the shipped shared libraries (`.dll` / `.so`) and the `id1/` folder next to the `quakeray` executable.
+2. Extract the archive into its own folder. Keep the shipped shared libraries (`.dll` / `.so`), the `hrtf/` folder, and the `id1/` folder next to the `quakeray` executable.
    > **Updating an existing install:** Back up `id1/config.cfg` and any custom edits in `id1/qray.materials.yaml` before extracting a new version over an old folder.
 3. Run **`quakeray.exe`** (Windows) or **`./quakeray`** (Linux).
 4. **First launch tip:** Open **Options → Video Options** to pick your preferred **FSR 3.1** preset (Quality / Balanced / Performance) and texture filtering mode (`Nearest` through `16x Anisotropic`).
@@ -182,6 +187,6 @@ These technologies help power QuakeRay. You do not need to install them separate
   </tr>
 </table>
 
-Also powered by [OpenAL Soft](https://openal-soft.org/) (3D HRTF audio) and [Dear ImGui](https://github.com/ocornut/imgui) (host dialogs and performance HUD).
+Also powered by [OpenAL Soft](https://openal-soft.org/) (3D HRTF spatial audio & EFX room acoustics) and [Dear ImGui](https://github.com/ocornut/imgui) (host dialogs and performance HUD).
 
 Logos identify the technologies used, not sponsorship or endorsement. Vulkan and the Vulkan logo are registered trademarks of the Khronos Group Inc. AMD, NVIDIA and their logos belong to their respective owners.

@@ -909,6 +909,56 @@ qboolean SV_RecursiveHullCheck (hull_t *hull, vec3_t p1, vec3_t p2, trace_t *tra
 
 /*
 ==================
+Q1BSP_TraceHull
+
+Direct hull trace independent of gamecode extension or server vm state.
+==================
+*/
+qboolean Q1BSP_TraceHull (hull_t *hull, vec3_t p1, vec3_t p2, trace_t *trace, unsigned int hitcontents)
+{
+	trace_t zero_trace = {0};
+
+	*trace = zero_trace;
+	trace->fraction = 1.0f;
+	trace->allsolid = true;
+	VectorCopy (p2, trace->endpos);
+
+	if (!hull || !hull->clipnodes || !hull->planes)
+	{
+		trace->allsolid = false;
+		return true;
+	}
+
+	if (p1[0] == p2[0] && p1[1] == p2[1] && p1[2] == p2[2])
+	{
+		int c = SV_HullPointContents (hull, hull->firstclipnode, p1);
+		trace->contents = c;
+		if (hitcontents & CONTENTMASK_FROMQ1 (c))
+			trace->startsolid = true;
+		else
+		{
+			trace->allsolid = false;
+			if (c == CONTENTS_EMPTY)
+				trace->inopen = true;
+			else if (c != CONTENTS_SOLID)
+				trace->inwater = true;
+		}
+		return true;
+	}
+
+	{
+		struct rhtctx_s ctx;
+		VectorCopy (p1, ctx.start);
+		VectorCopy (p2, ctx.end);
+		ctx.clipnodes = hull->clipnodes;
+		ctx.planes = hull->planes;
+		ctx.hitcontents = hitcontents;
+		return Q1BSP_RecursiveHullTrace (&ctx, hull->firstclipnode, 0.0f, 1.0f, p1, p2, trace) != rht_impact;
+	}
+}
+
+/*
+==================
 SV_ClipMoveToEntity
 
 Handles selection or creation of a clipping hull, and offseting (and
