@@ -26,11 +26,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "rt_lights.h"
 #include "rt_weapon_fx.h"
+#include "rt_alias_instancing.h"
 
 extern cvar_t r_lerpmodels, r_lerpmove; // johnfitz
 extern cvar_t scr_fov;
 
-extern cvar_t rt_model_rough, rt_model_metal, rt_enable_pvs, rt_alias_persistent;
+extern cvar_t rt_model_rough, rt_model_metal, rt_enable_pvs, rt_alias_persistent, rt_alias_instancing;
 extern cvar_t rt_viewm_fovscale, rt_viewm_wide, rt_viewm_scale, rt_viewm_normalize;
 extern cvar_t rt_upload_trace;
 
@@ -553,6 +554,14 @@ static void R_UpdateViewmodelDepthBounds (qboolean isfirstperson, const QrVertex
     }
 }
 
+static int RT_AliasEntityRigidPose (const entity_t *e, const aliashdr_t *hdr, const lerpdata_t *lerpdata)
+{
+	const int safe_frame = (e->frame >= 0 && e->frame < hdr->numframes) ? e->frame : 0;
+	return RT_AliasResolveRigidPose (lerpdata->pose1, lerpdata->pose2,
+	                                 hdr->frames[safe_frame].numposes,
+	                                 e->lerpstart, cl.time);
+}
+
 static void GL_DrawAliasFrame(
     cb_context_t* cbx, entity_t* e, aliashdr_t* paliashdr, lerpdata_t lerpdata, gltexture_t* tx, float entity_alpha,
     qboolean alphatest, int entuniqueid)
@@ -666,6 +675,7 @@ else
 		qboolean is_watermat = tx && tx->rtwater;
 		qboolean exact_normals = tx ? tx->rtexactnormals : 0;
 
+		const int             inst_pose = RT_AliasEntityRigidPose (e, paliashdr, &lerpdata);
 		const QrVertex       *alias_verts = GetPoseVertices (e->model, paliashdr, lerpdata.pose1, lerpdata.pose2, blend, 0);
 		QrGeometryUploadFlags alias_flags =
 		    (is_invis ? QR_GEOMETRY_UPLOAD_IGNORE_REFRACT_AFTER_REFRACT_BIT : 0) |
@@ -677,18 +687,15 @@ else
 		R_AliasApplyWeaponHeat (isfirstperson, e->model, paliashdr, paliashdr->numverts_vbo, 0,
 		                        &alias_verts, &alias_flags);
 
+		// MF_HOLEY models (index 255 = transparent) keep alpha test in the traced shader path.
+		const QrGeometryPassThroughType pass_through =
+		    RT_AliasResolvePassThrough (is_invis, is_glass, is_watermat, alphatest);
+
 		QrGeometryUploadInfo info = {
 			.uniqueID = RT_GetAliasModelUniqueId (entuniqueid),
 			.flags = alias_flags,
 			.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
-			.passThroughType =
-			    is_invis ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
-			    is_glass ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
-			    is_watermat ? QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT :
-			    // MF_HOLEY models (index 255 = transparent) must keep their alpha in the
-			    // traced path too, where the alpha test runs in the any-hit shader.
-			    alphatest ? QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED :
-		        QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+			.passThroughType = pass_through,
 			.visibilityType =
 			    isfirstperson ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON :
 		        isviewer ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON_VIEWER :
@@ -710,6 +717,9 @@ else
 			.transform = transform,
 			.clusterOverride = RT_AliasClusterOverride (cluster),
 		};
+
+		info.instancedMeshKey = RT_AliasResolveUploadInstancedKey (
+		    CVAR_TO_BOOL (rt_alias_instancing), e->model->name, 0u, inst_pose, &info);
 
 		TexMgr_FillSubsurfaceUpload (tx, &info);
 
@@ -753,6 +763,8 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 	Atomic_AddUInt32 (&rs_aliaspolys, paliashdr->numtris);
 
 	blend = lerpdata.pose1 != lerpdata.pose2 ? lerpdata.blend : 0;
+	const int inst_pose = RT_AliasEntityRigidPose (e, paliashdr, &lerpdata);
+
 	int cluster = RT_ResolvePointCluster (lerpdata.origin);
 	vertices = GetPoseVertices (e->model, paliashdr, lerpdata.pose1, lerpdata.pose2, blend, 0);
 	transform = RT_GetAliasModelTransform (paliashdr, &lerpdata, isfirstperson, e->model);
@@ -829,16 +841,14 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 			R_AliasApplyWeaponHeat (isfirstperson, e->model, paliashdr, surf->numverts, surf->firstvertex_vbo,
 			                        &surf_verts, &surf_flags);
 
+			const QrGeometryPassThroughType pass_through =
+			    RT_AliasResolvePassThrough (is_invis, is_glass, is_watermat, alphatest);
+
 			QrGeometryUploadInfo info = {
 				.uniqueID = baseid | ((uint64_t)surface_index << 32),
 				.flags = surf_flags,
 				.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
-				.passThroughType =
-				    is_invis ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
-				    is_glass ? QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT :
-				    is_watermat ? QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT :
-				    alphatest ? QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED :
-				                QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+				.passThroughType = pass_through,
 				.visibilityType =
 				    isfirstperson ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON :
 				    isviewer ? QR_GEOMETRY_VISIBILITY_TYPE_FIRST_PERSON_VIEWER :
@@ -860,6 +870,9 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 				.transform = transform,
 				.clusterOverride = RT_AliasClusterOverride (cluster),
 			};
+
+			info.instancedMeshKey = RT_AliasResolveUploadInstancedKey (
+			    CVAR_TO_BOOL (rt_alias_instancing), e->model->name, surface_index, inst_pose, &info);
 
 			TexMgr_FillSubsurfaceUpload (tx, &info);
 
@@ -1122,64 +1135,19 @@ void R_DrawAliasModel_ShowTris(cb_context_t* cbx, entity_t* e)
 }
 
 #define RT_STATIC_ALIAS_MAX_GEOMS 4096
-#define RT_STATIC_ALIAS_SETTLE_FRAMES 30
-#define RT_STATIC_ALIAS_SETTLE_SECONDS 1.5
-#define RT_STATIC_ALIAS_EDICT_MIN_PROMOTE 64
-
-typedef struct
-{
-	const qmodel_t *model;
-	int             frame;
-	int             skinnum;
-	int             pose1;
-	byte            alpha;
-	int             effects;
-	vec3_t          origin;
-	vec3_t          angles;
-	double          settled_since;
-	uint32_t        vis_gen;
-	uint16_t        settled_frames;
-	qboolean        never_promote;
-	qboolean        promoted;
-	qboolean        eligible;
-} rt_alias_track_t;
 
 static uint32_t          rt_static_alias_generation = 1u;
 static int               rt_static_alias_num_statics = -1;
 static qboolean          rt_static_alias_drawentities = false;
 static qboolean          rt_static_alias_lightmap = false;
-static double            rt_static_alias_last_cl_time = 0.0;
-static uint32_t          rt_alias_vis_gen = 1u;
-static rt_alias_track_t *rt_alias_track = NULL;
-static int               rt_alias_track_cap = 0;
-static int               rt_alias_track_count = 0;
-
-static void RT_StaticAliasZeroTrackRange (rt_alias_track_t *tracks, int count)
-{
-	static const rt_alias_track_t empty_track = {0};
-
-	for (int i = 0; i < count; i++)
-		tracks[i] = empty_track;
-}
-
-static void RT_StaticAliasResetTracking (void)
-{
-	if (rt_alias_track && rt_alias_track_count > 0)
-	{
-		for (int i = 1; i < rt_alias_track_count && i < cl.num_entities; i++)
-			cl.entities[i].rt_static_alias_gen = 0u;
-		RT_StaticAliasZeroTrackRange (rt_alias_track, rt_alias_track_cap);
-	}
-	rt_alias_track_count = 0;
-	rt_static_alias_last_cl_time = 0.0;
-}
 
 void RT_StaticAliasClear (void)
 {
 	if (++rt_static_alias_generation == 0u)
 		rt_static_alias_generation = 1u;
 	rt_static_alias_num_statics = -1;
-	RT_StaticAliasResetTracking ();
+	if (vulkan_globals.instance)
+		qrResetInstancedMeshes (vulkan_globals.instance);
 }
 
 static qboolean RT_StaticAliasIsEntityValid (const entity_t *e)
@@ -1195,25 +1163,6 @@ static qboolean RT_StaticAliasIsEntityValid (const entity_t *e)
 	if ((e->effects & (EF_BRIGHTFIELD | EF_MUZZLEFLASH | EF_DIMLIGHT | EF_BRIGHTLIGHT)) != 0)
 		return false;
 	return (((e->effects >> 24) | e->model->flags) & EF_ROTATE) == 0;
-}
-
-static qboolean RT_StaticAliasIsLerpSettled (const entity_t *e, int posenum)
-{
-	if (e->lerpflags & (LERP_RESETANIM | LERP_RESETANIM2 | LERP_RESETMOVE))
-		return false;
-	if (r_lerpmodels.value && !(e->model->flags & MOD_NOLERP && r_lerpmodels.value != 2))
-	{
-		double dur = (e->lerpflags & LERP_FINISH) ? (e->lerpfinish - e->lerpstart) : 0.1;
-		if (e->currentpose != posenum || e->previouspose != posenum || cl.time < e->lerpstart + dur)
-			return false;
-	}
-	if (r_lerpmove.value && (e->lerpflags & LERP_MOVESTEP))
-	{
-		double dur = (e->lerpflags & LERP_FINISH) ? (e->lerpfinish - e->lerpstart) : 0.1;
-		if (cl.time < e->movelerpstart + dur)
-			return false;
-	}
-	return true;
 }
 
 static gltexture_t *RT_StaticAliasFindStaticSkin (int unique_index, const aliashdr_t *hdr, int skinnum)
@@ -1238,9 +1187,9 @@ static gltexture_t *RT_StaticAliasFindStaticSkin (int unique_index, const aliash
 	return tx;
 }
 
-/* Extracts static-promotion properties for an opaque, non-animated, non-emissive alias entity. */
+/* Extracts static properties for a map-static opaque, non-animated, non-emissive alias entity. */
 static qboolean RT_StaticAliasExtractProps (int unique_index, const entity_t *e, aliashdr_t **out_hdr,
-                                            int *out_pose1, gltexture_t **out_tx, qboolean check_lerp_settled)
+                                            int *out_pose1, gltexture_t **out_tx)
 {
 	if (!RT_StaticAliasIsEntityValid (e))
 		return false;
@@ -1254,9 +1203,6 @@ static qboolean RT_StaticAliasExtractProps (int unique_index, const entity_t *e,
 		return false;
 
 	int posenum = hdr->frames[frame].firstpose;
-	if (check_lerp_settled && !RT_StaticAliasIsLerpSettled (e, posenum))
-		return false;
-
 	gltexture_t *tx = RT_StaticAliasFindStaticSkin (unique_index, hdr, e->skinnum);
 	if (!tx)
 		return false;
@@ -1267,174 +1213,15 @@ static qboolean RT_StaticAliasExtractProps (int unique_index, const entity_t *e,
 	return true;
 }
 
-static void RT_StaticAliasEnsureTrackCapacity (int count)
-{
-	if (count <= rt_alias_track_cap)
-		return;
-
-	int new_cap = rt_alias_track_cap > 0 ? rt_alias_track_cap : 256;
-	while (new_cap < count)
-		new_cap *= 2;
-
-	rt_alias_track_t *grown = (rt_alias_track_t *)Mem_Realloc (rt_alias_track, sizeof (*rt_alias_track) * (size_t)new_cap);
-	if (!grown)
-		return;
-
-	RT_StaticAliasZeroTrackRange (grown + rt_alias_track_cap, new_cap - rt_alias_track_cap);
-	rt_alias_track = grown;
-	rt_alias_track_cap = new_cap;
-}
-
-static qboolean RT_StaticAliasTrackReady (const rt_alias_track_t *tr)
-{
-	if (tr->never_promote || !tr->eligible)
-		return false;
-	if (tr->settled_frames < RT_STATIC_ALIAS_SETTLE_FRAMES)
-		return false;
-	return (cl.time - tr->settled_since) >= RT_STATIC_ALIAS_SETTLE_SECONDS;
-}
-
-static qboolean RT_StaticAliasVec3Equal (const vec3_t a, const vec3_t b)
-{
-	return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
-}
-
-static qboolean RT_StaticAliasEntryUnchanged (const entity_t *e, const rt_alias_track_t *tr, int pose1)
-{
-	if (e->model != tr->model || e->frame != tr->frame || e->skinnum != tr->skinnum || pose1 != tr->pose1)
-		return false;
-	if (e->alpha != tr->alpha || e->effects != tr->effects)
-		return false;
-	return RT_StaticAliasVec3Equal (e->origin, tr->origin) && RT_StaticAliasVec3Equal (e->angles, tr->angles);
-}
-
-static qboolean RT_StaticAliasSyncTrackVisibility (void)
-{
-	if (cl.time < rt_static_alias_last_cl_time)
-		RT_StaticAliasResetTracking ();
-	rt_static_alias_last_cl_time = cl.time;
-
-	RT_StaticAliasEnsureTrackCapacity (cl.num_entities);
-	if (!rt_alias_track)
-		return false;
-
-	if (cl.num_entities > rt_alias_track_count)
-	{
-		const int clear_count = q_min (cl.num_entities, rt_alias_track_cap) - rt_alias_track_count;
-		if (clear_count > 0)
-			RT_StaticAliasZeroTrackRange (rt_alias_track + rt_alias_track_count, clear_count);
-		rt_alias_track_count = q_min (cl.num_entities, rt_alias_track_cap);
-	}
-
-	if (++rt_alias_vis_gen == 0u)
-	{
-		rt_alias_vis_gen = 1u;
-		for (int i = 0; i < rt_alias_track_count; i++)
-			rt_alias_track[i].vis_gen = 0u;
-	}
-
-	for (int k = 0; k < cl_numvisedicts; k++)
-	{
-		entity_t *ve = cl_visedicts[k];
-		if (ve >= cl.entities + 1 && ve < cl.entities + rt_alias_track_count)
-			rt_alias_track[ve - cl.entities].vis_gen = rt_alias_vis_gen;
-	}
-
-	return true;
-}
-
-static void RT_StaticAliasRecordTrackPose (entity_t *e, rt_alias_track_t *tr, int pose1)
-{
-	tr->model = e->model;
-	tr->frame = e->frame;
-	tr->skinnum = e->skinnum;
-	tr->pose1 = pose1;
-	tr->alpha = e->alpha;
-	tr->effects = e->effects;
-	VectorCopy (e->origin, tr->origin);
-	VectorCopy (e->angles, tr->angles);
-	tr->settled_since = cl.time;
-	tr->settled_frames = 1u;
-}
-
-static void RT_StaticAliasUpdateTrackEntry (int idx, qboolean *out_demoted, int *out_ready)
-{
-	entity_t         *e = &cl.entities[idx];
-	rt_alias_track_t *tr = &rt_alias_track[idx];
-
-	const qboolean skip_edict = (idx == cl.viewentity || idx <= cl.maxclients);
-	const qboolean in_vis = (!skip_edict && tr->vis_gen == rt_alias_vis_gen);
-
-	aliashdr_t    *hdr = NULL;
-	gltexture_t   *tx = NULL;
-	int            pose1 = 0;
-	const qboolean eligible = in_vis && RT_StaticAliasExtractProps (cl.num_statics + idx, e, &hdr, &pose1, &tx, true);
-
-	if (tr->promoted)
-	{
-		if (!eligible || !RT_StaticAliasEntryUnchanged (e, tr, pose1))
-		{
-			tr->promoted = false;
-			tr->eligible = false;
-			tr->never_promote = true;
-			tr->settled_frames = 0u;
-			tr->model = NULL;
-			e->rt_static_alias_gen = 0u;
-			*out_demoted = true;
-		}
-		return;
-	}
-
-	tr->eligible = eligible;
-	if (tr->never_promote || !eligible)
-	{
-		tr->settled_frames = 0u;
-		tr->model = NULL;
-		return;
-	}
-
-	if (RT_StaticAliasEntryUnchanged (e, tr, pose1))
-	{
-		if (tr->settled_frames < 255u)
-			tr->settled_frames++;
-		if (RT_StaticAliasTrackReady (tr))
-			(*out_ready)++;
-	}
-	else
-	{
-		RT_StaticAliasRecordTrackPose (e, tr, pose1);
-	}
-}
-
 qboolean RT_StaticAliasNeedsSubmit (void)
 {
 	if (!CVAR_TO_BOOL (rt_alias_persistent))
 		return false;
 
 	const qboolean drawentities = CVAR_TO_BOOL (r_drawentities);
-	if (cl.num_statics != rt_static_alias_num_statics ||
-	    drawentities != rt_static_alias_drawentities ||
-	    r_lightmap_cheatsafe != rt_static_alias_lightmap)
-		return true;
-
-	if (!drawentities || r_lightmap_cheatsafe || !cl.entities || cl.num_entities <= 1)
-		return false;
-
-	if (!RT_StaticAliasSyncTrackVisibility ())
-		return false;
-
-	qboolean demoted = false;
-	int      ready_to_promote = 0;
-	for (int i = 1; i < rt_alias_track_count; i++)
-		RT_StaticAliasUpdateTrackEntry (i, &demoted, &ready_to_promote);
-
-	if (demoted)
-		return true;
-
-	/* Only pay a static world rebuild for edict promotion when a substantial batch of
-	   stationary props has settled (e.g. AD misc_model maps); avoid promoting handfuls of
-	   monsters or triggers on small maps. */
-	return ready_to_promote >= RT_STATIC_ALIAS_EDICT_MIN_PROMOTE;
+	return cl.num_statics != rt_static_alias_num_statics ||
+	       drawentities != rt_static_alias_drawentities ||
+	       r_lightmap_cheatsafe != rt_static_alias_lightmap;
 }
 
 qboolean RT_StaticAliasCovers (const entity_t *e)
@@ -1456,39 +1243,10 @@ static void RT_StaticAliasPrepareStatics (int *io_covered)
 		aliashdr_t  *hdr = NULL;
 		gltexture_t *tx = NULL;
 		int          pose1 = 0;
-		if (!RT_StaticAliasExtractProps (i, e, &hdr, &pose1, &tx, false))
+		if (!RT_StaticAliasExtractProps (i, e, &hdr, &pose1, &tx))
 			continue;
 
 		e->rt_static_alias_gen = rt_static_alias_generation;
-		(*io_covered)++;
-	}
-}
-
-static void RT_StaticAliasPromoteEdicts (int *io_covered)
-{
-	if (!rt_alias_track || !cl.entities)
-		return;
-
-	const int limit = q_min (rt_alias_track_count, cl.num_entities);
-	int       edict_ready = 0;
-
-	for (int i = 1; i < limit; i++)
-	{
-		if (RT_StaticAliasTrackReady (&rt_alias_track[i]))
-			edict_ready++;
-	}
-
-	if (edict_ready < RT_STATIC_ALIAS_EDICT_MIN_PROMOTE)
-		return;
-
-	for (int i = 1; i < limit && *io_covered < RT_STATIC_ALIAS_MAX_GEOMS; i++)
-	{
-		rt_alias_track_t *tr = &rt_alias_track[i];
-		if (!RT_StaticAliasTrackReady (tr))
-			continue;
-
-		cl.entities[i].rt_static_alias_gen = rt_static_alias_generation;
-		tr->promoted = true;
 		(*io_covered)++;
 	}
 }
@@ -1502,26 +1260,11 @@ void RT_StaticAliasPrepare (void)
 	rt_static_alias_drawentities = CVAR_TO_BOOL (r_drawentities);
 	rt_static_alias_lightmap = r_lightmap_cheatsafe;
 
-	for (int i = 0; i < rt_alias_track_count; i++)
-		rt_alias_track[i].promoted = false;
-
 	if (!CVAR_TO_BOOL (rt_alias_persistent) || !rt_static_alias_drawentities || rt_static_alias_lightmap)
 		return;
 
 	int covered = 0;
 	RT_StaticAliasPrepareStatics (&covered);
-	RT_StaticAliasPromoteEdicts (&covered);
-}
-
-static QrGeometryPassThroughType RT_StaticAliasPassThroughType (qboolean is_glass, qboolean is_watermat, qboolean alphatest)
-{
-	if (is_glass)
-		return QR_GEOMETRY_PASS_THROUGH_TYPE_GLASS_REFLECT_REFRACT;
-	if (is_watermat)
-		return QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT;
-	if (alphatest)
-		return QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED;
-	return QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE;
 }
 
 static uint32_t RT_StaticAliasUploadFlags (const gltexture_t *tx, qboolean is_glass, qboolean alphatest)
@@ -1546,7 +1289,7 @@ static void RT_StaticAliasUploadOne (entity_t *e, int unique_index)
 	aliashdr_t  *hdr = NULL;
 	gltexture_t *tx = NULL;
 	int          pose1 = 0;
-	if (!RT_StaticAliasExtractProps (unique_index, e, &hdr, &pose1, &tx, false))
+	if (!RT_StaticAliasExtractProps (unique_index, e, &hdr, &pose1, &tx))
 		return;
 
 	const uint64_t unique_id = RT_GetAliasModelUniqueId (unique_index);
@@ -1567,7 +1310,7 @@ static void RT_StaticAliasUploadOne (entity_t *e, int unique_index)
 		.uniqueID = unique_id,
 		.flags = RT_StaticAliasUploadFlags (tx, is_glass, alphatest),
 		.geomType = QR_GEOMETRY_TYPE_STATIC,
-		.passThroughType = RT_StaticAliasPassThroughType (is_glass, tx->rtwater, alphatest),
+		.passThroughType = RT_AliasResolvePassThrough (false, is_glass, tx->rtwater, alphatest),
 		.visibilityType = QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
 		.vertexCount = hdr->numverts_vbo,
 		.pVertices = vertices,
@@ -1610,17 +1353,6 @@ void RT_StaticAliasUpload (void)
 			entity_t *e = cl.static_entities[i];
 			if (e && e->rt_static_alias_gen == rt_static_alias_generation)
 				RT_StaticAliasUploadOne (e, i);
-		}
-	}
-
-	if (cl.entities && cl.num_entities > 1)
-	{
-		const int limit = q_min (rt_alias_track_count, cl.num_entities);
-		for (int i = 1; i < limit; i++)
-		{
-			entity_t *e = &cl.entities[i];
-			if (e->rt_static_alias_gen == rt_static_alias_generation)
-				RT_StaticAliasUploadOne (e, cl.num_statics + i);
 		}
 	}
 }

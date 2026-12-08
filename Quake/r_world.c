@@ -4123,7 +4123,7 @@ extern atomic_uint32_t rt_require_static_submit;
 void RT_DtalRequestRebuild (void)
 {
 	rt_dtal_groups_rebuild_pending = true;
-	Atomic_StoreUInt32 (&rt_require_static_submit, true);
+	Atomic_StoreUInt32 (&rt_require_world_light_recollect, true);
 }
 
 void RT_DtalRebuild_f (void)
@@ -6157,7 +6157,7 @@ static void RT_UploadActiveDtalGroupBatch (void)
 	                             RT_DtalLod_BuildUpload () != 0;
 
 	if (rt_dtal_groups_rebuild_pending)
-		Atomic_StoreUInt32 (&rt_require_static_submit, true);
+		Atomic_StoreUInt32 (&rt_require_world_light_recollect, true);
 
 	const int active_groups = lodUploaded ? rt_dtal_lod_upload_parent_count : RT_CountNonProxyDtalGroups ();
 	if (active_groups > 0 && RT_LightBudgetTake (active_groups))
