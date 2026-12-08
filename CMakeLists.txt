@@ -726,6 +726,23 @@ if(BUILD_TESTING)
 
     add_test(NAME vid_texfilter_tests COMMAND vid_texfilter_tests)
 
+    add_executable(rt_effects_defaults_tests
+        tests/rt_effects_defaults_tests.c
+    )
+    target_include_directories(rt_effects_defaults_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rt_effects_defaults_tests PRIVATE QR_STATIC)
+
+    if(MSVC)
+        target_compile_options(rt_effects_defaults_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_effects_defaults_tests PRIVATE -Wall -Wextra)
+        target_link_libraries(rt_effects_defaults_tests PRIVATE m)
+    endif()
+
+    add_test(NAME rt_effects_defaults_tests COMMAND rt_effects_defaults_tests ${CMAKE_SOURCE_DIR})
+
     add_executable(rt_cosmic_sky_tests
         tests/rt_cosmic_sky_tests.c
     )

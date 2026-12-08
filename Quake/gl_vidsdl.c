@@ -38,6 +38,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "photocam.h"
 #include "observer.h"
 #include "../shared/rt_cosmic_sky.h"
+#include <qray/effects_policy.h>
 #include "../shared/rt_frame_policy.h"
 #include "../shared/rt_prof_window.h"
 #include "../shared/vid_texfilter.h"
@@ -356,8 +357,8 @@ CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	CVAR_DEF_T (rt_portal_twirl, "1") \
 	CVAR_DEF_T (rt_teleport_portals, "0") \
     \
-	CVAR_DEF_T (rt_sharpen, "2") \
-	CVAR_DEF_T (rt_sharpen_strength, "0.5") \
+	CVAR_DEF_T (rt_sharpen, QR_DEFAULT_SHARPEN_STR) \
+	CVAR_DEF_T (rt_sharpen_strength, QR_DEFAULT_SHARPEN_STRENGTH_STR) \
 	CVAR_DEF_T (rt_renderscale, "0") \
 	CVAR_DEF_T (rt_upscale_fsr31, "2") \
 	CVAR_DEF_T (rt_upscale_dlss, "0") \
@@ -372,44 +373,47 @@ CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	CVAR_DEF_T (rt_globallight_mult, "10") \
 	CVAR_DEF_T (rt_globallight, "255 255 255") \
 	\
-	CVAR_DEF_T (rt_bloom_intensity, "0.16") \
-	CVAR_DEF_T (rt_bloom_quality, "2") \
+	CVAR_DEF_T (rt_bloom_intensity, QR_DEFAULT_BLOOM_INTENSITY_STR) \
+	CVAR_DEF_T (rt_bloom_quality, QR_DEFAULT_BLOOM_QUALITY_STR) \
 	CVAR_DEF_T (rt_bloom_threshold, "1.15") \
 	CVAR_DEF_T (rt_bloom_knee, "0.70") \
 	CVAR_DEF_T (rt_bloom_scatter, "0.84") \
 	CVAR_DEF_T (rt_bloom_radius, "0.085") \
 	CVAR_DEF_T (rt_bloom_emis_mult, "50") \
-	CVAR_DEF_T (rt_bloom, "1") \
+	CVAR_DEF_T (rt_bloom, QR_DEFAULT_BLOOM_STR) \
 	\
-	CVAR_DEF_T (rt_dof_near, "0.8") \
+	CVAR_DEF_T (rt_dof_near, QR_DEFAULT_DOF_NEAR_STR) \
 	\
-	CVAR_DEF_T (rt_exposure_bias, "0") \
+	CVAR_DEF_T (rt_exposure_bias, QR_DEFAULT_EXPOSURE_BIAS_STR) \
 	CVAR_DEF_T (rt_exposure_speed_up, "3.0") \
 	CVAR_DEF_T (rt_exposure_speed_down, "1.0") \
-	CVAR_DEF_T (rt_exposure_low_percentile, "70") \
-	CVAR_DEF_T (rt_exposure_high_percentile, "90") \
-	CVAR_DEF_T (rt_exposure_min_luminance, "0.02") \
-	CVAR_DEF_T (rt_exposure_max_luminance, "1.0") \
-	CVAR_DEF_T (rt_local_exposure, "0.1") \
-	CVAR_DEF_T (rt_tonemap_power, "0.9") \
+	CVAR_DEF_T (rt_exposure_low_percentile, QR_DEFAULT_EXPOSURE_LOW_PERCENTILE_STR) \
+	CVAR_DEF_T (rt_exposure_high_percentile, QR_DEFAULT_EXPOSURE_HIGH_PERCENTILE_STR) \
+	CVAR_DEF_T (rt_exposure_min_luminance, QR_DEFAULT_EXPOSURE_MIN_LUMINANCE_STR) \
+	CVAR_DEF_T (rt_exposure_max_luminance, QR_DEFAULT_EXPOSURE_MAX_LUMINANCE_STR) \
+	CVAR_DEF_T (rt_local_exposure, QR_DEFAULT_LOCAL_EXPOSURE_STR) \
+	CVAR_DEF_T (rt_tonemap_power, QR_DEFAULT_TONEMAP_POWER_STR) \
 	CVAR_DEF_T (rt_tonemap_min_log, "-8.0") \
 	CVAR_DEF_T (rt_tonemap_max_log, "0.0") \
-	CVAR_DEF_T (rt_tonemap_white, "20.0") \
-	CVAR_DEF_T (rt_tonemap_desat, "0.0") \
-	CVAR_DEF_T (rt_tonemap_chroma, "0.8") \
+	CVAR_DEF_T (rt_tonemap_white, QR_DEFAULT_TONEMAP_WHITE_POINT_STR) \
+	CVAR_DEF_T (rt_tonemap_desat, QR_DEFAULT_TONEMAP_DESAT_STR) \
+	CVAR_DEF_T (rt_tonemap_chroma, QR_DEFAULT_TONEMAP_CHROMA_STR) \
 	CVAR_DEF_T (rt_contrast, "0.9") \
-	CVAR_DEF_T (rt_tonemap, "4") \
+	CVAR_DEF_T (rt_tonemap, QR_DEFAULT_TONEMAP_STR) \
+	CVAR_DEF_T (rt_hdr_mode, QR_DEFAULT_HDR_MODE_STR) \
+	CVAR_DEF_T (rt_hdr_peak_nits, QR_DEFAULT_HDR_PEAK_NITS_STR) \
+	CVAR_DEF_T (rt_hdr_paper_white, QR_DEFAULT_HDR_PAPER_WHITE_STR) \
 	\
-	CVAR_DEF_T (rt_vignette, "0.5") \
+	CVAR_DEF_T (rt_vignette, QR_DEFAULT_VIGNETTE_STR) \
 	CVAR_DEF_T (rt_vignette_start, "0.45") \
 	CVAR_DEF_T (rt_vignette_end, "1.0") \
 	CVAR_DEF_T (rt_vignette_roundness, "0.35") \
-	CVAR_DEF_T (rt_filmgrain, "0.5") \
+	CVAR_DEF_T (rt_filmgrain, QR_DEFAULT_FILMGRAIN_STR) \
 	CVAR_DEF_T (rt_filmgrain_size, "1") \
-	CVAR_DEF_T (rt_chromatic_aberration, "0.0") \
+	CVAR_DEF_T (rt_chromatic_aberration, QR_DEFAULT_CHROMATIC_ABERRATION_STR) \
 	\
-	CVAR_DEF_T (rt_lens_flare, "1") \
-	CVAR_DEF_T (rt_lens_flare_intensity, "0.22") \
+	CVAR_DEF_T (rt_lens_flare, QR_DEFAULT_LENS_FLARE_STR) \
+	CVAR_DEF_T (rt_lens_flare_intensity, QR_DEFAULT_LENS_FLARE_INTENSITY_STR) \
 	CVAR_DEF_T (rt_lens_flare_threshold, "4.5") \
 	CVAR_DEF_T (rt_lens_flare_knee, "0.30") \
 	CVAR_DEF_T (rt_lens_flare_center_exclusion, "0.35") \
@@ -424,7 +428,7 @@ CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	CVAR_DEF_T (rt_lens_flare_anamorphic, "0.0") \
 	CVAR_DEF_T (rt_lens_flare_quality, "0") \
 	\
-	CVAR_DEF_T (rt_distortion, "1") \
+	CVAR_DEF_T (rt_distortion, QR_DEFAULT_DISTORTION_STR) \
 	CVAR_DEF_T (rt_distortion_heathaze, "1.0") \
 	CVAR_DEF_T (rt_distortion_shockwave, "1.0") \
 	CVAR_DEF_T (rt_distortion_vortex, "1.0") \
@@ -432,8 +436,8 @@ CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	CVAR_DEF_T (rt_distortion_max_offset, "48.0") \
 	CVAR_DEF_T (rt_distortion_quality, "1") \
 	\
-	CVAR_DEF_T (rt_motionblur, "0") \
-	CVAR_DEF_T (rt_motionblur_intensity, "0.5") \
+	CVAR_DEF_T (rt_motionblur, QR_DEFAULT_MOTIONBLUR_STR) \
+	CVAR_DEF_T (rt_motionblur_intensity, QR_DEFAULT_MOTIONBLUR_INTENSITY_STR) \
 	CVAR_DEF_T (rt_motionblur_camera, "0.0") \
 	CVAR_DEF_T (rt_motionblur_max_radius, "24.0") \
 	CVAR_DEF_T (rt_motionblur_samples, "8") \
@@ -452,12 +456,12 @@ CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	\
 	CVAR_DEF_T (rt_ef_chraber, "0.3") \
 	CVAR_DEF_T (rt_ef_waves_stren, "1") \
-	CVAR_DEF_T (rt_ef_damage, "1") \
-	CVAR_DEF_T (rt_ef_damage_strength, "0.5") \
-	CVAR_DEF_T (rt_ef_liquid, "1") \
-	CVAR_DEF_T (rt_ef_liquid_strength, "0.51") \
-	CVAR_DEF_T (rt_waterdrops, "1") \
-	CVAR_DEF_T (rt_waterdrops_intensity, "1.0") \
+	CVAR_DEF_T (rt_ef_damage, QR_DEFAULT_EF_DAMAGE_STR) \
+	CVAR_DEF_T (rt_ef_damage_strength, QR_DEFAULT_EF_DAMAGE_STRENGTH_STR) \
+	CVAR_DEF_T (rt_ef_liquid, QR_DEFAULT_EF_LIQUID_STR) \
+	CVAR_DEF_T (rt_ef_liquid_strength, QR_DEFAULT_EF_LIQUID_STRENGTH_STR) \
+	CVAR_DEF_T (rt_waterdrops, QR_DEFAULT_WATERDROPS_STR) \
+	CVAR_DEF_T (rt_waterdrops_intensity, QR_DEFAULT_WATERDROPS_INTENSITY_STR) \
 	CVAR_DEF_T (rt_waterdrops_duration, "4.5") \
 	CVAR_DEF_T (rt_waterdrops_density, "1.0") \
 	CVAR_DEF_T (rt_blooddrops, "1") \
@@ -3647,9 +3651,32 @@ static void VID_Test (void)
 VID_Unlock -- johnfitz
 ================
 */
+static void VID_MigrateLegacyExposureCvars (void)
+{
+	static qboolean legacy_exposure_migrated = false;
+
+	if (legacy_exposure_migrated)
+		return;
+
+	if (!qrIsLegacyExposureMeteringTuple (CVAR_TO_FLOAT (rt_exposure_low_percentile),
+	                                       CVAR_TO_FLOAT (rt_exposure_high_percentile),
+	                                       CVAR_TO_FLOAT (rt_exposure_min_luminance),
+	                                       CVAR_TO_FLOAT (rt_exposure_max_luminance)))
+	{
+		return;
+	}
+
+	legacy_exposure_migrated = true;
+	Cvar_SetValueQuick (&rt_exposure_low_percentile, QR_DEFAULT_EXPOSURE_LOW_PERCENTILE);
+	Cvar_SetValueQuick (&rt_exposure_high_percentile, QR_DEFAULT_EXPOSURE_HIGH_PERCENTILE);
+	Cvar_SetValueQuick (&rt_exposure_min_luminance, QR_DEFAULT_EXPOSURE_MIN_LUMINANCE);
+	Cvar_SetValueQuick (&rt_exposure_max_luminance, QR_DEFAULT_EXPOSURE_MAX_LUMINANCE);
+}
+
 static void VID_Unlock (void)
 {
 	vid_locked = false;
+	VID_MigrateLegacyExposureCvars ();
 	VID_SyncCvars ();
 }
 
@@ -4317,8 +4344,13 @@ static QrResult VID_StartFrameWithFallback (QrStartFrameInfo *info)
 GL_BeginRenderingTask
 =================
 */
-void GL_BeginRenderingTask (void *unused)
+void GL_BeginRenderingTask (void *data)
 {
+	if (data != NULL && vulkan_globals.instance != QR_NULL_HANDLE)
+	{
+		qrSetHdrDisplay (vulkan_globals.instance, (const QrHdrDisplayInfo *)data);
+	}
+
 	QrStartFrameInfo info = {
 		.presentMode = VID_PresentMode (),
 		.maxFrameLatency = (uint32_t)CLAMP (0, (int)vid_maxframelatency.value, 1),
@@ -4390,6 +4422,8 @@ GL_BeginRendering
 */
 qboolean GL_BeginRendering (task_handle_t *begin_rendering_task, int *x, int *y, int *width, int *height)
 {
+	VID_MigrateLegacyExposureCvars ();
+
 	if (vid.restart_next_frame)
 	{
 		VID_Restart (false);
@@ -4400,7 +4434,14 @@ qboolean GL_BeginRendering (task_handle_t *begin_rendering_task, int *x, int *y,
 	*width = vid.width;
 	*height = vid.height;
 
-	*begin_rendering_task = Task_AllocateAndAssignFunc (GL_BeginRenderingTask, NULL, 0);
+	QrHdrDisplayInfo hdr_info = {
+		.mode = (QrHdrDisplayMode)CLAMP (0, CVAR_TO_INT32 (rt_hdr_mode), (int)QR_HDR_DISPLAY_MODE_AUTO),
+		.peakBrightnessNits = CVAR_TO_FLOAT (rt_hdr_peak_nits),
+		.paperWhiteNits = CVAR_TO_FLOAT (rt_hdr_paper_white),
+	};
+	COMPILE_TIME_ASSERT (hdr_display_payload_fits, sizeof (hdr_info) <= 32);
+
+	*begin_rendering_task = Task_AllocateAndAssignFunc (GL_BeginRenderingTask, &hdr_info, sizeof (hdr_info));
 
 	return true;
 }
@@ -5284,7 +5325,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.exposureHighPercentile = CVAR_TO_FLOAT (rt_exposure_high_percentile),
 		.minAdaptedLuminance = CVAR_TO_FLOAT (rt_exposure_min_luminance),
 		.maxAdaptedLuminance = CVAR_TO_FLOAT (rt_exposure_max_luminance),
-		.tonemapType = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_tonemap), 4),
+		.tonemapType = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_tonemap), (int32_t)QR_TONEMAP_MODE_MAX),
 	};
 
 	vec3_t water_color;

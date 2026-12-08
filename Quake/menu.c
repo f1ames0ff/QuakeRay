@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "bgmusic.h"
 #include "snd_openal.h"
+#include <qray/effects_policy.h>
 #include "../shared/rt_frame_policy.h"
 #include "rt_idtech8_policy.h"
 #include <stdbool.h>
@@ -207,8 +208,17 @@ extern cvar_t rt_tonemap_power;
 extern cvar_t rt_tonemap_chroma;
 extern cvar_t rt_tonemap_desat;
 extern cvar_t rt_tonemap;
+extern cvar_t rt_hdr_mode;
+extern cvar_t rt_hdr_peak_nits;
+extern cvar_t rt_hdr_paper_white;
 extern cvar_t rt_exposure_bias;
+extern cvar_t rt_exposure_low_percentile;
+extern cvar_t rt_exposure_high_percentile;
+extern cvar_t rt_exposure_min_luminance;
+extern cvar_t rt_exposure_max_luminance;
+extern cvar_t rt_ef_damage;
 extern cvar_t rt_ef_damage_strength;
+extern cvar_t rt_ef_liquid;
 extern cvar_t rt_ef_liquid_strength;
 extern cvar_t rt_sharpen_strength;
 extern cvar_t rt_sharpen;
@@ -2838,6 +2848,7 @@ enum
 	EFFECTS_OPT_NEAR_DOF,
 	EFFECTS_OPT_TONEMAP_TYPE,
 	EFFECTS_OPT_TONEMAPPING,
+	EFFECTS_OPT_HDR_DISPLAY,
 	EFFECTS_OPT_EXPOSURE,
 	EFFECTS_OPT_DAMAGE,
 	EFFECTS_OPT_LIQUID,
@@ -2860,14 +2871,21 @@ enum
 static int effects_options_cursor = 0;
 static int first_effects_option = 0;
 
-static const char *effects_tonemap_names[] = {"Off", "Q2RTX", "Reinhard", "ACES", "AgX"};
-
-#define EFFECTS_TONEMAP_TYPES ((int)(sizeof (effects_tonemap_names) / sizeof (effects_tonemap_names[0])))
-
-static void M_EffectsOptions_DrawSlider (cb_context_t *cbx, int row, const cvar_t *var, float maximum)
+static qboolean M_IsHdrDisplaySupported (void)
 {
-	const float value = CLAMP (0.0f, CVAR_TO_FLOAT (*var), maximum);
-	const float fraction = value / maximum;
+	if (vulkan_globals.instance == QR_NULL_HANDLE)
+	{
+		return false;
+	}
+	QrHdrDisplayStatus hdr_status = {0};
+	return qrGetHdrDisplayStatus (vulkan_globals.instance, &hdr_status) == QR_SUCCESS &&
+	       hdr_status.hdrSupported != QR_FALSE;
+}
+
+static void M_EffectsOptions_DrawSlider (cb_context_t *cbx, int row, const cvar_t *var, const cvar_t *enable_var, float maximum)
+{
+	const int   enabled = (enable_var == NULL) || CVAR_TO_BOOL (*enable_var);
+	const float fraction = qrGetEffectsSliderFraction (CVAR_TO_FLOAT (*var), maximum, enabled);
 
 	M_DrawSlider (cbx, MENU_SLIDER_X, MENU_TOP + CHARACTER_SIZE * row, fraction, va ("%.0f%%", fraction * 100.0f));
 }
@@ -2882,30 +2900,40 @@ static void M_Menu_EffectsOptions_f (void)
 
 static void M_EffectsOptions_ResetDefaults (void)
 {
-	Cvar_SetValueQuick (&rt_bloom, 1.0f);
-	Cvar_SetValueQuick (&rt_bloom_intensity, 0.16f);
+	const QrEffectsDefaults d = qrGetDefaultEffectsSettings ();
+	Cvar_SetValueQuick (&rt_bloom, (float)d.bloom);
+	Cvar_SetValueQuick (&rt_bloom_intensity, d.bloomIntensity);
 	Cvar_SetValueQuick (&rt_bloom_threshold, 1.15f);
 	Cvar_SetValueQuick (&rt_bloom_knee, 0.70f);
 	Cvar_SetValueQuick (&rt_bloom_scatter, 0.84f);
 	Cvar_SetValueQuick (&rt_bloom_radius, 0.085f);
-	Cvar_SetValueQuick (&rt_bloom_quality, 2.0f);
+	Cvar_SetValueQuick (&rt_bloom_quality, (float)d.bloomQuality);
 	Cvar_SetValueQuick (&rt_bloom_emis_mult, 50.0f);
-	Cvar_SetValueQuick (&rt_dof_near, 0.8f);
-	Cvar_SetValueQuick (&rt_tonemap_power, 0.9f);
-	Cvar_SetValueQuick (&rt_tonemap, 4.0f);
-	Cvar_SetValueQuick (&rt_tonemap_chroma, 0.8f);
-	Cvar_SetValueQuick (&rt_tonemap_desat, 0.0f);
-	Cvar_SetValueQuick (&rt_exposure_bias, 0.0f);
-	Cvar_SetValueQuick (&rt_ef_damage_strength, 0.5f);
-	Cvar_SetValueQuick (&rt_ef_liquid_strength, 0.51f);
-	Cvar_SetValueQuick (&rt_sharpen_strength, 0.5f);
-	Cvar_SetValueQuick (&rt_sharpen, 2.0f);
-	Cvar_SetValueQuick (&rt_vignette, 0.5f);
-	Cvar_SetValueQuick (&rt_filmgrain, 0.5f);
+	Cvar_SetValueQuick (&rt_dof_near, d.dofNear);
+	Cvar_SetValueQuick (&rt_tonemap_power, d.tonemapPower);
+	Cvar_SetValueQuick (&rt_tonemap, (float)d.tonemapType);
+	Cvar_SetValueQuick (&rt_hdr_mode, (float)d.hdrDisplayMode);
+	Cvar_SetValueQuick (&rt_hdr_peak_nits, d.hdrPeakBrightnessNits);
+	Cvar_SetValueQuick (&rt_hdr_paper_white, d.hdrPaperWhiteNits);
+	Cvar_SetValueQuick (&rt_tonemap_chroma, d.tonemapChroma);
+	Cvar_SetValueQuick (&rt_tonemap_desat, d.tonemapDesaturation);
+	Cvar_SetValueQuick (&rt_exposure_bias, d.exposureBias);
+	Cvar_SetValueQuick (&rt_exposure_low_percentile, d.exposureLowPercentile);
+	Cvar_SetValueQuick (&rt_exposure_high_percentile, d.exposureHighPercentile);
+	Cvar_SetValueQuick (&rt_exposure_min_luminance, d.exposureMinLuminance);
+	Cvar_SetValueQuick (&rt_exposure_max_luminance, d.exposureMaxLuminance);
+	Cvar_SetValueQuick (&rt_ef_damage, (float)d.damageEffect);
+	Cvar_SetValueQuick (&rt_ef_damage_strength, d.damageEffectStrength);
+	Cvar_SetValueQuick (&rt_ef_liquid, (float)d.liquidEffect);
+	Cvar_SetValueQuick (&rt_ef_liquid_strength, d.liquidEffectStrength);
+	Cvar_SetValueQuick (&rt_sharpen_strength, d.sharpenStrength);
+	Cvar_SetValueQuick (&rt_sharpen, (float)d.sharpen);
+	Cvar_SetValueQuick (&rt_vignette, d.vignette);
+	Cvar_SetValueQuick (&rt_filmgrain, d.filmGrain);
 	Cvar_SetValueQuick (&rt_filmgrain_size, 1.0f);
-	Cvar_SetValueQuick (&rt_local_exposure, 0.1f);
-	Cvar_SetValueQuick (&rt_lens_flare, 1.0f);
-	Cvar_SetValueQuick (&rt_lens_flare_intensity, 0.22f);
+	Cvar_SetValueQuick (&rt_local_exposure, d.localExposure);
+	Cvar_SetValueQuick (&rt_lens_flare, (float)d.lensFlare);
+	Cvar_SetValueQuick (&rt_lens_flare_intensity, d.lensFlareIntensity);
 	Cvar_SetValueQuick (&rt_lens_flare_threshold, 4.5f);
 	Cvar_SetValueQuick (&rt_lens_flare_knee, 0.30f);
 	Cvar_SetValueQuick (&rt_lens_flare_center_exclusion, 0.35f);
@@ -2919,12 +2947,12 @@ static void M_EffectsOptions_ResetDefaults (void)
 	Cvar_SetValueQuick (&rt_lens_flare_chromatic, 0.35f);
 	Cvar_SetValueQuick (&rt_lens_flare_anamorphic, 0.0f);
 	Cvar_SetValueQuick (&rt_lens_flare_quality, 0.0f);
-	Cvar_SetValueQuick (&rt_distortion, 1.0f);
-	Cvar_SetValueQuick (&rt_motionblur, 0.0f);
-	Cvar_SetValueQuick (&rt_motionblur_intensity, 0.5f);
-	Cvar_SetValueQuick (&rt_chromatic_aberration, 0.0f);
-	Cvar_SetValueQuick (&rt_waterdrops, 1.0f);
-	Cvar_SetValueQuick (&rt_waterdrops_intensity, 1.0f);
+	Cvar_SetValueQuick (&rt_distortion, (float)d.distortion);
+	Cvar_SetValueQuick (&rt_motionblur, (float)d.motionBlur);
+	Cvar_SetValueQuick (&rt_motionblur_intensity, d.motionBlurIntensity);
+	Cvar_SetValueQuick (&rt_chromatic_aberration, d.chromaticAberration);
+	Cvar_SetValueQuick (&rt_waterdrops, (float)d.waterDrops);
+	Cvar_SetValueQuick (&rt_waterdrops_intensity, d.waterDropsIntensity);
 	Cvar_SetValueQuick (&rt_waterdrops_duration, 4.5f);
 	Cvar_SetValueQuick (&rt_waterdrops_density, 1.0f);
 	Cvar_SetValueQuick (&rt_blooddrops, 1.0f);
@@ -2953,21 +2981,21 @@ typedef struct
 static qboolean M_EffectsOptions_TryAdjustSlider (int opt, int dir, qboolean mouse, float clamped_mouse)
 {
 	static const effects_slider_desc_t effects_slider_descs[] = {
-		{&rt_bloom_intensity, &rt_bloom, EFFECTS_OPT_BLOOM, 0.0f, 0.4f, 0.005f, 1.0f, false},
+		{&rt_bloom_intensity, &rt_bloom, EFFECTS_OPT_BLOOM, 0.0f, QR_SLIDER_MAX_BLOOM_INTENSITY, 0.005f, 1.0f, false},
 		{&rt_bloom_quality, NULL, EFFECTS_OPT_BLOOM_QUALITY, 0.0f, 2.0f, 1.0f, 0.0f, false},
-		{&rt_dof_near, NULL, EFFECTS_OPT_NEAR_DOF, 0.0f, 1.0f, 0.01f, 0.0f, false},
-		{&rt_tonemap_power, NULL, EFFECTS_OPT_TONEMAPPING, 0.0f, 1.0f, 0.01f, 0.0f, false},
+		{&rt_dof_near, NULL, EFFECTS_OPT_NEAR_DOF, 0.0f, QR_SLIDER_MAX_DOF_NEAR, 0.01f, 0.0f, false},
+		{&rt_tonemap_power, NULL, EFFECTS_OPT_TONEMAPPING, 0.0f, QR_SLIDER_MAX_TONEMAP_POWER, 0.01f, 0.0f, false},
 		{&rt_exposure_bias, NULL, EFFECTS_OPT_EXPOSURE, -3.0f, 3.0f, 0.1f, 0.0f, true},
-		{&rt_ef_damage_strength, NULL, EFFECTS_OPT_DAMAGE, 0.0f, 1.0f, 0.01f, 0.0f, false},
-		{&rt_ef_liquid_strength, NULL, EFFECTS_OPT_LIQUID, 0.0f, 1.0f, 0.01f, 0.0f, false},
-		{&rt_sharpen_strength, &rt_sharpen, EFFECTS_OPT_SHARPEN, 0.0f, 1.0f, 0.01f, 2.0f, false},
-		{&rt_vignette, NULL, EFFECTS_OPT_VIGNETTE, 0.0f, 1.0f, 0.01f, 0.0f, false},
-		{&rt_filmgrain, NULL, EFFECTS_OPT_FILM_GRAIN, 0.0f, 1.0f, 0.01f, 0.0f, false},
-		{&rt_local_exposure, NULL, EFFECTS_OPT_LOCAL_EXPOSURE, 0.0f, 1.0f, 0.01f, 0.0f, false},
-		{&rt_lens_flare_intensity, &rt_lens_flare, EFFECTS_OPT_LENS_FLARE, 0.0f, 0.50f, 0.005f, 1.0f, false},
-		{&rt_motionblur_intensity, &rt_motionblur, EFFECTS_OPT_MOTION_BLUR, 0.0f, 1.0f, 0.01f, 1.0f, false},
-		{&rt_chromatic_aberration, NULL, EFFECTS_OPT_CHROMATIC_ABERRATION, 0.0f, 1.0f, 0.01f, 0.0f, false},
-		{&rt_waterdrops_intensity, &rt_waterdrops, EFFECTS_OPT_WATER_DROPS, 0.0f, 2.0f, 0.05f, 1.0f, false},
+		{&rt_ef_damage_strength, &rt_ef_damage, EFFECTS_OPT_DAMAGE, 0.0f, QR_SLIDER_MAX_EF_DAMAGE_STRENGTH, 0.01f, 1.0f, false},
+		{&rt_ef_liquid_strength, &rt_ef_liquid, EFFECTS_OPT_LIQUID, 0.0f, QR_SLIDER_MAX_EF_LIQUID_STRENGTH, 0.01f, 1.0f, false},
+		{&rt_sharpen_strength, &rt_sharpen, EFFECTS_OPT_SHARPEN, 0.0f, QR_SLIDER_MAX_SHARPEN_STRENGTH, 0.01f, 2.0f, false},
+		{&rt_vignette, NULL, EFFECTS_OPT_VIGNETTE, 0.0f, QR_SLIDER_MAX_VIGNETTE, 0.01f, 0.0f, false},
+		{&rt_filmgrain, NULL, EFFECTS_OPT_FILM_GRAIN, 0.0f, QR_SLIDER_MAX_FILMGRAIN, 0.01f, 0.0f, false},
+		{&rt_local_exposure, NULL, EFFECTS_OPT_LOCAL_EXPOSURE, 0.0f, QR_SLIDER_MAX_LOCAL_EXPOSURE, 0.01f, 0.0f, false},
+		{&rt_lens_flare_intensity, &rt_lens_flare, EFFECTS_OPT_LENS_FLARE, 0.0f, QR_SLIDER_MAX_LENS_FLARE_INTENSITY, 0.005f, 1.0f, false},
+		{&rt_motionblur_intensity, &rt_motionblur, EFFECTS_OPT_MOTION_BLUR, 0.0f, QR_SLIDER_MAX_MOTIONBLUR_INTENSITY, 0.01f, 1.0f, false},
+		{&rt_chromatic_aberration, NULL, EFFECTS_OPT_CHROMATIC_ABERRATION, 0.0f, QR_SLIDER_MAX_CHROMATIC_ABERRATION, 0.01f, 0.0f, false},
+		{&rt_waterdrops_intensity, &rt_waterdrops, EFFECTS_OPT_WATER_DROPS, 0.0f, QR_SLIDER_MAX_WATERDROPS_INTENSITY, 0.05f, 1.0f, false},
 		{&rt_blooddrops_intensity, &rt_blooddrops, EFFECTS_OPT_BLOOD_DROPS, 0.0f, 2.0f, 0.05f, 1.0f, false},
 		{&rt_aciddrops_intensity, &rt_aciddrops, EFFECTS_OPT_ACID_DROPS, 0.0f, 2.0f, 0.05f, 1.0f, false},
 	};
@@ -2979,7 +3007,8 @@ static qboolean M_EffectsOptions_TryAdjustSlider (int opt, int dir, qboolean mou
 		{
 			continue;
 		}
-		float f = M_GetSliderPos (desc->min_val, desc->max_val, CVAR_TO_FLOAT (*desc->cvar), false, mouse, clamped_mouse, dir, desc->step, 0);
+		const float current = (desc->enable_cvar != NULL && !CVAR_TO_BOOL (*desc->enable_cvar)) ? 0.0f : CVAR_TO_FLOAT (*desc->cvar);
+		float f = M_GetSliderPos (desc->min_val, desc->max_val, current, false, mouse, clamped_mouse, dir, desc->step, 0);
 		if (desc->snap_tenths)
 		{
 			f = floorf (f * 10.0f + 0.5f) / 10.0f;
@@ -3001,11 +3030,15 @@ static void M_EffectsOptions_AdjustSliders (int dir, qboolean mouse)
 	if (fabsf (clamped_mouse - (float)m_mouse_x) > 12.0f)
 		mouse = false;
 
-	if (dir)
+	const qboolean hdr_supported = M_IsHdrDisplaySupported ();
+
+	if (dir && !(effects_options_cursor == EFFECTS_OPT_HDR_DISPLAY && !hdr_supported))
 		S_LocalSound ("misc/menu3.wav");
 
 	if (mouse && effects_options_cursor != EFFECTS_OPT_DISTORTION &&
-	    effects_options_cursor != EFFECTS_OPT_TONEMAP_TYPE && effects_options_cursor != EFFECTS_OPT_RESET)
+	    effects_options_cursor != EFFECTS_OPT_TONEMAP_TYPE &&
+	    effects_options_cursor != EFFECTS_OPT_HDR_DISPLAY &&
+	    effects_options_cursor != EFFECTS_OPT_RESET)
 		slider_grab = true;
 
 	if (M_EffectsOptions_TryAdjustSlider (effects_options_cursor, dir, mouse, clamped_mouse))
@@ -3014,8 +3047,18 @@ static void M_EffectsOptions_AdjustSliders (int dir, qboolean mouse)
 	switch (effects_options_cursor)
 	{
 	case EFFECTS_OPT_TONEMAP_TYPE:
-		Cvar_SetValueQuick (&rt_tonemap,
-			(float)(((int)rt_tonemap.value + EFFECTS_TONEMAP_TYPES + dir) % EFFECTS_TONEMAP_TYPES));
+		if (dir != 0)
+		{
+			Cvar_SetValueQuick (&rt_tonemap,
+				(float)qrStepTonemapMenuValue (CVAR_TO_INT32 (rt_tonemap), dir));
+		}
+		break;
+	case EFFECTS_OPT_HDR_DISPLAY:
+		if (dir != 0 && hdr_supported)
+		{
+			Cvar_SetValueQuick (&rt_hdr_mode,
+				(float)qrToggleHdrDisplayMenuMode (hdr_supported, CVAR_TO_INT32 (rt_hdr_mode)));
+		}
 		break;
 	case EFFECTS_OPT_DISTORTION:
 		if (dir != 0)
@@ -3064,24 +3107,25 @@ static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int row, int opt, int y
 	{
 		const char *label;
 		cvar_t     *cvar;
+		cvar_t     *enable_cvar;
 		int         opt;
 		float       max_val;
 	} kEffectsSliderRows[] = {
-		{"Bloom", &rt_bloom_intensity, EFFECTS_OPT_BLOOM, 0.4f},
-		{"Near DOF", &rt_dof_near, EFFECTS_OPT_NEAR_DOF, 1.0f},
-		{"Tonemap power", &rt_tonemap_power, EFFECTS_OPT_TONEMAPPING, 1.0f},
-		{"Damage aberration", &rt_ef_damage_strength, EFFECTS_OPT_DAMAGE, 1.0f},
-		{"Liquid aberration", &rt_ef_liquid_strength, EFFECTS_OPT_LIQUID, 1.0f},
-		{"Sharpen", &rt_sharpen_strength, EFFECTS_OPT_SHARPEN, 1.0f},
-		{"Vignette", &rt_vignette, EFFECTS_OPT_VIGNETTE, 1.0f},
-		{"Film grain", &rt_filmgrain, EFFECTS_OPT_FILM_GRAIN, 1.0f},
-		{"Local exposure", &rt_local_exposure, EFFECTS_OPT_LOCAL_EXPOSURE, 1.0f},
-		{"Sun lens flare", &rt_lens_flare_intensity, EFFECTS_OPT_LENS_FLARE, 0.50f},
-		{"Motion blur", &rt_motionblur_intensity, EFFECTS_OPT_MOTION_BLUR, 1.0f},
-		{"Chromatic ab.", &rt_chromatic_aberration, EFFECTS_OPT_CHROMATIC_ABERRATION, 1.0f},
-		{"Water drops", &rt_waterdrops_intensity, EFFECTS_OPT_WATER_DROPS, 2.0f},
-		{"Blood drops", &rt_blooddrops_intensity, EFFECTS_OPT_BLOOD_DROPS, 2.0f},
-		{"Acid drops", &rt_aciddrops_intensity, EFFECTS_OPT_ACID_DROPS, 2.0f},
+		{"Bloom", &rt_bloom_intensity, &rt_bloom, EFFECTS_OPT_BLOOM, QR_SLIDER_MAX_BLOOM_INTENSITY},
+		{"Near DOF", &rt_dof_near, NULL, EFFECTS_OPT_NEAR_DOF, QR_SLIDER_MAX_DOF_NEAR},
+		{"Tonemap power", &rt_tonemap_power, NULL, EFFECTS_OPT_TONEMAPPING, QR_SLIDER_MAX_TONEMAP_POWER},
+		{"Damage aberration", &rt_ef_damage_strength, &rt_ef_damage, EFFECTS_OPT_DAMAGE, QR_SLIDER_MAX_EF_DAMAGE_STRENGTH},
+		{"Liquid aberration", &rt_ef_liquid_strength, &rt_ef_liquid, EFFECTS_OPT_LIQUID, QR_SLIDER_MAX_EF_LIQUID_STRENGTH},
+		{"Sharpen", &rt_sharpen_strength, &rt_sharpen, EFFECTS_OPT_SHARPEN, QR_SLIDER_MAX_SHARPEN_STRENGTH},
+		{"Vignette", &rt_vignette, NULL, EFFECTS_OPT_VIGNETTE, QR_SLIDER_MAX_VIGNETTE},
+		{"Film grain", &rt_filmgrain, NULL, EFFECTS_OPT_FILM_GRAIN, QR_SLIDER_MAX_FILMGRAIN},
+		{"Local exposure", &rt_local_exposure, NULL, EFFECTS_OPT_LOCAL_EXPOSURE, QR_SLIDER_MAX_LOCAL_EXPOSURE},
+		{"Sun lens flare", &rt_lens_flare_intensity, &rt_lens_flare, EFFECTS_OPT_LENS_FLARE, QR_SLIDER_MAX_LENS_FLARE_INTENSITY},
+		{"Motion blur", &rt_motionblur_intensity, &rt_motionblur, EFFECTS_OPT_MOTION_BLUR, QR_SLIDER_MAX_MOTIONBLUR_INTENSITY},
+		{"Chromatic ab.", &rt_chromatic_aberration, NULL, EFFECTS_OPT_CHROMATIC_ABERRATION, QR_SLIDER_MAX_CHROMATIC_ABERRATION},
+		{"Water drops", &rt_waterdrops_intensity, &rt_waterdrops, EFFECTS_OPT_WATER_DROPS, QR_SLIDER_MAX_WATERDROPS_INTENSITY},
+		{"Blood drops", &rt_blooddrops_intensity, &rt_blooddrops, EFFECTS_OPT_BLOOD_DROPS, 2.0f},
+		{"Acid drops", &rt_aciddrops_intensity, &rt_aciddrops, EFFECTS_OPT_ACID_DROPS, 2.0f},
 	};
 
 	for (size_t i = 0; i < countof (kEffectsSliderRows); i++)
@@ -3089,7 +3133,8 @@ static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int row, int opt, int y
 		if (kEffectsSliderRows[i].opt == opt)
 		{
 			M_Print (cbx, MENU_LABEL_X, y, kEffectsSliderRows[i].label);
-			M_EffectsOptions_DrawSlider (cbx, row, kEffectsSliderRows[i].cvar, kEffectsSliderRows[i].max_val);
+			M_EffectsOptions_DrawSlider (
+				cbx, row, kEffectsSliderRows[i].cvar, kEffectsSliderRows[i].enable_cvar, kEffectsSliderRows[i].max_val);
 			return;
 		}
 	}
@@ -3103,8 +3148,11 @@ static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int row, int opt, int y
 		break;
 	case EFFECTS_OPT_TONEMAP_TYPE:
 		M_Print (cbx, MENU_LABEL_X, y, "Tonemap type");
-		M_Print (cbx, MENU_VALUE_X, y,
-			effects_tonemap_names[CLAMP (0, (int)rt_tonemap.value, EFFECTS_TONEMAP_TYPES - 1)]);
+		M_Print (cbx, MENU_VALUE_X, y, qrGetTonemapMenuLabel (CVAR_TO_INT32 (rt_tonemap)));
+		break;
+	case EFFECTS_OPT_HDR_DISPLAY:
+		M_Print (cbx, MENU_LABEL_X, y, "Display HDR");
+		M_Print (cbx, MENU_VALUE_X, y, qrGetHdrDisplayMenuLabel (M_IsHdrDisplaySupported (), CVAR_TO_INT32 (rt_hdr_mode)));
 		break;
 	case EFFECTS_OPT_EXPOSURE:
 		M_Print (cbx, MENU_LABEL_X, y, "Exposure bias");
@@ -5686,6 +5734,7 @@ void M_Init (void)
 	Cmd_AddCommand ("menu_multiplayer", M_Menu_MultiPlayer_f);
 	Cmd_AddCommand ("menu_setup", M_Menu_Setup_f);
 	Cmd_AddCommand ("menu_options", M_Menu_Options_f);
+	Cmd_AddCommand ("menu_effects", M_Menu_EffectsOptions_f);
 	Cmd_AddCommand ("menu_gameplay", M_Menu_GameplayOptions_f);
 	Cmd_AddCommand ("menu_keys", M_Menu_Keys_f);
 	Cmd_AddCommand ("menu_video", M_Menu_Video_f);
