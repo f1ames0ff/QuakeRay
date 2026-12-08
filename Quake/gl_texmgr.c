@@ -71,9 +71,11 @@ extern cvar_t rt_model_metal;
 
 static int          numgltextures;
 static gltexture_t *active_gltextures, *free_gltextures;
-static TexMgrTextureResolver texmgr_external_resolver;
-static unsigned int texmgr_list_revision;
 gltexture_t        *notexture, *nulltexture, *whitetexture, *greytexture;
+
+static gltexture_t *TexMgr_FindTextureByNormalizedName (const char *name);
+static byte        *TexMgr_LoadRgbaForPreview (gltexture_t *glt, int *outWidth, int *outHeight);
+static qboolean     TexMgr_ResizeRgba (const byte *src, int src_width, int src_height, byte *dst, int dst_width, int dst_height);
 
 unsigned int d_8to24table[256];
 unsigned int d_8to24table_fbright[256];
@@ -88,11 +90,6 @@ unsigned int d_8to24table_pants[256];
 
 
 SDL_mutex *texmgr_mutex;
-
-
-static qboolean texmgr_live_reload = false;
-static qboolean texmgr_live_recreate = false;
-qboolean texmgr_live_material_replaced = false;
 
 static QrMaterialCreateFlags TexMgr_GetRtFlags (gltexture_t *glt)
 {
@@ -110,18 +107,6 @@ static QrMaterialCreateFlags TexMgr_GetRtFlags (gltexture_t *glt)
 	}
 
 	if (glt->source_format == SRC_LIGHTMAP)
-	{
-		fs |= QR_MATERIAL_CREATE_UPDATEABLE_BIT;
-	}
-
-	return fs;
-}
-
-static QrMaterialCreateFlags TexMgr_GetRtCreateFlags (gltexture_t *glt)
-{
-	QrMaterialCreateFlags fs = TexMgr_GetRtFlags (glt);
-
-	if (texmgr_live_reload)
 	{
 		fs |= QR_MATERIAL_CREATE_UPDATEABLE_BIT;
 	}
@@ -597,7 +582,6 @@ gltexture_t *TexMgr_NewTexture (void)
 	active_gltextures = glt;
 
 	numgltextures++;
-	texmgr_list_revision++;
 	SDL_UnlockMutex (texmgr_mutex);
 	return glt;
 }
@@ -628,7 +612,6 @@ void TexMgr_FreeTexture (gltexture_t *kill)
 
 		GL_DeleteTexture (kill);
 		numgltextures--;
-		texmgr_list_revision++;
 		goto unlock_mutex;
 	}
 
@@ -642,7 +625,6 @@ void TexMgr_FreeTexture (gltexture_t *kill)
 
 			GL_DeleteTexture (kill);
 			numgltextures--;
-			texmgr_list_revision++;
 			goto unlock_mutex;
 		}
 	}
@@ -835,7 +817,6 @@ void TexMgr_Init (void)
 		free_gltextures[i].next = &free_gltextures[i + 1];
 	free_gltextures[i].next = NULL;
 	numgltextures = 0;
-	texmgr_list_revision++;
 
 	// palette
 	TexMgr_LoadPalette ();
@@ -1152,7 +1133,7 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 
 
 	QrMaterialCreateInfo info = {
-		.flags = TexMgr_GetRtCreateFlags (glt),
+		.flags = TexMgr_GetRtFlags (glt),
 		.size = {glt->width, glt->height},
 		.textures =
 			{
@@ -1168,13 +1149,10 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 
 	if (!rtspecial_started)
 	{
-		if (!texmgr_live_reload || glt->rtmaterial == QR_NULL_HANDLE)
-		{
-			SDL_LockMutex (rtspecial_mutex);
-			QrResult r = qrCreateMaterial (vulkan_globals.instance, &info, &glt->rtmaterial);
-			QR_CHECK (r);
-			SDL_UnlockMutex (rtspecial_mutex);
-		}
+		SDL_LockMutex (rtspecial_mutex);
+		QrResult r = qrCreateMaterial (vulkan_globals.instance, &info, &glt->rtmaterial);
+		QR_CHECK (r);
+		SDL_UnlockMutex (rtspecial_mutex);
 	}
 	else
 	{
@@ -1196,82 +1174,6 @@ static void TexMgr_LoadImage32 (gltexture_t *glt, unsigned *data)
 /* A texel is part of the glow extents above this emission; below it the mask is noise. The
    extents are computed once per texture, at load, so this cannot be a live cvar. */
 #define RT_EMIS_GLOW_THRESHOLD 0.02f
-
-#define QRE_DUMPED_MAX 128
-static char     texmgr_dumped[QRE_DUMPED_MAX][MAX_QPATH];
-static int      texmgr_dumped_count = 0;
-static qboolean texmgr_dump_dir_checked = false;
-// Set only while the editor re-synthesizes a material: the dump is for a live
-// reload, not for the map load (which applies every material anyway).
-static qboolean texmgr_dumping_reload = false;
-
-// Verbose reload diagnostics and the TGA dump of the synthesized textures
-// (registered by the qr light editor; off by default).
-extern cvar_t qr_material_editor_debug;
-
-static qboolean TexMgr_AlreadyDumped (const char *name)
-{
-	int i;
-
-	for (i = 0; i < texmgr_dumped_count; i++)
-	{
-		if (!strcmp (texmgr_dumped[i], name))
-			return true;
-	}
-	return false;
-}
-
-static void TexMgr_DumpReloadTGA (const char *suffix, const char *name, int w, int h, const byte *rgba)
-{
-	char  path[MAX_OSPATH];
-	char  safe[MAX_QPATH];
-	int   i;
-	FILE *f;
-
-	for (i = 0; name[i] && i < (int)sizeof (safe) - 1; i++)
-	{
-		const char c = name[i];
-		safe[i] = (c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|') ? '_' : c;
-	}
-	safe[i] = '\0';
-
-	q_snprintf (path, sizeof (path), "%s/qre_dump/%s%s.tga", com_gamedir, safe, suffix);
-
-	if (texmgr_dump_dir_checked == false)
-	{
-		char dir[MAX_OSPATH];
-
-		q_snprintf (dir, sizeof (dir), "%s/qre_dump", com_gamedir);
-		Sys_mkdir (dir);
-		texmgr_dump_dir_checked = true;
-	}
-
-	f = fopen (path, "wb");
-	if (!f)
-		return;
-
-	{
-		byte header[18] = {0};
-
-		header[2] = 2; // uncompressed true-color
-		header[12] = (byte)(w & 0xff);
-		header[13] = (byte)((w >> 8) & 0xff);
-		header[14] = (byte)(h & 0xff);
-		header[15] = (byte)((h >> 8) & 0xff);
-		header[16] = 32;
-		header[17] = 0x28; // top-left origin, 8 alpha bits
-		fwrite (header, 1, sizeof (header), f);
-	}
-
-	for (i = 0; i < w * h; i++)
-	{
-		byte bgra[4] = { rgba[i * 4 + 2], rgba[i * 4 + 1], rgba[i * 4 + 0], rgba[i * 4 + 3] };
-
-		fwrite (bgra, 1, sizeof (bgra), f);
-	}
-
-	fclose (f);
-}
 
 /* Below this area fraction the extents are a proper part of the texture and the light is built
    as polygons over them; at or above it the whole surface glows and stays a single light. */
@@ -1397,19 +1299,10 @@ static void TexMgr_SetAuxMaterial (gltexture_t *glt, QrMaterial *target, const b
 			*target = QR_NO_MATERIAL;
 		}
 	}
-	else if (texmgr_live_reload && !texmgr_live_recreate && old != QR_NO_MATERIAL &&
-	         qrCanUpdateMaterialContents (vulkan_globals.instance, old, size) == QR_SUCCESS)
-	{
-		QrMaterialUpdateInfo update = {
-			.target = old,
-			.textures = {.pDataAlbedoAlpha = pixels},
-		};
-		QR_CHECK (qrUpdateMaterialContents (vulkan_globals.instance, &update));
-	}
 	else
 	{
 		QrMaterialCreateInfo info = {
-			.flags = TexMgr_GetRtCreateFlags (glt),
+			.flags = TexMgr_GetRtFlags (glt),
 			.size = size,
 			.textures = {.pDataAlbedoAlpha = pixels},
 			.pRelativePath = NULL,
@@ -1424,48 +1317,17 @@ static void TexMgr_SetAuxMaterial (gltexture_t *glt, QrMaterial *target, const b
 		*target = material;
 	}
 	SDL_UnlockMutex (rtspecial_mutex);
-	if (texmgr_live_reload && old != *target)
-		texmgr_live_material_replaced = true;
 }
 
-static qboolean TexMgr_ApplyLightMaterial (gltexture_t *glt, const QrMaterialCreateInfo *info, const byte *shapeRme, qboolean splitShape)
+static void TexMgr_ApplyLightMaterial (gltexture_t *glt, const QrMaterialCreateInfo *info, const byte *shapeRme, qboolean splitShape)
 {
-	qboolean replaced = false;
-
 	SDL_LockMutex (rtspecial_mutex);
-
-	if (splitShape && glt->rtlightmaterial != QR_NULL_HANDLE && texmgr_live_reload && !texmgr_live_recreate)
-	{
-		const QrExtent2D updateSize = {info->size.width, info->size.height};
-
-		if (qrCanUpdateMaterialContents (vulkan_globals.instance, glt->rtlightmaterial, updateSize) == QR_SUCCESS)
-		{
-			QrMaterialUpdateInfo update = {
-				.target = glt->rtlightmaterial,
-				.textures =
-					{
-						.pDataAlbedoAlpha = info->textures.pDataAlbedoAlpha,
-						.pDataRoughnessMetallicEmission = shapeRme,
-						.pDataNormal = info->textures.pDataNormal,
-					},
-			};
-
-			QrResult ur = qrUpdateMaterialContents (vulkan_globals.instance, &update);
-			SDL_UnlockMutex (rtspecial_mutex);
-
-			if (ur == QR_SUCCESS)
-				return true;
-
-			SDL_LockMutex (rtspecial_mutex);
-		}
-	}
 
 	if (glt->rtlightmaterial != QR_NULL_HANDLE)
 	{
 		QrResult dr = qrDestroyMaterial (vulkan_globals.instance, glt->rtlightmaterial);
 		QR_CHECK (dr);
 		glt->rtlightmaterial = QR_NULL_HANDLE;
-		replaced = true;
 	}
 
 	if (splitShape)
@@ -1479,12 +1341,9 @@ static qboolean TexMgr_ApplyLightMaterial (gltexture_t *glt, const QrMaterialCre
 		QR_CHECK (cr);
 
 		glt->rtlightmaterial = shapeMaterial;
-		replaced = true;
 	}
 
 	SDL_UnlockMutex (rtspecial_mutex);
-
-	return replaced;
 }
 
 static byte *TexMgr_LoadMaterialTexture (const rt_material_t *mat, int which, int *width, int *height)
@@ -1515,8 +1374,6 @@ static byte *TexMgr_LoadMaterialTexture (const rt_material_t *mat, int which, in
 	source = TexMgr_FindTextureByNormalizedName (path);
 	if (source)
 		return TexMgr_LoadRgbaForPreview (source, width, height);
-	if (texmgr_external_resolver)
-		return texmgr_external_resolver (path, width, height);
 
 	return NULL;
 }
@@ -2506,27 +2363,6 @@ static qboolean TexMgr_ApplyMaterialFromMatInternal (gltexture_t *glt, unsigned 
 	}
 
 
-	if (texmgr_dumping_reload && !TexMgr_AlreadyDumped (mat->name) && CVAR_TO_BOOL (qr_material_editor_debug))
-	{
-		Con_Printf ("qr editor dump: material '%s' tex '%s' %dx%d base='%s' emis='%s' overlay='%s' gloss='%s' norm='%s' light=%d\n",
-		            mat->name, glt->name, tw, th,
-		            mat->filename_base[0] ? mat->filename_base : "-",
-		            mat->filename_emissive[0] ? mat->filename_emissive : "-",
-		            mat->filename_overlay[0] ? mat->filename_overlay : "-",
-		            mat->filename_gloss[0] ? mat->filename_gloss : "-",
-		            mat->filename_normals[0] ? mat->filename_normals : "-",
-		            mat->is_light ? 1 : 0);
-		Con_Printf ("qr editor dump:   loaded base=%d emis=%d overlay=%d gloss=%d norm=%d mean=%.4f\n",
-		            baseBuf ? 1 : 0, emisBuf ? 1 : 0, overlayBuf ? 1 : 0, glossBuf ? 1 : 0, normBuf ? 1 : 0, glt->rtemissivemean);
-
-		TexMgr_DumpReloadTGA ("_albedo", glt->name, tw, th, albedo);
-		TexMgr_DumpReloadTGA ("_rme", glt->name, tw, th, rme);
-		TexMgr_DumpReloadTGA ("_normal", glt->name, tw, th, normal);
-
-		if (texmgr_dumped_count < QRE_DUMPED_MAX)
-			q_strlcpy (texmgr_dumped[texmgr_dumped_count++], mat->name, MAX_QPATH);
-	}
-
 	QrMaterial oldMaterial = glt->rtmaterial;
 	QrMaterial newMaterial = QR_NULL_HANDLE;
 
@@ -2543,7 +2379,7 @@ static qboolean TexMgr_ApplyMaterialFromMatInternal (gltexture_t *glt, unsigned 
 	}
 
 	QrMaterialCreateInfo info = {
-		.flags = TexMgr_GetRtCreateFlags (glt),
+		.flags = TexMgr_GetRtFlags (glt),
 		.size = {(uint32_t)tw, (uint32_t)th},
 		.textures =
 			{
@@ -2557,43 +2393,6 @@ static qboolean TexMgr_ApplyMaterialFromMatInternal (gltexture_t *glt, unsigned 
 		.addressModeV = QR_SAMPLER_ADDRESS_MODE_REPEAT,
 	};
 
-	if (texmgr_live_reload && !texmgr_live_recreate && oldMaterial != QR_NULL_HANDLE)
-	{
-		const QrExtent2D updateSize = {(uint32_t)tw, (uint32_t)th};
-
-		if (qrCanUpdateMaterialContents (vulkan_globals.instance, oldMaterial, updateSize) == QR_SUCCESS)
-		{
-			QrMaterialUpdateInfo update = {
-				.target = oldMaterial,
-				.textures =
-					{
-						.pDataAlbedoAlpha = albedo,
-						.pDataRoughnessMetallicEmission = rme,
-						.pDataNormal = normal,
-					},
-			};
-
-			SDL_LockMutex (rtspecial_mutex);
-			QrResult ur = qrUpdateMaterialContents (vulkan_globals.instance, &update);
-			SDL_UnlockMutex (rtspecial_mutex);
-
-			if (ur == QR_SUCCESS)
-			{
-				if (TexMgr_ApplyLightMaterial (glt, &info, shapeRme, splitShape) && texmgr_live_reload)
-					texmgr_live_material_replaced = true;
-
-				if (shapeRme) Mem_Free (shapeRme);
-				if (emissRawBytes) Mem_Free (emissRawBytes);
-
-				Mem_Free (albedo);
-				Mem_Free (rme);
-				Mem_Free (normal);
-
-				return true;
-			}
-		}
-	}
-
 	SDL_LockMutex (rtspecial_mutex);
 	QrResult r = qrCreateMaterial (vulkan_globals.instance, &info, &newMaterial);
 	if (oldMaterial)
@@ -2603,14 +2402,10 @@ static qboolean TexMgr_ApplyMaterialFromMatInternal (gltexture_t *glt, unsigned 
 
 	glt->rtmaterial = newMaterial;
 
-	if (TexMgr_ApplyLightMaterial (glt, &info, shapeRme, splitShape) && texmgr_live_reload)
-		texmgr_live_material_replaced = true;
+	TexMgr_ApplyLightMaterial (glt, &info, shapeRme, splitShape);
 
 	if (shapeRme) Mem_Free (shapeRme);
 	if (emissRawBytes) Mem_Free (emissRawBytes);
-
-	if (texmgr_live_reload && oldMaterial != QR_NULL_HANDLE && newMaterial != oldMaterial)
-		texmgr_live_material_replaced = true;
 
 	Mem_Free (albedo);
 	Mem_Free (rme);
@@ -2995,17 +2790,6 @@ void TexMgr_ReloadImage (gltexture_t *glt, int shirt, int pants)
 	Mem_Free (allocated);
 }
 
-/*
-================
-TexMgr_CollectGroupNames
-
-The animation-frame ring of a texture name as the engine actually has it: every
-active texture whose normalized name shares the ring base ("textures/+Nname",
-"textures/name", "progs/model.mdl:frameN") is listed once. The editor turns the
-names no material exists for into editable defaults, so a face never opens a
-block named after the base only -- a name no texture resolves to.
-================
-*/
 static void TexMgr_GroupName (const char *name, char *out, size_t outsize)
 {
 	char *dot;
@@ -3016,99 +2800,7 @@ static void TexMgr_GroupName (const char *name, char *out, size_t outsize)
 		*dot = '\0';
 }
 
-int TexMgr_CollectGroupNames (const char *texname, char (*names)[MAX_QPATH], int max)
-{
-	char         group[MAX_QPATH];
-	char         name[MAX_QPATH];
-	gltexture_t *glt;
-	int          count = 0;
-
-	if (!texname || !texname[0] || max <= 0)
-		return 0;
-
-	TexMgr_GroupName (texname, name, sizeof (name));
-	RT_MAT_GroupBaseOf (name, group, sizeof (group));
-
-	for (glt = active_gltextures; glt; glt = glt->next)
-	{
-		char n[MAX_QPATH];
-		char g[MAX_QPATH];
-		int  i, dup = 0;
-
-		if (!glt->name[0])
-			continue;
-
-		TexMgr_GroupName (glt->name, n, sizeof (n));
-		RT_MAT_GroupBaseOf (n, g, sizeof (g));
-		if (strcmp (g, group))
-			continue;
-
-		for (i = 0; i < count; i++)
-		{
-			if (!strcmp (names[i], n))
-				dup = 1;
-		}
-		if (dup)
-			continue;
-
-		if (count >= max)
-			break;
-		q_strlcpy (names[count++], n, MAX_QPATH);
-	}
-
-	return count;
-}
-
-/*
-================
-TexMgr_CollectTextureNames
-
-The names of the textures the engine currently has, for the material editor's picker: one name
-per texture, in the editor's own spelling (what TexMgr_GroupName builds), the special fallbacks
-and the interface art left out and only the two namespaces the materials live in kept
-("textures/..." for a world texture, "progs/...:frameN" for a model's or sprite's skin).
-================
-*/
-int TexMgr_CollectTextureNames (char (*names)[MAX_QPATH], int max)
-{
-	gltexture_t *glt;
-	int          count = 0;
-
-	if (!names || max <= 0)
-		return 0;
-
-	for (glt = active_gltextures; glt && count < max; glt = glt->next)
-	{
-		char n[MAX_QPATH];
-		int  i, dup = 0;
-
-		if (!glt->name[0])
-			continue;
-
-		TexMgr_GroupName (glt->name, n, sizeof (n));
-
-		if (strncmp (n, "textures/", 9) && strncmp (n, "progs/", 6))
-			continue;
-
-		for (i = 0; i < count; i++)
-		{
-			if (!strcmp (names[i], n))
-			{
-				dup = 1;
-				break;
-			}
-		}
-
-		if (dup)
-			continue;
-
-		q_strlcpy (names[count++], n, MAX_QPATH);
-	}
-
-	return count;
-}
-
-gltexture_t *TexMgr_FindTextureByNormalizedName (const char *name)
+static gltexture_t *TexMgr_FindTextureByNormalizedName (const char *name)
 {
 	char         target[MAX_QPATH];
 	gltexture_t *glt;
@@ -3131,11 +2823,6 @@ gltexture_t *TexMgr_FindTextureByNormalizedName (const char *name)
 	}
 
 	return NULL;
-}
-
-qboolean TexMgr_TextureNameExists (const char *name)
-{
-	return TexMgr_FindTextureByNormalizedName (name) != NULL;
 }
 
 static void TexMgr_ResizeRgbaBilinear (const byte *src, int src_width, int src_height,
@@ -3202,8 +2889,8 @@ static void TexMgr_ResizeRgbaBilinear (const byte *src, int src_width, int src_h
 	}
 }
 
-qboolean TexMgr_ResizeRgba (const byte *src, int src_width, int src_height,
-                            byte *dst, int dst_width, int dst_height)
+static qboolean TexMgr_ResizeRgba (const byte *src, int src_width, int src_height,
+                                   byte *dst, int dst_width, int dst_height)
 {
 	if (!src || !dst || src_width <= 0 || src_height <= 0 || dst_width <= 0 || dst_height <= 0)
 		return false;
@@ -3223,33 +2910,16 @@ qboolean TexMgr_ResizeRgba (const byte *src, int src_width, int src_height,
 	return stbir_resize_uint8 (src, src_width, src_height, 0, dst, dst_width, dst_height, 0, 4) != 0;
 }
 
-void TexMgr_SetExternalTextureResolver (TexMgrTextureResolver resolver)
-{
-	texmgr_external_resolver = resolver;
-}
-
-unsigned int TexMgr_TextureListRevision (void)
-{
-	unsigned int revision;
-
-	SDL_LockMutex (texmgr_mutex);
-	revision = texmgr_list_revision;
-	SDL_UnlockMutex (texmgr_mutex);
-
-	return revision;
-}
-
 /*
 ================
 TexMgr_LoadRgbaForPreview
 
-The RGBA8 pixels of a texture's own source, for the editor's texture preview
-and its color picker. The source is resolved the way TexMgr_ReloadImage
+The RGBA8 pixels of a texture's own source, resolved the way TexMgr_ReloadImage
 resolves it (a lump in a file, an image file, or a buffer the loader kept).
 The caller frees the returned buffer.
 ================
 */
-byte *TexMgr_LoadRgbaForPreview (gltexture_t *glt, int *outWidth, int *outHeight)
+static byte *TexMgr_LoadRgbaForPreview (gltexture_t *glt, int *outWidth, int *outHeight)
 {
 	byte *src = NULL, *allocated = NULL, *out;
 	int   npix, i;
@@ -3448,154 +3118,6 @@ void TexMgr_ReloadAllImages (void)
 }
 
 /*
-================
-TexMgr_ReloadOne
-
-Reloads one texture together with its glow/luma sidecar, in the same two-pass
-sequence a full reload uses: the base pass stores the albedo, the fullbright
-pass turns the sidecar into the emission mask of that albedo (see
-TexMgr_RT_SpecialFullbright). Both are needed, or the reload would drop the mask
-and the surfaces using it would lose their emission.
-================
-*/
-static void TexMgr_ReloadOne (gltexture_t *glt)
-{
-	gltexture_t *fullbright = TexMgr_FindFullbrightTexture (glt);
-
-	if (!fullbright)
-	{
-		TexMgr_ReloadImage (glt, -1, -1);
-		return;
-	}
-
-	TexMgr_RT_SpecialStart (CVAR_TO_FLOAT (rt_brush_rough), CVAR_TO_FLOAT (rt_brush_metal));
-	TexMgr_ReloadImage (glt, -1, -1);
-	if (rtspecial_target != NULL)
-		TexMgr_ReloadImage (fullbright, -1, -1);
-	TexMgr_RT_SpecialEnd ();
-}
-
-// A texture whose pixels can be read back: lightmaps, surface indices and the
-// sidecars are skipped, as are textures that have no durable source.
-static qboolean TexMgr_ReloadableSource (const gltexture_t *glt)
-{
-	if (glt->flags & TEXPREF_RT_IS_EMISSIVE)
-		return false;
-	if (glt->source_format != SRC_INDEXED && glt->source_format != SRC_RGBA)
-		return false;
-	if (!glt->source_file[0] && !glt->source_offset)
-		return false;
-	return true;
-}
-
-static void TexMgr_LogReloaded (const gltexture_t *glt)
-{
-	if (!CVAR_TO_BOOL (qr_material_editor_debug))
-		return;
-
-	Con_Printf ("qr editor:   tex '%s' %ux%u fmt=%d off=%llu src='%s' flags=0x%x\n",
-	            glt->name, glt->width, glt->height, (int)glt->source_format,
-	            (unsigned long long)glt->source_offset, glt->source_file, glt->flags);
-}
-
-/*
-================
-TexMgr_ReloadImagesForMaterial
-
-Like TexMgr_ReloadAllImages, but only for the textures whose material is the named
-one. Used by the live material editor to re-synthesize the affected textures after
-a parameter change; the two-pass glow/luma sidecar of each base texture is reloaded
-together with it, exactly as a full reload would.
-================
-*/
-int TexMgr_ReloadImagesForMaterial (const char *materialName, qboolean recreate)
-{
-	gltexture_t *glt;
-	int          count = 0;
-
-	if (!materialName || !materialName[0])
-		return 0;
-
-	if (CVAR_TO_BOOL (qr_material_editor_debug))
-		Con_Printf ("qr editor: reload material '%s'\n", materialName);
-	texmgr_dumping_reload = true;
-
-	const qboolean prev_live = texmgr_live_reload;
-	const qboolean prev_recreate = texmgr_live_recreate;
-	texmgr_live_reload = true;
-	texmgr_live_recreate = recreate;
-
-	for (glt = active_gltextures; glt; glt = glt->next)
-	{
-		rt_material_t *mat;
-
-		if (!TexMgr_ReloadableSource (glt))
-			continue;
-
-		mat = RT_MAT_Find (glt->name);
-		if (!mat || strcmp (mat->name, materialName))
-			continue;
-
-		TexMgr_LogReloaded (glt);
-		TexMgr_ReloadOne (glt);
-		count++;
-	}
-
-	texmgr_live_reload = prev_live;
-	texmgr_live_recreate = prev_recreate;
-	texmgr_dumping_reload = false;
-
-	return count;
-}
-
-/*
-================
-TexMgr_ReloadImagesForTextureName
-
-Reloads the textures that carry the given normalized texture name even when no
-material resolves to them any more: Cancel/Exit drop a material the editor had
-created for a texture, and that texture still has to be re-synthesized (without
-the material this time).
-================
-*/
-int TexMgr_ReloadImagesForTextureName (const char *texname)
-{
-	gltexture_t *glt;
-	int          count = 0;
-
-	if (!texname || !texname[0])
-		return 0;
-
-	if (CVAR_TO_BOOL (qr_material_editor_debug))
-		Con_Printf ("qr editor: reload texture '%s'\n", texname);
-	texmgr_dumping_reload = true;
-
-	for (glt = active_gltextures; glt; glt = glt->next)
-	{
-		char  n[MAX_QPATH];
-		char *dot;
-
-		if (!TexMgr_ReloadableSource (glt))
-			continue;
-
-		RT_MAT_NormalizeName (glt->name, n, sizeof (n));
-		dot = strrchr (n, '.');
-		if (dot && !strchr (dot, ':'))
-			*dot = '\0';
-		if (q_strcasecmp (n, texname))
-			continue;
-
-		TexMgr_LogReloaded (glt);
-		TexMgr_ReloadOne (glt);
-		count++;
-	}
-
-	texmgr_dumping_reload = false;
-
-	return count;
-}
-
-/*
 ================================================================================
 
     TEXTURE BINDING / TEXTURE UNIT SWITCHING
@@ -3612,7 +3134,7 @@ static void GL_DeleteTexture (gltexture_t *texture)
 {
 	SDL_LockMutex (texmgr_mutex);
 
-	if (texture->rtmaterial != QR_NO_MATERIAL && !texmgr_live_reload)
+	if (texture->rtmaterial != QR_NO_MATERIAL)
 	{
 		SDL_LockMutex (rtspecial_mutex);
 		QrResult r = qrDestroyMaterial (vulkan_globals.instance, texture->rtmaterial);
@@ -3621,13 +3143,10 @@ static void GL_DeleteTexture (gltexture_t *texture)
 
 		texture->rtmaterial = QR_NO_MATERIAL;
 	}
-	if (!texmgr_live_reload)
-	{
-		TexMgr_SetAuxMaterial (texture, &texture->rtoverlaymaterial, NULL, (int)texture->width, (int)texture->height);
-		TexMgr_SetAuxMaterial (texture, &texture->rtrastermaterial, NULL, (int)texture->width, (int)texture->height);
-	}
+	TexMgr_SetAuxMaterial (texture, &texture->rtoverlaymaterial, NULL, (int)texture->width, (int)texture->height);
+	TexMgr_SetAuxMaterial (texture, &texture->rtrastermaterial, NULL, (int)texture->width, (int)texture->height);
 
-	if (texture->rtlightmaterial != QR_NO_MATERIAL && !texmgr_live_reload)
+	if (texture->rtlightmaterial != QR_NO_MATERIAL)
 	{
 		SDL_LockMutex (rtspecial_mutex);
 		QrResult r = qrDestroyMaterial (vulkan_globals.instance, texture->rtlightmaterial);

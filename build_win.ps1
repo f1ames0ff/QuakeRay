@@ -226,8 +226,8 @@ if (Test-Path $staleGfx) { Remove-Item $staleGfx -Recurse -Force }
 $stalePak = Join-Path $BuildDir "vkquake.pak"
 if (Test-Path $stalePak) { Remove-Item $stalePak -Force }
 
-# The material definitions are the one engine file the editor rewrites, so they
-# stay loose as the gamedir's qray.materials.yaml.
+# The material definitions stay loose as the gamedir's qray.materials.yaml so
+# the standalone editor can modify them.
 Copy-Item (Join-Path $srcRoot "materials.yaml") (Join-Path $gameDir "qray.materials.yaml") -Force
 
 $stage = Join-Path $BuildDir "qray_stage"

@@ -585,31 +585,6 @@ void Cvar_RegisterVariable (cvar_t *variable)
 		variable->flags |= CVAR_ROM;
 }
 
-void Cvar_UnregisterVariable (cvar_t *variable)
-{
-	cvar_t **link;
-
-	for (link = &cvar_vars; *link; link = &(*link)->next)
-	{
-		if (*link != variable)
-			continue;
-
-		*link = variable->next;
-		variable->next = NULL;
-		variable->flags &= ~CVAR_REGISTERED;
-
-		if (variable->string)
-			Mem_Free ((void *)variable->string);
-		if (variable->default_string)
-			Mem_Free ((void *)variable->default_string);
-
-		variable->string = NULL;
-		variable->default_string = NULL;
-		variable->value = 0.0f;
-		return;
-	}
-}
-
 /*
 ============
 Cvar_Create -- spike

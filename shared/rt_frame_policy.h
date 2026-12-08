@@ -18,6 +18,8 @@
 #ifndef RT_FRAME_POLICY_H
 #define RT_FRAME_POLICY_H
 
+#include <stdint.h>
+
 static inline int RT_ShouldRenderUiOnly(int hasWorld, int fullySignedOn)
 {
     return !hasWorld || !fullySignedOn;
@@ -50,6 +52,48 @@ static inline int RT_ReportTakeRun(unsigned *active)
 
     *active = 0;
     return 1;
+}
+
+typedef struct rt_render_clock_s
+{
+    double      frame_time;
+    double      last_cl_time;
+    uint32_t    last_ticks;
+    int         initialized;
+    const void *world_key;
+} rt_render_clock_t;
+
+static inline int RT_RenderClockHeld(int clPaused, int photoCamFrozen, int observerFrozen)
+{
+    return clPaused || photoCamFrozen || observerFrozen;
+}
+
+static inline double RT_RenderClockStep(rt_render_clock_t *clock,
+                                        const void        *worldKey,
+                                        double             clTimeSec,
+                                        uint32_t           nowTicksMs,
+                                        int                heldClock)
+{
+    if (!clock->initialized || clock->world_key != worldKey || clTimeSec + 0.1 < clock->last_cl_time)
+    {
+        clock->frame_time = clTimeSec;
+        clock->initialized = 1;
+        clock->world_key = worldKey;
+    }
+    else if (!heldClock)
+    {
+        const uint32_t deltaMs = nowTicksMs - clock->last_ticks;
+        clock->frame_time += (double)deltaMs / 1000.0;
+    }
+
+    clock->last_ticks = nowTicksMs;
+    clock->last_cl_time = clTimeSec;
+    return clock->frame_time;
+}
+
+static inline int RT_ShouldSendClientMoveCmd(int freeCameraActive)
+{
+    return !freeCameraActive;
 }
 
 #endif

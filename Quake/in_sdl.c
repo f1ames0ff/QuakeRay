@@ -22,7 +22,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "quakedef.h"
-#include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
 #include "snd_eq.h"
@@ -53,8 +52,6 @@ static int buttonremap[] = {
 	K_MOUSE1, K_MOUSE3, /* right button		*/
 	K_MOUSE2,           /* middle button	*/
 	K_MOUSE4, K_MOUSE5};
-
-extern cvar_t rt_sky_sun_edit;
 
 /* total accumulated mouse movement since last frame */
 static int total_dx, total_dy = 0;
@@ -111,9 +108,9 @@ void IN_Activate (void)
 	total_dy = 0;
 }
 
-// qr light editor: the ImGui panel needs the cursor free AND the motion events
-// (its backend takes the mouse position from SDL_MOUSEMOTION), so the
-// "ignore mouse events" filter of IN_Deactivate must not be armed.
+// The ImGui dialog needs the cursor free AND the motion events (its backend
+// takes the mouse position from SDL_MOUSEMOTION), so the "ignore mouse events"
+// filter of IN_Deactivate must not be armed.
 void IN_FreeCursorForGui (void)
 {
 	if (no_mouse)
@@ -619,22 +616,6 @@ void IN_MouseMove (usercmd_t *cmd)
 	total_dx = 0;
 	total_dy = 0;
 
-	// qr light editor: the free camera always looks with the mouse and the
-	// look never becomes player movement (no +mlook required)
-	if (QR_Editor_Flying ())
-	{
-		if (key_dest == key_game)
-		{
-			cl.viewangles[YAW] -= m_yaw.value * dmx;
-			cl.viewangles[PITCH] += m_pitch.value * dmy;
-			if (cl.viewangles[PITCH] > cl_maxpitch.value)
-				cl.viewangles[PITCH] = cl_maxpitch.value;
-			if (cl.viewangles[PITCH] < cl_minpitch.value)
-				cl.viewangles[PITCH] = cl_minpitch.value;
-		}
-		return;
-	}
-
 	if (PhotoCam_Active ())
 	{
 		if (key_dest == key_game)
@@ -969,10 +950,6 @@ void IN_SendKeyEvents (void)
 		if (SNDEQ_GuiProcessEvent (&event))
 			continue;
 
-		// qr light editor: the ImGui material panel owns the mouse and keyboard
-		if (QR_Editor_GuiProcessEvent (&event))
-			continue;
-
 		switch (event.type)
 		{
 		case SDL_WINDOWEVENT:
@@ -984,7 +961,6 @@ void IN_SendKeyEvents (void)
 			else if (event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
 			{
 				vid_has_focus = false;
-				QR_Editor_GizmoRelease ();
 				S_BlockSound ();
 			}
 			else if (event.window.event == SDL_WINDOWEVENT_SIZE_CHANGED)
@@ -1032,63 +1008,6 @@ void IN_SendKeyEvents (void)
 			{
 				Con_Printf ("Ignored event for mouse button %d\n", event.button.button);
 				break;
-			}
-			// The sun editor is left by a press of the fire button, which is
-			// swallowed: the press that ends the mode does not shoot.
-			if (event.button.state == SDL_PRESSED && buttonremap[event.button.button - 1] == K_MOUSE1 &&
-			    key_dest == key_game && CVAR_TO_BOOL (rt_sky_sun_edit))
-			{
-				Cvar_Set ("rt_sky_sun_edit", "0");
-				break;
-			}
-			// qr light editor: an active light drag always drops on LMB before
-			// placement, gizmo press, Alt+LMB grab, or face pick can fire on the same click
-			if (event.button.state == SDL_PRESSED && buttonremap[event.button.button - 1] == K_MOUSE1 &&
-			    key_dest == key_game && QR_Editor_LightDragActive ())
-			{
-				QR_Editor_LightDrop ();
-				break;
-			}
-			// qr light editor: in the Custom tab's placement mode the fire button
-			// drops the new light at the crosshair and is swallowed
-			if (event.button.state == SDL_PRESSED && buttonremap[event.button.button - 1] == K_MOUSE1 &&
-			    key_dest == key_game && QR_Editor_PlacePending ())
-			{
-				QR_Editor_PlaceAtCrosshair ();
-				break;
-			}
-			// qr light editor: in the flying mode LMB near a gizmo arrow drags
-			// the selected custom light along that axis
-			if (event.button.state == SDL_PRESSED && buttonremap[event.button.button - 1] == K_MOUSE1 &&
-			    key_dest == key_game && QR_Editor_GizmoPress ())
-			{
-				break;
-			}
-			// qr light editor: Alt+LMB in the flying mode grabs the light under
-			// the crosshair; the next LMB drops it and Esc returns it
-			if (event.button.state == SDL_PRESSED && buttonremap[event.button.button - 1] == K_MOUSE1 &&
-			    key_dest == key_game && QR_Editor_Flying () && (SDL_GetModState () & KMOD_ALT))
-			{
-				QR_Editor_LightGrab ();
-				break;
-			}
-			// qr light editor: while flying, the fire button selects the face under
-			// the crosshair and is swallowed so the weapon never fires
-			if (event.button.state == SDL_PRESSED && buttonremap[event.button.button - 1] == K_MOUSE1 &&
-			    key_dest == key_game && QR_Editor_Flying ())
-			{
-				QR_Editor_Pick ();
-				break;
-			}
-			if (event.button.state == SDL_RELEASED && buttonremap[event.button.button - 1] == K_MOUSE1)
-			{
-				if (QR_Editor_GizmoDragActive ())
-				{
-					QR_Editor_GizmoRelease ();
-					break;
-				}
-				if (key_dest != key_game)
-					QR_Editor_GizmoRelease ();
 			}
 			// camera_observer: RMB is held while the vertical mouse movement
 			// brings the camera closer or moves it away
@@ -1142,10 +1061,7 @@ void IN_SendKeyEvents (void)
 			break;
 
 		case SDL_MOUSEMOTION:
-			if (QR_Editor_GizmoDragActive ())
-				QR_Editor_GizmoMotion (event.motion.xrel, event.motion.yrel);
-			else
-				IN_MouseMotion (event.motion.xrel, event.motion.yrel);
+			IN_MouseMotion (event.motion.xrel, event.motion.yrel);
 			break;
 
 		case SDL_CONTROLLERDEVICEADDED:

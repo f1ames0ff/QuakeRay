@@ -18,7 +18,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "rt_weapon_fx.h"
-#include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
 
@@ -500,7 +499,7 @@ static void RT_WeaponFX_CoolAllWeapons (double dt)
 static qboolean RT_WeaponFX_CanEmitBarrelSmoke (int active_kind)
 {
 	if (active_kind == RT_WFX_NONE || !CVAR_TO_BOOL (r_smoke) || cl.inwater || chase_active.value != 0.0f ||
-	    QR_Editor_Active () || PhotoCam_Active () || Observer_Active () || r_drawviewmodel.value == 0.0f ||
+	    PhotoCam_Active () || Observer_Active () || r_drawviewmodel.value == 0.0f ||
 	    !rt_wfx_muzzle_valid || rt_wfx_muzzle_count <= 0 || rt_wfx_muzzle_model != cl.viewent.model)
 	{
 		return false;
@@ -564,7 +563,7 @@ void RT_WeaponFX_Update (void)
 		return;
 	}
 
-	const qboolean frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
+	const qboolean frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
 	double         dt = rt - rt_wfx_prev_realtime;
 	rt_wfx_prev_realtime = rt;
 	if (frozen || dt <= 0.0)

@@ -28,9 +28,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_distortions.h"
 #include "r_pinned_nails.h"
 
-// The editor's GUI depends on this task when tasks are on (see gl_screen.c).
-task_handle_t rt_editor_draw_done_task = INVALID_TASK_HANDLE;
-#include "qr_editor.h"
+// The GUI task depends on this task when tasks are on (see gl_screen.c).
+task_handle_t rt_gui_draw_done_task = INVALID_TASK_HANDLE;
 #include "photocam.h"
 #include "observer.h"
 
@@ -43,8 +42,6 @@ mplane_t frustum[4];
 
 QrMediaType rt_cameramedia = QR_MEDIA_TYPE_VACUUM;
 qboolean    rt_lavaeffects = false;
-extern cvar_t rt_waterdrops;
-extern cvar_t rt_waterdrops_duration;
 
 // johnfitz -- rendering statistics
 atomic_uint32_t rs_brushpolys, rs_aliaspolys, rs_skypolys, rs_particles;
@@ -120,7 +117,6 @@ cvar_t r_gpulightmapupdate = {"r_gpulightmapupdate", "0", CVAR_NONE};
 extern cvar_t rt_dlight_intensity;
 extern cvar_t rt_dlight_radius;
 extern cvar_t rt_flashlight;
-extern cvar_t rt_dlightspot_intensity;
 extern cvar_t rt_sky_sun;
 extern cvar_t rt_sky_sun_pitch;
 extern cvar_t rt_sky_sun_yaw;
@@ -452,9 +448,8 @@ static void RT_UploadSunLight (void)
 		// so they follow the sun too, including the fraction.
 		VectorScale (color, RT_SUN_LIGHT_INTENSITY_SCALE, color);
 
-		// Reserve a distinct uniqueID above flashlight (+0), custom lights
-		// (+1 .. +RT_CUSTOM_LIGHTS_MAX), and the editor torch
-		// (+1 + RT_CUSTOM_LIGHTS_MAX) so Custom Light #0 cannot shadow the sun.
+		// Reserve a distinct uniqueID above flashlight (+0) and custom lights
+		// (+1 .. +RT_CUSTOM_LIGHTS_MAX) so Custom Light #0 cannot shadow the sun.
 		QrDirectionalLightUploadInfo info = {
 			.uniqueID = (uint64_t)UINT32_MAX + 2 + RT_CUSTOM_LIGHTS_MAX,
 			.color = {color[0], color[1], color[2]},
@@ -465,14 +460,6 @@ static void RT_UploadSunLight (void)
 		QrResult r = qrUploadDirectionalLight (vulkan_globals.instance, &info);
 		QR_CHECK (r);
 	}
-}
-
-static void RT_EnableDefaultSpotShafts (rt_emitter_light_t *light)
-{
-	light->light_shafts = true;
-	light->light_shafts_power = 1.0f;
-	light->light_shafts_distance = 0.0f;
-	light->light_shafts_falloff = 1.0f;
 }
 
 static void RT_FillCustomSphereShafts (QrSphericalLightUploadInfo *info, const rt_custom_light_t *l)
@@ -536,17 +523,6 @@ static void RT_UploadAllDlights ()
 		light.intensity = CVAR_TO_FLOAT (rt_dlight_intensity);
 		light.radius = CVAR_TO_FLOAT (rt_dlight_radius);
 		light.style = -1;
-
-		/* A spot is one whose editor property gave it a beam; anything else keeps the
-		   spherical path, a spot whose beam is still empty included. */
-		if (l->type == DLIGHT_TYPE_SPOT && l->angleOuter > 0.0f && DotProduct (l->dir, l->dir) > 0.0f)
-		{
-			light.spot = true;
-			VectorCopy (l->dir, light.direction);
-			light.angleInner = l->angleInner;
-			light.angleOuter = l->angleOuter;
-			RT_EnableDefaultSpotShafts (&light);
-		}
 
 		RT_LIGHT_Emit (&light);
 	}
@@ -623,9 +599,6 @@ static void RT_UploadAllDlights ()
 				QrResult r = qrUploadSphericalLight (vulkan_globals.instance, &info);
 				QR_CHECK (r);
 			}
-
-			RT_TRACK_Light (info.position.data, info.radius, info.color.data,
-			                uid, RT_LIGHT_KIND_CUSTOM, "");
 		}
 	}
 
@@ -655,93 +628,12 @@ static void RT_UploadAllDlights ()
 		QR_CHECK (r);
 	}
 
-	if (QR_Editor_TorchOn () && RT_LightBudgetTake (1))
-	{
-		vec3_t position, color;
-
-		QR_Editor_TorchOrigin (position);
-
-		color[0] = 1.0f;
-		color[1] = 0.84f;
-		color[2] = 0.62f;
-		VectorScale (color, CVAR_TO_FLOAT (rt_dlight_intensity), color);
-		RT_FIXUP_LIGHT_INTENSITY (color, true);
-		RT_KeepPointLightColor (color);
-
-		QrSphericalLightUploadInfo info = {
-			.uniqueID = (uint64_t)UINT32_MAX + 1 + RT_CUSTOM_LIGHTS_MAX,
-			.color = {color[0], color[1], color[2]},
-			.position = {position[0], position[1], position[2]},
-			.radius = METRIC_TO_QUAKEUNIT (CVAR_TO_FLOAT (rt_dlight_radius)),
-		};
-
-		QrResult r = qrUploadSphericalLight (vulkan_globals.instance, &info);
-		QR_CHECK (r);
-	}
-
 	RT_UploadSunLight ();
-}
-
-/*
-================
-RT_DlightSpot_f
-
-Places a spot dlight at the crosshair, pointing along the view. The editor's spot property
-is what will create these lights; until it is there, this is how one is made and seen.
-
-dlightspot <outer_deg> [inner_deg] [distance] [strength]
-================
-*/
-void RT_DlightSpot_f (void)
-{
-	if (Cmd_Argc () < 2)
-	{
-		Con_Printf ("usage: %s <outer_deg> [inner_deg] [distance] [strength]\n", Cmd_Argv (0));
-		return;
-	}
-
-	float       outerDeg = (float) atof (Cmd_Argv (1));
-	float       innerDeg = (Cmd_Argc () >= 3) ? (float) atof (Cmd_Argv (2)) : 0.0f;
-	const float dist     = (Cmd_Argc () >= 4) ? (float) atof (Cmd_Argv (3)) : 48.0f;
-	const float strength = (Cmd_Argc () >= 5) ? (float) atof (Cmd_Argv (4)) : CVAR_TO_FLOAT (rt_dlightspot_intensity);
-
-	/* The comparisons read as they do so that a nan fails them: atof takes nan and inf, and a
-	   nan edge or origin would poison every cell that samples the light. */
-	if (!(outerDeg >= 0.1f && outerDeg <= 89.9f) ||
-	    !(innerDeg >= 0.0f) || !(innerDeg <= outerDeg) ||
-	    !(dist >= 1.0f && dist <= 4096.0f) ||
-	    !(strength >= 0.0f && strength <= 1000.0f))
-	{
-		Con_Printf ("usage: %s <outer_deg> [inner_deg] [distance] [strength]\n", Cmd_Argv (0));
-		return;
-	}
-
-	/* The cone edge is a smoothstep, and one with equal edges is undefined, so the inner
-	   angle stays strictly inside the outer one. */
-	if (innerDeg > outerDeg * 0.999f)
-	{
-		innerDeg = outerDeg * 0.999f;
-	}
-
-	/* DLIGHT_KEY_TEST is a key no emitter makes, so no effect can take the slot back, and
-	   every run of the command reuses it: one command owns one light. */
-	dlightspot_t *dl = CL_AllocDlightSpot (DLIGHT_KEY_TEST);
-
-	VectorMA (r_origin, dist, vpn, dl->origin);
-	VectorCopy (vpn, dl->dir);
-	VectorScale (dl->color, strength, dl->color);
-	dl->angleOuter = DEG2RAD (outerDeg);
-	dl->angleInner = DEG2RAD (innerDeg);
-	dl->radius     = 200;
-	dl->decay      = 0;
-	dl->die        = cl.time + 3600;
-
-	Con_Printf ("dlightspot: outer %.1f deg, inner %.1f deg, %.0f units ahead, strength %.2f\n", outerDeg, innerDeg, dist, strength);
 }
 
 static void R_UpdateLiquidPulse (int contents, qboolean forced)
 {
-	const float liquid_target = (!forced && !QR_Editor_Active () &&
+	const float liquid_target = (!forced &&
 	                             (contents == CONTENTS_WATER || contents == CONTENTS_LAVA || contents == CONTENTS_SLIME))
 	                                ? 1.0f
 	                                : 0.0f;
@@ -749,60 +641,23 @@ static void R_UpdateLiquidPulse (int contents, qboolean forced)
 	rt_ef_liquid_pulse += (liquid_target - rt_ef_liquid_pulse) * (float)CLAMP (0.0, host_frametime / (double)liquid_rate, 1.0);
 }
 
-static int R_ResolveWaterDropsMedia (int contents, qboolean forced)
+static void R_CheckDeathScreenBlood (int contents, qboolean forced)
 {
-	if (forced || QR_Editor_Active ())
-	{
-		return 0;
-	}
-	if (contents == CONTENTS_WATER)
-	{
-		return 1;
-	}
-	return (contents == CONTENTS_SLIME) ? 2 : 0;
-}
+	static int prev_alive_health = 0;
 
-static void R_UpdateWaterDropsState (int contents, qboolean forced)
-{
-	const int      current_waterdrops_media = R_ResolveWaterDropsMedia (contents, forced);
-	const qboolean drops_frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
-
-	if (!CVAR_TO_BOOL (rt_waterdrops))
+	if (cls.signon != SIGNONS)
 	{
-		rt_waterdrops_wetness = 0.0f;
-		rt_waterdrops_elapsed = 0.0f;
-		rt_waterdrops_prev_media = 0;
+		prev_alive_health = 0;
 		return;
 	}
-	if (current_waterdrops_media != 0)
+
+	const qboolean drops_frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
+	const qboolean submerged = (!forced && (contents == CONTENTS_WATER || contents == CONTENTS_SLIME));
+	if (!drops_frozen && prev_alive_health > 0 && cl.stats[STAT_HEALTH] <= 0 && !submerged)
 	{
-		rt_waterdrops_wetness = 0.0f;
-		rt_waterdrops_elapsed = 0.0f;
-		rt_waterdrops_is_slime = (current_waterdrops_media == 2);
-		rt_waterdrops_prev_media = current_waterdrops_media;
-		return;
+		RT_TriggerDeathBloodDrops ();
 	}
-	if (rt_waterdrops_prev_media != 0)
-	{
-		RT_TriggerWaterDrops (rt_waterdrops_prev_media == 2);
-		rt_waterdrops_prev_media = 0;
-	}
-	if (rt_waterdrops_wetness > 0.0f && !drops_frozen)
-	{
-		const float duration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_waterdrops_duration), 12.0f);
-		rt_waterdrops_elapsed += (float)host_frametime;
-		if (rt_waterdrops_elapsed >= duration)
-		{
-			rt_waterdrops_wetness = 0.0f;
-			rt_waterdrops_elapsed = 0.0f;
-		}
-		else
-		{
-			const float t = CLAMP (0.0f, rt_waterdrops_elapsed / duration, 1.0f);
-			const float u = CLAMP (0.0f, (t - 0.15f) / 0.85f, 1.0f);
-			rt_waterdrops_wetness = 1.0f - (u * u * (3.0f - 2.0f * u));
-		}
-	}
+	prev_alive_health = cl.stats[STAT_HEALTH];
 }
 
 /*
@@ -820,9 +675,6 @@ void R_SetupViewBeforeMark (void *unused)
 	VectorCopy (r_refdef.vieworg, r_origin);
 	r_vieworg_valid = true;
 	AngleVectors (r_refdef.viewangles, vpn, vright, vup);
-
-	// The sun editor follows the crosshair, which is this very vector.
-	RT_UpdateSunEditor ();
 
 	// current viewleaf
 	r_oldviewleaf = r_viewleaf;
@@ -860,14 +712,8 @@ void R_SetupViewBeforeMark (void *unused)
 			rt_cameramedia = QR_MEDIA_TYPE_VACUUM;
 		}
 
-		if (QR_Editor_Active ())
-		{
-			rt_cameramedia = QR_MEDIA_TYPE_VACUUM;
-			rt_lavaeffects = false;
-		}
-
 		R_UpdateLiquidPulse (contents, forced);
-		R_UpdateWaterDropsState (contents, forced);
+		R_CheckDeathScreenBlood (contents, forced);
 
 		if (rt_cameramedia != QR_MEDIA_TYPE_VACUUM && CVAR_TO_INT32 (r_waterwarp) == 2)
 		{
@@ -984,13 +830,10 @@ R_DrawViewModel -- johnfitz -- gutted
 */
 void R_DrawViewModel (cb_context_t *cbx)
 {
-	const qboolean editor_preview = QR_Editor_ShowViewModel ();
-
-	if (!r_drawentities.value || chase_active.value || PhotoCam_Active () || Observer_Active () ||
-	    (QR_Editor_Active () && !editor_preview) || (!editor_preview && !r_drawviewmodel.value))
+	if (!r_drawentities.value || chase_active.value || PhotoCam_Active () || Observer_Active () || !r_drawviewmodel.value)
 		return;
-	
-	if (cl.stats[STAT_HEALTH] <= 0 && !editor_preview)
+
+	if (cl.stats[STAT_HEALTH] <= 0)
 		return;
 
 	entity_t *currententity = &cl.viewent;
@@ -1404,8 +1247,6 @@ static void R_DrawViewModelTask (void *unused)
 	QR_CHECK (qrFlushDeferredLightUploads (vulkan_globals.instance));
 
 	prof_start = RT_Prof_Begin ();
-	// The editor draws the lights of the frame as wireframes, so their upload
-	// (the map light entities) has to happen before the selection draw.
 	RT_UploadAllElights (); // RT
 	RT_Prof_End (RT_PROF_ELIGHTS, prof_start);
 
@@ -1444,13 +1285,9 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 	if (!cl.worldmodel)
 		Sys_Error ("R_RenderView: NULL worldmodel");
 
-	rt_editor_draw_done_task = INVALID_TASK_HANDLE;
+	rt_gui_draw_done_task = INVALID_TASK_HANDLE;
 
 	RT_ColorsRefresh ();
-
-	// The light editor's list of the frame's lights starts empty every frame; the
-	// four upload sites fill it as they go.
-	RT_TRACK_BeginFrame ();
 
 	if (RT_StaticAliasNeedsSubmit ())
 		Atomic_StoreUInt32 (&rt_require_static_submit, true);
@@ -1502,9 +1339,9 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 		Task_AddDependency (begin_rendering_task, draw_view_model_task);
 		Task_AddDependency (draw_view_model_task, draw_done_task);
 
-		// The editor's GUI reads what the draw tasks uploaded (the tracked lights
-		// of the frame), so it has to wait for the task that carries them.
-		rt_editor_draw_done_task = draw_view_model_task;
+		// The GUI debug overlays (DTAL arrows) depend on scene upload and view
+		// matrix setup completing before SCR_DrawGUI runs.
+		rt_gui_draw_done_task = draw_view_model_task;
 
 		task_handle_t draw_entities_task = Task_AllocateAndAssignIndexedFunc (R_DrawEntitiesTask, NUM_ENTITIES_CBX, NULL, 0);
 		Task_AddDependency (store_efrags, draw_entities_task);

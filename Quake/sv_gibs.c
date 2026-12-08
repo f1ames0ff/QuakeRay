@@ -82,6 +82,35 @@ static void SV_Gibs_FindFunctions (void)
 	sv_gib_mark_count = 0;
 }
 
+static qboolean SV_Gibs_IsAcidDamageSource (const edict_t *inflictor, const edict_t *attacker)
+{
+	const edict_t *world = EDICT_NUM (0);
+	const char    *inf_cn = (inflictor != NULL && inflictor != world) ? PR_GetString (inflictor->v.classname) : "";
+	const char    *inf_mdl = (inflictor != NULL && inflictor != world) ? PR_GetString (inflictor->v.model) : "";
+	const char    *att_cn = (attacker != NULL && attacker != world) ? PR_GetString (attacker->v.classname) : "";
+
+	if (strstr (inf_cn, "wiz") != NULL || strstr (inf_cn, "acid") != NULL)
+		return true;
+	if (strstr (inf_mdl, "w_spike") != NULL || strstr (inf_mdl, "acid") != NULL)
+		return true;
+	return strstr (att_cn, "wizard") != NULL && inflictor != attacker;
+}
+
+static void SV_Gibs_NotifyPlayerDamage (edict_t *targ, const edict_t *inflictor, const edict_t *attacker)
+{
+	float dmg_amt;
+	int   kind;
+
+	if (cls.state != ca_connected || !sv.active || NUM_FOR_EDICT (targ) != cl.viewentity)
+		return;
+
+	dmg_amt = ((float *)qcvm->globals)[OFS_PARM0 + 9];
+	kind = SV_Gibs_IsAcidDamageSource (inflictor, attacker)
+	           ? RT_SCREEN_LIQUID_DMG_ACID
+	           : RT_SCREEN_LIQUID_DMG_NONE;
+	RT_NotifyLocalPlayerDamage (kind, dmg_amt);
+}
+
 static void SV_Gibs_CaptureDamage (dfunction_t *caller)
 {
 	edict_t *world = EDICT_NUM (0);
@@ -95,6 +124,8 @@ static void SV_Gibs_CaptureDamage (dfunction_t *caller)
 
 	if (targ == NULL || targ == world)
 		return;
+
+	SV_Gibs_NotifyPlayerDamage (targ, inflictor, attacker);
 
 	if (inflictor != NULL && inflictor != world)
 		VectorCopy (inflictor->v.origin, from);

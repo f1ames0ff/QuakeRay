@@ -23,12 +23,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "bgmusic.h"
-#include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
 #include "rt_light_volume_local.h"
 #include "r_gpu_part.h"
 #include "r_pinned_nails.h"
+#include "../shared/rt_frame_policy.h"
 
 // we need to declare some mouse variables here, because the menu system
 // references them.
@@ -99,7 +99,6 @@ void CL_ClearTrailStates (void)
 void CL_FreeState (void)
 {
 	int i;
-	QR_Editor_OnNewMap ();
 	for (i = 0; i < MAX_CL_STATS; i++)
 		Mem_Free (cl.statss[i]);
 	PR_ClearProgs (&cl.qcvm);
@@ -136,7 +135,6 @@ CL_ClearState
 */
 void CL_ClearState (void)
 {
-	QR_Editor_OnNewMap ();
 	RT_LightVolumeLocalReset ();
 	if (!sv.active)
 		Host_ClearMemory ();
@@ -182,7 +180,6 @@ This is also called on Host_Error, so it shouldn't cause any errors
 */
 void CL_Disconnect (void)
 {
-	QR_Editor_OnNewMap ();
 	RT_LightVolumeLocalReset ();
 	if (key_dest == key_message)
 		Key_EndChat (); // don't get stuck in chat mode
@@ -376,13 +373,10 @@ void CL_PrintEntities_f (void)
 
 /*
 ===============
-CL_AllocDlightOfType
-
-The slot a light of this key takes: the one that key already owns, else a free one, else the
-first. What the slot held before is wiped, so a spot never inherits a sphere's leftovers.
+CL_AllocDlight
 ===============
 */
-static dlight_t *CL_AllocDlightOfType (int key, dlight_type_t type)
+dlight_t *CL_AllocDlight (int key)
 {
 	int       i;
 	dlight_t *dl;
@@ -397,7 +391,6 @@ static dlight_t *CL_AllocDlightOfType (int key, dlight_type_t type)
 			{
 				memset (dl, 0, sizeof (*dl));
 				dl->key = key;
-				dl->type = type;
 				RT_INIT_DEFAULT_LIGHT_COLOR (dl->color);
 				return dl;
 			}
@@ -412,60 +405,16 @@ static dlight_t *CL_AllocDlightOfType (int key, dlight_type_t type)
 		{
 			memset (dl, 0, sizeof (*dl));
 			dl->key = key;
-			dl->type = type;
 			RT_INIT_DEFAULT_LIGHT_COLOR (dl->color);
 			return dl;
 		}
 	}
 
-	/* Every slot is live: an emitter's light takes the one that dies first among the
-	   emitter's own, so a muzzle flash does not destroy the engine's lights (the test one
-	   and the authored ones). A pool that is all engine falls back to the first slot, as
-	   the allocator always has. */
-	dlight_t *candidate = NULL;
-
-	dl = cl_dlights;
-	for (i = 0; i < MAX_DLIGHTS; i++, dl++)
-	{
-		if (DLIGHT_KEY_IS_ENGINE (dl->key))
-		{
-			continue;
-		}
-
-		if (candidate == NULL || dl->die < candidate->die)
-		{
-			candidate = dl;
-		}
-	}
-
-	dl = candidate != NULL ? candidate : &cl_dlights[0];
+	dl = &cl_dlights[0];
 	memset (dl, 0, sizeof (*dl));
 	dl->key = key;
-	dl->type = type;
 	RT_INIT_DEFAULT_LIGHT_COLOR (dl->color);
 	return dl;
-}
-
-/*
-===============
-CL_AllocDlight
-===============
-*/
-dlight_t *CL_AllocDlight (int key)
-{
-	return CL_AllocDlightOfType (key, DLIGHT_TYPE_SPHERE);
-}
-
-/*
-===============
-CL_AllocDlightSpot
-
-A dlight that shines in a cone. The caller fills in dir, angleOuter and angleInner.
-===============
-*/
-dlightspot_t *CL_AllocDlightSpot (int key)
-{
-	return CL_AllocDlightOfType (key, DLIGHT_TYPE_SPOT);
 }
 
 /*
@@ -508,9 +457,9 @@ float CL_LerpPoint (void)
 {
 	float f, frac;
 
-	// The light editor, photocam and the camera observer hold the clock: no lerp
+	// Photocam and the camera observer hold the clock: no lerp
 	// may pull cl.time forward while the world is meant to stand still.
-	if (QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ())
+	if (PhotoCam_Frozen () || Observer_Frozen ())
 		return 1;
 
 	f = cl.mtime[0] - cl.mtime[1];
@@ -790,6 +739,28 @@ static void CL_RelinkModelTrail (vec3_t oldorg, entity_t *ent)
 	}
 }
 
+static void CL_CheckEntityScreenLiquids (entity_t *ent, unsigned int modelflags)
+{
+	if ((modelflags & (EF_GIB | EF_ZOMGIB)) && ent->forcelink &&
+	    cl.stats[STAT_HEALTH] > 0 && !RT_ScreenLiquids_IsAcidSuppressingBlood ())
+	{
+		vec3_t      delta, impact, normal;
+		VectorSubtract (ent->origin, r_refdef.vieworg, delta);
+		const float dist = VectorLength (delta);
+		if (dist < 160.0f && CL_TraceLine (r_refdef.vieworg, ent->origin, impact, normal, NULL) >= 0.99f)
+		{
+			const float s = RT_ScreenLiquids_ProximityStrength (dist, 160.0f, 0.0f, 1.0f);
+			const int   gcnt = (dist < 64.0f && (modelflags & EF_ZOMGIB)) ? 2 : 1;
+			const float gsize = 0.65f + 0.35f * s;
+			RT_SplashBloodDropsPaced (gcnt, gsize, 0.40f);
+		}
+	}
+	if ((modelflags & EF_TRACER) || (ent->model != NULL && !strcmp (ent->model->name, "progs/w_spike.mdl")))
+	{
+		RT_TrackAcidProjectile (ent->origin);
+	}
+}
+
 /*
 ===============
 CL_RelinkEntities
@@ -886,6 +857,8 @@ void CL_RelinkEntities (void)
 
 		modelflags = (ent->effects >> 24) & 0xff;
 		modelflags |= ent->model->flags;
+
+		CL_CheckEntityScreenLiquids (ent, (unsigned int)modelflags);
 
 		if (ent->forcelink || ent->lerpflags & LERP_RESETMOVE)
 			CL_ResetTrail (ent);
@@ -1099,10 +1072,10 @@ int CL_ReadFromServer (void)
 	int        i;                 // johnfitz
 
 	cl.oldtime = cl.time;
-	// The light editor, photocam and the camera observer freeze the client clock
+	// Photocam and the camera observer freeze the client clock
 	// with the server: their cameras run on host frames, and a frozen cl.time
 	// holds every animation that reads it (textures, poses, particles) still.
-	if (!QR_Editor_Frozen () && !PhotoCam_Frozen () && !Observer_Frozen ())
+	if (!PhotoCam_Frozen () && !Observer_Frozen ())
 		cl.time += host_frametime;
 
 	needs_relink = true;
@@ -1186,6 +1159,14 @@ void CL_AccumulateCmd (void)
 	cl.pendingcmd.seconds = cl.mtime[0] - cl.pendingcmd.servertime;
 }
 
+static void CL_ResetPendingCmd (double servertime)
+{
+	const usercmd_t zero_cmd = {0};
+
+	cl.pendingcmd = zero_cmd;
+	cl.pendingcmd.servertime = servertime;
+}
+
 /*
 =================
 CL_SendCmd
@@ -1198,35 +1179,36 @@ void CL_SendCmd (void)
 	if (cls.state != ca_connected)
 		return;
 
-	// qr light editor / photocam / camera observer: while a free camera is
-	// flying, the player stands still -- no commands reach the server (the
-	// cameras read the movement keys and the mouse themselves)
-	if (QR_Editor_Active () || PhotoCam_Active () || Observer_Active ())
+	// photocam / camera observer: while a free camera is
+	// flying, the player stands still -- no movement commands reach the server
+	// (the cameras read the movement keys and the mouse themselves), while
+	// frame acks and reliable messages still flush as usual.
+	if (!RT_ShouldSendClientMoveCmd (PhotoCam_Active () || Observer_Active ()))
 	{
-		memset (&cl.pendingcmd, 0, sizeof (cl.pendingcmd));
-		cl.pendingcmd.servertime = cl.time;
-		return;
-	}
-
-	// get basic movement from keyboard
-	CL_BaseMove (&cmd);
-
-	// allow mice or other external controllers to add to the move
-	cmd.forwardmove += cl.pendingcmd.forwardmove;
-	cmd.sidemove += cl.pendingcmd.sidemove;
-	cmd.upmove += cl.pendingcmd.upmove;
-	cmd.sequence = cl.movemessages;
-	cmd.servertime = cl.time;
-	cmd.seconds = cmd.servertime - cl.pendingcmd.servertime;
-
-	CL_FinishMove (&cmd);
-
-	if (cls.signon == SIGNONS)
-		CL_SendMove (&cmd); // send the unreliable message
-	else
 		CL_SendMove (NULL);
-	memset (&cl.pendingcmd, 0, sizeof (cl.pendingcmd));
-	cl.pendingcmd.servertime = cmd.servertime;
+		CL_ResetPendingCmd (cl.time);
+	}
+	else
+	{
+		// get basic movement from keyboard
+		CL_BaseMove (&cmd);
+
+		// allow mice or other external controllers to add to the move
+		cmd.forwardmove += cl.pendingcmd.forwardmove;
+		cmd.sidemove += cl.pendingcmd.sidemove;
+		cmd.upmove += cl.pendingcmd.upmove;
+		cmd.sequence = cl.movemessages;
+		cmd.servertime = cl.time;
+		cmd.seconds = cmd.servertime - cl.pendingcmd.servertime;
+
+		CL_FinishMove (&cmd);
+
+		if (cls.signon == SIGNONS)
+			CL_SendMove (&cmd); // send the unreliable message
+		else
+			CL_SendMove (NULL);
+		CL_ResetPendingCmd (cmd.servertime);
+	}
 
 	if (cls.demoplayback)
 	{

@@ -24,7 +24,7 @@
     (qray.pkz -- the shaders, textures with the material textures and the model
     skins, luma and gloss maps among them, the axe cursor artwork, the GUI font
     and the BlueNoise / WaterNormal tables -- and the loose qray.materials.yaml
-    the editor rewrites), the standard config as id1/config.cfg, and the
+    edited by the standalone editor), the standard config as id1/config.cfg, and the
     documentation into a single ZIP ready for distribution.
 
     The engine binary is taken from the Release configuration, which is built
