@@ -27,7 +27,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "qr_gui.h"
 #include "photocam.h"
 #include "observer.h"
-#include "snd_eq.h"
 
 #include "cfgfile.h"
 #include "rt_dtal_debug.h"
@@ -1090,15 +1089,13 @@ static void SCR_DrawGUI (void *unused)
 			const qboolean stats_on = RT_StatsPanel (RT_STATS_RAYS) || RT_StatsPanel (RT_STATS_PASSES) ||
 			                          RT_StatsPanel (RT_STATS_PROFILE);
 			const int      dtal_dbg = (int) CVAR_TO_FLOAT (rt_dtal_debug);
-			const qboolean gui_on = SNDEQ_DialogActive () || dtal_dbg == 2 || dtal_dbg == 3;
+			const qboolean gui_on = dtal_dbg == 2 || dtal_dbg == 3;
 			const qboolean record_on = RT_StatsRecording ();
 
 			if ((stats_on || gui_on || record_on) &&
 			    QR_GUI_BeginFrame (scr_gui_frame_serial, (float) host_frametime, glx, gly, glwidth, glheight, vid.height))
 			{
 				RT_StatsDrawGui ();
-				if (SNDEQ_DialogActive ())
-					SNDEQ_DrawDialog ();
 				RT_DtalDebugDrawGui ((int) CVAR_TO_FLOAT (rt_dtal_debug), scr_gui_frame_serial, (float) host_frametime,
 				                     glx, gly, glwidth, glheight, vid.height);
 				QR_GUI_EndFrame ();
@@ -1200,10 +1197,7 @@ void SCR_UpdateScreen (qboolean wait_for_end)
 		task_handle_t setup_frame_task = Task_AllocateAndAssignFunc (SCR_SetupFrame, NULL, 0);
 		task_handle_t acquire_rendering_task = Task_AllocateAndAssignFunc (GL_AcquireRenderingTask, NULL, 0);
 		Task_AddDependency (begin_rendering_task, acquire_rendering_task);
-		// Equalizer queued host actions land on the main thread before the
-		// frame's tasks read host state; SDL2 ImGui platform work also runs
-		// here before submit.
-		SNDEQ_DrainActions ();
+		// SDL2 ImGui platform work runs on the main thread before frame submit.
 		scr_gui_frame_serial++;
 		QR_GUI_PrepareMainThreadFrame ((float) host_frametime);
 		V_RenderView (begin_rendering_task, setup_frame_task, draw_done_task);

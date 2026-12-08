@@ -23,7 +23,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "bgmusic.h"
 #include "snd_openal.h"
-#include "snd_eq.h"
 #include "../shared/rt_frame_policy.h"
 #include "rt_idtech8_policy.h"
 #include <stdbool.h>
@@ -2095,7 +2094,6 @@ enum
 	SOUND_OPT_SPATIAL,
 	SOUND_OPT_ACOUSTICS,
 	SOUND_OPT_FREQUENCY,
-	SOUND_OPT_EQUALIZER,
 	SOUND_OPTIONS_ITEMS
 };
 
@@ -2231,10 +2229,7 @@ static void M_SoundOptions_Key (int k)
 	case K_KP_ENTER:
 	case K_ABUTTON:
 		m_entersound = true;
-		if (sound_options_cursor == SOUND_OPT_EQUALIZER)
-			SNDEQ_OpenDialog ();
-		else
-			M_SoundOptions_AdjustSliders (1, k == K_MOUSE1);
+		M_SoundOptions_AdjustSliders (1, k == K_MOUSE1);
 		return;
 
 	case K_UPARROW:
@@ -2291,8 +2286,6 @@ static void M_SoundOptions_Draw (cb_context_t *cbx)
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * SOUND_OPT_FREQUENCY, "Sound frequency");
 	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * SOUND_OPT_FREQUENCY, va ("%.1f kHz", snd_mixspeed.value / 1000.0));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * SOUND_OPT_EQUALIZER, "Equalizer");
 
 
 	// cursor

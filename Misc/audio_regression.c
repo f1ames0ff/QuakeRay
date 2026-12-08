@@ -38,7 +38,6 @@
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
-#define CVAR_ARCHIVE 1
 #define MAX_QPATH    64
 #define NUM_AMBIENTS 4
 #define q_max(a, b)  ((a) > (b) ? (a) : (b))
@@ -170,27 +169,7 @@ static byte *COM_LoadFile (const char *name, void *unused)
 	return NULL;
 }
 
-static void Cvar_RegisterVariable (cvar_t *var)
-{
-	var->value = (float)atof (var->string);
-}
-
-static void Cvar_SetCallback (cvar_t *var, void (*callback) (cvar_t *))
-{
-	var->callback = callback;
-}
-
-static void Cvar_SetQuick (cvar_t *var, const char *value)
-{
-	var->string = value;
-	var->value = (float)atof (value);
-	if (var->callback)
-		var->callback (var);
-}
-
-void SNDEQ_GuiInit (void) {}
-
-#include "../Quake/snd_eq.c"
+#include "../Quake/q_sound.h"
 #include "../Quake/snd_mem.c"
 #include "../Quake/snd_openal.c"
 
@@ -255,115 +234,6 @@ void SNDAC_EvalSource (int channel_index, const channel_t *ch, float dt, qboolea
 void SNDAC_ReleaseChannel (int channel_index)
 {
 	(void)channel_index;
-}
-
-static void SetGains (float gain)
-{
-	int i;
-
-	for (i = 0; i < SNDEQ_BANDS; i++)
-		sndeq_cvars[i]->value = gain;
-}
-
-static void AssertEqRate (int rate)
-{
-	short         mono[4096];
-	short         whole[4096];
-	sndeq_state_t a;
-	sndeq_state_t zero_eq = {0};
-	int           boost, band, i;
-
-	for (boost = -12; boost <= 12; boost += 24)
-	{
-		SetGains ((float)boost);
-		a = zero_eq;
-		for (i = 0; i < 4096; i++)
-			mono[i] = 0;
-		mono[0] = 500;
-		SNDEQ_Process (&a, mono, 4096, 1, rate);
-		for (band = 0; band < SNDEQ_BANDS; band++)
-		{
-			sndeq_band_t *f = &a.band[band];
-			assert (isfinite (f->z1[0]) && isfinite (f->z2[0]));
-			assert (fabs (f->a2) < 1.0);
-			assert (1.0 + f->a1 + f->a2 > 0.0);
-			assert (1.0 - f->a1 + f->a2 > 0.0);
-		}
-		assert (abs (mono[4095]) <= 2);
-	}
-	for (band = 0; band < SNDEQ_BANDS; band++)
-	{
-		SetGains (0);
-		sndeq_cvars[band]->value = 6;
-		if (sndeq_freqs[band] >= rate * 0.5)
-		{
-			a = zero_eq;
-			for (i = 0; i < 4096; i++)
-			{
-				mono[i] = (short)(i % 100);
-				whole[i] = mono[i];
-			}
-			SNDEQ_Process (&a, mono, 4096, 1, rate);
-			for (i = 0; i < 4096; i++)
-				assert (mono[i] == whole[i]);
-		}
-		else
-		{
-			assert (fabsf (SNDEQ_ResponseDb ((float)sndeq_freqs[band], rate) - 6) < 0.01f);
-		}
-	}
-}
-
-static void TestEqualizer (void)
-{
-	const int     rates[] = {8000, 11025, 22050, 44100, 48000, 96000, 192000};
-	short         stereo[8192];
-	short         whole[4096];
-	short         split[4096];
-	sndeq_state_t a = {0};
-	sndeq_state_t b = {0};
-	sndeq_state_t zero_eq = {0};
-	double        input_power = 0;
-	double        output_power = 0;
-	int           r, i;
-
-	SNDEQ_Init ();
-	for (r = 0; r < (int)(sizeof (rates) / sizeof (rates[0])); r++)
-		AssertEqRate (rates[r]);
-
-	SetGains (0);
-	s_eq_910.value = 6;
-	for (i = 0; i < 4096; i++)
-	{
-		whole[i] = (short)(1000 * sin (2 * M_PI * 910 * i / 48000));
-		split[i] = whole[i];
-		stereo[i * 2] = whole[i];
-		stereo[i * 2 + 1] = 0;
-	}
-	SNDEQ_Process (&a, whole, 4096, 1, 48000);
-	SNDEQ_Process (&b, split, 1000, 1, 48000);
-	SNDEQ_Process (&b, split + 1000, 3096, 1, 48000);
-	for (i = 0; i < 4096; i++)
-		assert (whole[i] == split[i]);
-	for (i = 2048; i < 4096; i++)
-	{
-		input_power += (double)stereo[i * 2] * stereo[i * 2];
-		output_power += (double)whole[i] * whole[i];
-	}
-	assert (fabs (10.0 * log10 (output_power / input_power) - 6.0) < 0.05);
-	a = zero_eq;
-	SNDEQ_Process (&a, stereo, 4096, 2, 48000);
-	for (i = 0; i < 4096; i++)
-		assert (stereo[i * 2 + 1] == 0);
-	SetGains (0);
-	SNDEQ_Process (&a, stereo, 4096, 2, 48000);
-	assert (a.band[2].z1[0] == 0);
-	Cvar_SetQuick (&s_eq_60, "nan");
-	assert (s_eq_60.value == 0);
-	Cvar_SetQuick (&s_eq_60, "100");
-	assert (s_eq_60.value == 12);
-	SetGains (0);
-	puts ("EQ: seven rates, stable poles, Nyquist bypass, gain, chunk continuity, stereo isolation, reset and finite values passed");
 }
 
 static void TestResampling (void)
@@ -1872,7 +1742,6 @@ static void TestWaveHeaders (void)
 
 int main (void)
 {
-	TestEqualizer ();
 	TestResampling ();
 	TestWaveHeaders ();
 	TestBackend ();

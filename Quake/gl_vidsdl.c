@@ -35,7 +35,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_light_volume_local.h"
 #include "rt_idtech8_policy.h"
 #include "rt_distortions.h"
-#include "snd_eq.h"
 #include "photocam.h"
 #include "observer.h"
 #include "../shared/rt_cosmic_sky.h"
@@ -5693,13 +5692,7 @@ void VID_Init (void)
 
 static void VID_UpdateMouseGrab (void)
 {
-	if (SNDEQ_DialogActive ())
-	{
-		IN_FreeCursorForGui ();
-		SDL_ShowCursor (SDL_DISABLE);
-		QR_GUI_SetMouseCursor (1);
-	}
-	else if (key_dest == key_console || key_dest == key_menu)
+	if (key_dest == key_console || key_dest == key_menu)
 	{
 		if (modestate == MS_WINDOWED)
 			IN_Deactivate (true);

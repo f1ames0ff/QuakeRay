@@ -21,7 +21,6 @@
 
 #include "quakedef.h"
 #include "snd_openal.h"
-#include "snd_eq.h"
 #include "snd_acoustics.h"
 
 #include <qray/audio_device.h>
@@ -91,7 +90,6 @@ static int                sndal_music_numfree;
 static int                sndal_music_queued;
 static qboolean           sndal_music_paused;
 static short              sndal_music_pcm[SNDAL_MUSIC_SAMPLES * 2];
-static sndeq_state_t      sndal_music_eq;
 
 static LPALCDEVICEPAUSESOFT  sndal_pause_device;
 static LPALCDEVICERESUMESOFT sndal_resume_device;
@@ -241,7 +239,7 @@ static void SNDAL_ReleaseSlot (int slot)
 	sndal_sources[slot].direct = false;
 }
 
-static short *SNDAL_PrepareMonoPcm (const sfxcache_t *sc, qboolean eq)
+static short *SNDAL_PrepareMonoPcm (const sfxcache_t *sc)
 {
 	short *mono = (short *)Mem_Alloc ((size_t)sc->length * sizeof (short));
 	int    i;
@@ -260,8 +258,6 @@ static short *SNDAL_PrepareMonoPcm (const sfxcache_t *sc, qboolean eq)
 		for (i = 0; i < sc->length; i++)
 			mono[i] = src[i];
 	}
-	if (eq)
-		SNDEQ_FilterBuffer (mono, sc->length, sc->speed);
 	return mono;
 }
 
@@ -283,7 +279,7 @@ static qboolean SNDAL_UploadDirectStereo (ALuint buffer, const sfxcache_t *sc, c
 	return true;
 }
 
-static ALuint SNDAL_CreateBuffer (sfxcache_t *sc, qboolean direct, qboolean eq)
+static ALuint SNDAL_CreateBuffer (sfxcache_t *sc, qboolean direct)
 {
 	ALuint buffer = 0;
 	short *mono = NULL;
@@ -296,9 +292,9 @@ static ALuint SNDAL_CreateBuffer (sfxcache_t *sc, qboolean direct, qboolean eq)
 	if (!buffer)
 		return 0;
 
-	if (sc->width == 1 || eq || direct)
+	if (sc->width == 1 || direct)
 	{
-		mono = SNDAL_PrepareMonoPcm (sc, eq);
+		mono = SNDAL_PrepareMonoPcm (sc);
 		if (!mono)
 		{
 			alDeleteBuffers (1, &buffer);
@@ -345,12 +341,9 @@ static ALuint SNDAL_GetBuffer (channel_t *ch, qboolean direct)
 	sndal_buffer_t zero = {0};
 	ALuint         buffer;
 	int            i;
-	qboolean       eq;
 
 	if (!sc)
 		return 0;
-
-	eq = SNDEQ_Active ();
 
 	for (i = 0; i < sndal_numbuffers; i++)
 	{
@@ -359,18 +352,18 @@ static ALuint SNDAL_GetBuffer (channel_t *ch, qboolean direct)
 			if (direct)
 			{
 				if (!sndal_buffers[i].direct_buffer)
-					sndal_buffers[i].direct_buffer = SNDAL_CreateBuffer (sc, true, eq);
+					sndal_buffers[i].direct_buffer = SNDAL_CreateBuffer (sc, true);
 				return sndal_buffers[i].direct_buffer;
 			}
 			if (!sndal_buffers[i].buffer)
-				sndal_buffers[i].buffer = SNDAL_CreateBuffer (sc, false, eq);
+				sndal_buffers[i].buffer = SNDAL_CreateBuffer (sc, false);
 			return sndal_buffers[i].buffer;
 		}
 	}
 	if (sndal_numbuffers >= SNDAL_MAX_BUFFERS)
 		return 0;
 
-	buffer = SNDAL_CreateBuffer (sc, direct, eq);
+	buffer = SNDAL_CreateBuffer (sc, direct);
 	if (!buffer)
 		return 0;
 
@@ -521,15 +514,12 @@ void SNDAL_ClearBuffer (void)
 
 void SNDAL_ClearAll (void)
 {
-	sndeq_state_t zero_eq = {0};
-
 	if (!sndal_active)
 		return;
 	SNDAL_StopAll ();
 	qrAudioEfxReset (&sndal_efx);
 	SNDAC_Reset ();
 	SNDAL_DeleteBuffers ();
-	sndal_music_eq = zero_eq;
 }
 
 static qboolean SNDAL_SyncNonLoopingSource (int slot, channel_t *ch, const sfxcache_t *sc, ALint state)
@@ -673,8 +663,6 @@ static void SNDAL_UpdateMusic (void)
 			sndal_music_pcm[i * 2 + 1] = (short)right;
 		}
 
-		SNDEQ_Process (&sndal_music_eq, sndal_music_pcm, n, 2, snd_output.speed);
-
 		buffer = sndal_music_free[--sndal_music_numfree];
 		alGetError ();
 		alBufferData (buffer, AL_FORMAT_STEREO16, sndal_music_pcm, (ALsizei)(n * 4), snd_output.speed);
@@ -710,8 +698,7 @@ static void SNDAL_UpdateMusic (void)
 
 static void SNDAL_FlushMusic (void)
 {
-	sndeq_state_t zero_eq = {0};
-	int           i;
+	int i;
 
 	if (!sndal_music_source)
 		return;
@@ -723,7 +710,6 @@ static void SNDAL_FlushMusic (void)
 	sndal_music_numfree = SNDAL_MUSIC_BUFFERS;
 	sndal_music_queued = 0;
 	sndal_rawpos = 0;
-	sndal_music_eq = zero_eq;
 }
 
 void SNDAL_ClearMusic (void)
@@ -992,8 +978,7 @@ static qboolean SNDAL_InitContextCaps (void)
 
 static qboolean SNDAL_InitMusicResources (void)
 {
-	sndeq_state_t zero_eq = {0};
-	int           i;
+	int i;
 
 	alGenSources (1, &sndal_music_source);
 	if (!sndal_music_source)
@@ -1017,7 +1002,6 @@ static qboolean SNDAL_InitMusicResources (void)
 	sndal_rawpos = 0;
 	sndal_clockfrac = 0.0;
 	sndal_lasttime = Sys_DoubleTime ();
-	sndal_music_eq = zero_eq;
 	return true;
 }
 

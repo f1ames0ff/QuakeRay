@@ -24,7 +24,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "photocam.h"
 #include "observer.h"
-#include "snd_eq.h"
 
 static qboolean textmode;
 
@@ -947,9 +946,6 @@ void IN_SendKeyEvents (void)
 
 	while (SDL_PollEvent (&event))
 	{
-		if (SNDEQ_GuiProcessEvent (&event))
-			continue;
-
 		switch (event.type)
 		{
 		case SDL_WINDOWEVENT:
