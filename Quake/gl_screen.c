@@ -1019,6 +1019,7 @@ SCR_DrawGUI
 */
 static void SCR_DrawGUI (void *unused)
 {
+	double        prof_gui = RT_Prof_Begin ();
 	cb_context_t *cbx = &vulkan_globals.secondary_cb_contexts[CBX_GUI];
 
 	GL_SetCanvas (cbx, CANVAS_DEFAULT);
@@ -1087,8 +1088,7 @@ static void SCR_DrawGUI (void *unused)
 			SCR_DrawConsole (cbx);
 			M_Draw (cbx);
 
-			const qboolean stats_on = RT_StatsPanel (RT_STATS_RAYS) || RT_StatsPanel (RT_STATS_PASSES) ||
-			                          RT_StatsPanel (RT_STATS_PROFILE);
+			const qboolean stats_on = RT_StatsEnabled ();
 			const int      dtal_dbg = (int) CVAR_TO_FLOAT (rt_dtal_debug);
 			const qboolean gui_on = SNDEQ_DialogActive () || dtal_dbg == 2 || dtal_dbg == 3;
 			const qboolean record_on = RT_StatsRecording ();
@@ -1106,6 +1106,8 @@ static void SCR_DrawGUI (void *unused)
 		}
 	}
 	R_EndDebugUtilsLabel (cbx);
+	RT_Prof_End (RT_PROF_GUI, prof_gui);
+	RT_CritPath_EndGui ();
 }
 
 /*
@@ -1127,6 +1129,7 @@ SCR_DrawDone
 static void SCR_DrawDone (void *payload)
 {
 	gl_end_rendering_context_t **context = (gl_end_rendering_context_t **) payload;
+	RT_CritPath_ResolveFrame ();
 	GL_CaptureEndRenderingSnapshot (*context);
 	r_framecount++;
 }

@@ -624,10 +624,17 @@ QrTransform RT_GetModelTransform (const float model_matrix[16]);
 QrTransform RT_GetBrushModelMatrix (entity_t *e);
 void      RT_RecollectWorldEmissiveLights (void);
 
-void RT_StaticMovablePrepare (void);
-void RT_StaticMovableUpload (cb_context_t *cbx);
-void RT_StaticMovableUpdate (void);
-void RT_StaticMovableClear (void);
+void     RT_StaticMovablePrepare (void);
+void     RT_StaticMovableUpload (cb_context_t *cbx);
+void     RT_StaticMovableUpdate (void);
+void     RT_StaticMovableClear (void);
+qboolean RT_StaticBrushNeedsSubmit (void);
+qboolean RT_StaticMovableCoversEntity (const entity_t *e);
+qboolean RT_StaticMovableTryFastDraw (entity_t *e, int entuniqueid);
+qboolean RT_StaticBrushCoversEntity (const entity_t *e);
+qboolean RT_StaticBrushTryFastDraw (entity_t *e, int entuniqueid);
+qboolean RT_StaticBrushOrMovableFastSkipNoEmissive (entity_t *e);
+void     RT_DrawBrushModelLocal (cb_context_t *cbx, qmodel_t *model, entity_t *e, int entuniqueid, qboolean use_pvs, const vec3_t modelorg);
 
 qboolean RT_AliasTextureCanEmitLight (gltexture_t *tex);
 void     RT_StaticAliasClear (void);
@@ -635,6 +642,11 @@ qboolean RT_StaticAliasNeedsSubmit (void);
 void     RT_StaticAliasPrepare (void);
 void     RT_StaticAliasUpload (void);
 qboolean RT_StaticAliasCovers (const entity_t *e);
+void     RT_StaticAliasEmitLights (entity_t *e, int entuniqueid);
+
+void R_SpriteBatchBegin (void);
+void R_SpriteBatchFlush (void);
+entity_t **RT_GetSkyBrushEdicts (int *out_count);
 
 QrFloat3D RT_AnglesToDir (/* const */ vec3_t angles);
 float     RT_Luminance (const vec3_t color);
@@ -692,6 +704,9 @@ enum
 	RT_PROF_PARTICLES_FILL,
 	RT_PROF_PARTICLES_UPLOAD,
 	RT_PROF_FTE_CONVERT,
+	RT_PROF_GUI,
+	RT_PROF_LIGHT_FLUSH,
+	RT_PROF_GRID_REACH,
 
 	RT_PROF_COUNT
 };
@@ -760,6 +775,7 @@ extern float rt_world_draw_ms;
 // GPU pass timings and 3 is all of them. The command is the only writer, so the
 // value can be cached for a frame at a time.
 extern cvar_t rt_stats_panels;
+extern cvar_t rt_stats_tab;
 extern cvar_t rt_stats_interval;
 
 enum
@@ -770,6 +786,21 @@ enum
 	RT_STATS_WORLD,    // the map's clusters, rows, sky and particle volume
 };
 
+enum
+{
+	RT_STATS_TAB_SUMMARY = 0,
+	RT_STATS_TAB_CPU_TASKS,
+	RT_STATS_TAB_CPU_RHI,
+	RT_STATS_TAB_GPU_LIGHT,
+	RT_STATS_TAB_GPU_POST,
+	RT_STATS_TAB_RAYS_WORLD,
+	RT_STATS_TAB_COUNT
+};
+
+qboolean    RT_StatsEnabled (void);
+int         RT_StatsActiveTab (void);
+const char *RT_StatsTabName (int tab);
+qboolean    RT_Stats_KeyEvent (int key);
 qboolean    RT_StatsPanel (int panel);
 const char *RT_ProfSlotName (int slot);
 
@@ -777,15 +808,17 @@ const char *RT_ProfSlotName (int slot);
 // rt_stats_dump never disagree about which frame they are showing.
 typedef struct
 {
-	qboolean            haveGpu;
-	qboolean            haveIdTech8Timings;
-	qboolean            haveProfile;
-	unsigned int        panels;
-	QrFrameStats        gpu;
-	QrIdTech8GpuTimings idTech8Timings;
-	rt_prof_report_t    profile;
-	rt_world_report_t   world;
-	qboolean            haveWorld;
+	qboolean                 haveGpu;
+	qboolean                 haveIdTech8Timings;
+	qboolean                 haveComposePostTimings;
+	qboolean                 haveProfile;
+	unsigned int             panels;
+	QrFrameStats             gpu;
+	QrIdTech8GpuTimings      idTech8Timings;
+	QrComposePostGpuTimings  composePostTimings;
+	rt_prof_report_t         profile;
+	rt_world_report_t        world;
+	qboolean                 haveWorld;
 } rt_stats_snapshot_t;
 
 void RT_StatsCapture (rt_stats_snapshot_t *snap);
@@ -835,10 +868,68 @@ typedef struct
 // Filled by RT_Bench_Report; the results screen of the benchmark menu reads it.
 extern rt_bench_result_t rt_bench_result;
 
+enum
+{
+	RT_HOST_DETAIL_END_SYNC = 0,
+	RT_HOST_DETAIL_INPUT_CMD,
+	RT_HOST_DETAIL_SV_FRAME,
+	RT_HOST_DETAIL_CL_RELINK,
+	RT_HOST_DETAIL_SCR_UPDATE,
+	RT_HOST_DETAIL_POST_PARTICLES,
+	RT_HOST_DETAIL_AUDIO,
+	RT_HOST_DETAIL_COUNT
+};
+
+enum
+{
+	RT_CRITPATH_SKY = 0,
+	RT_CRITPATH_ENTS_0,
+	RT_CRITPATH_ENTS_1,
+	RT_CRITPATH_ENTS_2,
+	RT_CRITPATH_ENTS_3,
+	RT_CRITPATH_ENTS_4,
+	RT_CRITPATH_ENTS_5,
+	RT_CRITPATH_ALPHA,
+	RT_CRITPATH_PARTICLES,
+	RT_CRITPATH_BRANCH_COUNT
+};
+
+enum
+{
+	RT_CHURN_VISEDICTS = 0,
+	RT_CHURN_STATIC_ALIAS,
+	RT_CHURN_DYN_ALIAS_DRAWS,
+	RT_CHURN_DYN_ALIAS_VERTS,
+	RT_CHURN_DYN_ALIAS_SINGLEPOSE,
+	RT_CHURN_DYN_ALIAS_ROTATE,
+	RT_CHURN_DYN_ALIAS_MD3,
+	RT_CHURN_BRUSH_ENTS,
+	RT_CHURN_DYN_BRUSH_BATCHES,
+	RT_CHURN_DYN_BRUSH_VERTS,
+	RT_CHURN_SPRITE_ENTS,
+	RT_CHURN_SKY_BATCHES,
+	RT_CHURN_SKY_VERTS,
+	RT_CHURN_WATER_BATCHES,
+	RT_CHURN_WATER_VERTS,
+	RT_CHURN_ANIM_BATCHES,
+	RT_CHURN_ANIM_VERTS,
+	RT_CHURN_WLIGHTS_TOTAL,
+	RT_CHURN_WLIGHTS_ANIM,
+	RT_CHURN_WLIGHTS_STYLED,
+	RT_CHURN_COUNT
+};
+
 qboolean RT_Bench_Active (void);
 void     RT_Bench_Start (void);
 void     RT_Bench_Stop (void);
 void     RT_Bench_HostFrame (void);
+void     RT_Bench_RecordHostDetail (const double detail_ms[RT_HOST_DETAIL_COUNT]);
+void     RT_Bench_AddChurn (int counter, uint32_t count);
+void     RT_CritPath_BeginWave (void);
+void     RT_CritPath_EndBranch (int branch);
+void     RT_CritPath_EndViewModel (void);
+void     RT_CritPath_EndGui (void);
+void     RT_CritPath_ResolveFrame (void);
 // Marks a run that ended before its demo did (a map change, a pause, a disconnect).
 void     RT_Bench_Interrupt (void);
 qboolean RT_Bench_Interrupted (void);

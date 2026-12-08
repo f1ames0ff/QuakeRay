@@ -118,8 +118,12 @@ typedef struct entity_s
 	vec3_t trailorg;   // previous particle trail point
 
 	lightcache_t lightcache; // alias light trace cache
-	int          rt_static_index;     // 1-based index in cl.static_entities, 0 if none
-	uint32_t     rt_static_alias_gen; // matches rt_static_alias_generation when uploaded statically
+	int          rt_static_index;          // 1-based index in cl.static_entities, 0 if none
+	uint32_t     rt_static_alias_gen;      // matches rt_static_alias_generation when uploaded statically
+	uint32_t     rt_static_brush_gen;      // matches rt_static_brush_generation when uploaded statically
+	int          rt_static_brush_entry;    // 1-based index into static brush table, 0 if none
+	byte         rt_static_alias_emissive; // 1 when static alias emits dynamic/DTAL light per frame
+	byte         rt_static_brush_emissive; // 1 when static brush emits dynamic/DTAL light per frame
 } entity_t;
 
 // !!! if this is changed, it must be changed in asm_draw.h too !!!

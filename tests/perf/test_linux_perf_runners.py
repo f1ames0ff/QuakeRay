@@ -142,11 +142,13 @@ class LinuxPerfRunnerTests(unittest.TestCase):
             (ad_src / "pak2.pak").write_bytes(b"PACK2")
             (ad_src / "quake.rc").write_text("exec default.cfg\n", encoding="ascii")
             (saves_src / "qr_fuma_start.sav").write_bytes(b"SAV0")
+            (saves_src / "qr_ad_dpsdrop_1.sav").write_bytes(b"SAV_TEARS")
             (mats_src / "qray.materials.yaml").write_text("materials: []\n", encoding="ascii")
 
             first = mg.stage_ad_assets(runtime, ad_dir=ad_src, saves_dir=saves_src, materials_dir=mats_src)
             self.assertEqual(first["pak0.pak"], "hardlinked")
             self.assertEqual(first["qr_fuma_start.sav"], "hardlinked")
+            self.assertEqual(first["qr_ad_dpsdrop_1.sav"], "hardlinked")
             self.assertEqual(first["qray.materials.yaml"], "hardlinked")
             self.assertFalse((runtime / "ad/pak0.pak").is_symlink())
             self.assertEqual((runtime / "ad/pak0.pak").stat().st_ino, (ad_src / "pak0.pak").stat().st_ino)
@@ -154,12 +156,15 @@ class LinuxPerfRunnerTests(unittest.TestCase):
             second = mg.stage_ad_assets(runtime, ad_dir=ad_src, saves_dir=saves_src, materials_dir=mats_src)
             self.assertEqual(second["pak0.pak"], "skipped")
             self.assertEqual(second["qr_fuma_start.sav"], "skipped")
+            self.assertEqual(second["qr_ad_dpsdrop_1.sav"], "skipped")
 
             inventory = mg.build_asset_inventory(runtime)
             files = [entry["File"] for entry in inventory]
             self.assertIn("id1/pak0.pak", files)
             self.assertIn("ad/pak0.pak", files)
             self.assertIn("ad/qr_fuma_start.sav", files)
+            self.assertIn("ad/qr_ad_dpsdrop_1.sav", files)
+            self.assertEqual(run_stress.EXPECTED_MAPS["qr_ad_dpsdrop_1"], "ad_tears")
             self.assertNotIn("id1/config.cfg", files)
 
     def test_validate_settings_line_and_profiler_windows(self) -> None:
