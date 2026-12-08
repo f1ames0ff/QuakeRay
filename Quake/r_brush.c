@@ -308,17 +308,22 @@ R_DrawBrushModel
 */
 void R_DrawBrushModel (cb_context_t *cbx, entity_t *e, int chain, int entuniqueid)
 {
-	int         i;
-	msurface_t *psurf;
-	float       dot;
-	mplane_t   *pplane;
-	qmodel_t   *clmodel;
+	qmodel_t      *clmodel;
 	vec3_t         modelorg = {0.0f, 0.0f, 0.0f};
 	const qboolean use_pvs = CVAR_TO_BOOL (rt_enable_pvs);
+
+	(void)chain;
 
 	if (use_pvs)
 	{
 		if (R_CullModelForEntity (e))
+			return;
+	}
+	else
+	{
+		if (RT_StaticMovableTryFastDraw (e, entuniqueid))
+			return;
+		if (RT_StaticBrushTryFastDraw (e, entuniqueid))
 			return;
 	}
 
@@ -340,31 +345,7 @@ void R_DrawBrushModel (cb_context_t *cbx, entity_t *e, int chain, int entuniquei
 		}
 	}
 
-	psurf = &clmodel->surfaces[clmodel->firstmodelsurface];
-
-	const double prof_chain = RT_Prof_Begin ();
-	R_ClearTextureChains (clmodel, chain);
-	uint32_t brushpolys = 0;
-	for (i = 0; i < clmodel->nummodelsurfaces; i++, psurf++)
-	{
-		if (use_pvs)
-		{
-			pplane = psurf->plane;
-			dot = DotProduct (modelorg, pplane->normal) - pplane->dist;
-			if ((!(psurf->flags & SURF_PLANEBACK) || dot >= -BACKFACE_EPSILON) && (psurf->flags & SURF_PLANEBACK || dot <= BACKFACE_EPSILON))
-				continue;
-		}
-
-        R_ChainSurface (psurf, chain);
-        brushpolys++;
-    }
-
-	if (brushpolys != 0)
-		Atomic_AddUInt32 (&rs_brushpolys, brushpolys);
-
-	RT_Prof_End (RT_PROF_BRUSH_CHAIN, prof_chain);
-	R_DrawTextureChains (cbx, clmodel, e, chain, entuniqueid);
-	R_DrawTextureChains_Water (cbx, clmodel, e, chain, entuniqueid);
+	RT_DrawBrushModelLocal (cbx, clmodel, e, entuniqueid, use_pvs, modelorg);
 }
 
 /*

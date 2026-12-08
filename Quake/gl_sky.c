@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "gl_heap.h"
 #include "quakedef.h"
+#include "rt_phase12_helpers.h"
 
 extern cvar_t rt_brush_metal, rt_brush_rough;
 
@@ -123,6 +124,10 @@ typedef struct
 
 static rt_skybatch_t rt_skybatch_solid = {0};
 static rt_skybatch_t rt_skybatch_alpha = {0};
+static uint32_t     *rt_sky_grid_indices = NULL;
+static int           rt_sky_grid_di = 0;
+static int           rt_sky_grid_dj = 0;
+static uint32_t      rt_sky_grid_index_cap = 0u;
 
 //==============================================================================
 //
@@ -1017,6 +1022,12 @@ static void Sky_FlushPolyBatch (cb_context_t *cbx, float color[3])
 	QrResult r = qrUploadGeometry (vulkan_globals.instance, &info);
 	QR_CHECK (r);
 
+	if (RT_Bench_Active () && info.geomType == QR_GEOMETRY_TYPE_DYNAMIC)
+	{
+		RT_Bench_AddChurn (RT_CHURN_SKY_BATCHES, 1u);
+		RT_Bench_AddChurn (RT_CHURN_SKY_VERTS, info.vertexCount);
+	}
+
 	cbx->batch_verts_count = 0;
 	cbx->batch_indices_count = 0;
 }
@@ -1174,9 +1185,12 @@ void Sky_ProcessEntities (cb_context_t *cbx, float color[3])
 	if (!r_drawentities.value)
 		return;
 
-	for (i = 0; i < cl_numvisedicts; i++)
+	int        num_sky_edicts = 0;
+	entity_t **sky_edicts = RT_GetSkyBrushEdicts (&num_sky_edicts);
+
+	for (i = 0; i < num_sky_edicts; i++)
 	{
-		e = cl_visedicts[i];
+		e = sky_edicts[i];
 
 		if (e->model->type != mod_brush)
 			continue;
@@ -1395,70 +1409,26 @@ void Sky_GetTexCoord (const vec3_t v, float speed, float *s, float *t)
 }
 
 /*
-===============
-Sky_DrawFaceQuad
-===============
-*/
-void Sky_DrawFaceQuad (cb_context_t *cbx, glpoly_t *p, float alpha, const float skyTint[3])
-{
-	const float *src = p->verts[0];
-
-	const uint32_t packedTint = RT_PackColorToUint32_FromFloat01 (skyTint[0], skyTint[1], skyTint[2], 1.0f);
-
-	const uint32_t *indices = RT_GetFanIndices (4);
-	const int       indexcount = RT_GetFanIndexCount (4);
-
-	for (int alphalayer = 0; alphalayer <= 1; alphalayer++)
-	{
-		rt_skybatch_t *batch = alphalayer ? &rt_skybatch_alpha : &rt_skybatch_solid;
-
-
-		if (batch->verts_count + indexcount >= batch->verts_allocated)
-		{
-			batch->verts_allocated += 1024;
-			batch->verts = Mem_Realloc (batch->verts, sizeof (QrVertex) * batch->verts_allocated);
-		}
-
-
-		QrVertex *dst = &batch->verts[batch->verts_count];
-
-		for (int i = 0; i < indexcount; i++)
-		{
-			uint32_t src_index = indices[i];
-			const float *v = src + (size_t)VERTEXSIZE * src_index;
-			
-			dst[i].position[0] = v[0];
-			dst[i].position[1] = v[1];
-			dst[i].position[2] = v[2];
-			Sky_GetTexCoord (v, alphalayer ? 16 : 8, &dst[i].texCoord[0], &dst[i].texCoord[1]);
-			dst[i].packedColor = packedTint;
-		}
-
-
-		batch->verts_count += indexcount;
-	}
-
-	Atomic_IncrementUInt32 (&rs_skypolys);
-	Atomic_IncrementUInt32 (&rs_skypasses);
-}
-
-/*
 ==============
 Sky_DrawFace
 ==============
 */
 
+static void Sky_EnsureBatchVertexCapacity (rt_skybatch_t *batch, int needed)
+{
+	if (needed > batch->verts_allocated)
+	{
+		batch->verts_allocated = needed;
+		batch->verts = Mem_Realloc (batch->verts, sizeof (QrVertex) * (size_t)batch->verts_allocated);
+	}
+}
+
 void Sky_DrawFace (cb_context_t *cbx, int axis, float alpha, const float skyTint[3])
 {
-	rt_skybatch_solid.verts_count = 0;
-	rt_skybatch_alpha.verts_count = 0;
+	(void)cbx;
 
-
-	glpoly_t p;
-	vec3_t   verts[4];
-	int      i, j;
-	float    di, qi, dj, qj;
-	vec3_t   up, right, temp, temp2;
+	vec3_t verts[4];
+	vec3_t up, right, temp, temp2;
 
 	Sky_SetBoxVert (-1.0, -1.0, axis, verts[0]);
 	Sky_SetBoxVert (-1.0, 1.0, axis, verts[1]);
@@ -1468,37 +1438,71 @@ void Sky_DrawFace (cb_context_t *cbx, int axis, float alpha, const float skyTint
 	VectorSubtract (verts[2], verts[3], up);
 	VectorSubtract (verts[2], verts[1], right);
 
-	di = q_max ((int)r_sky_quality.value, 1);
-	qi = 1.0 / di;
-	dj = (axis < 4) ? di * 2 : di; // subdivide vertically more than horizontally on skybox sides
-	qj = 1.0 / dj;
+	const int      di = q_max ((int)r_sky_quality.value, 1);
+	const int      dj = (axis < 4) ? di * 2 : di; // subdivide vertically more than horizontally on skybox sides
+	const float    qi = 1.0f / (float)di;
+	const float    qj = 1.0f / (float)dj;
+	const uint32_t vert_count = RT_SkyGridVertexCount (di, dj);
+	const uint32_t index_count = RT_SkyGridIndexCount (di, dj);
+	const uint32_t quad_count = (uint32_t)(di * dj);
 
-	for (i = 0; i < di; i++)
+	if (rt_sky_grid_di != di || rt_sky_grid_dj != dj || !rt_sky_grid_indices)
 	{
-		for (j = 0; j < dj; j++)
+		if (index_count > rt_sky_grid_index_cap)
 		{
-			//if (i * qi < skymins[0][axis] / 2 + 0.5 - qi || i * qi > skymaxs[0][axis] / 2 + 0.5 || j * qj < skymins[1][axis] / 2 + 0.5 - qj ||
-			//    j * qj > skymaxs[1][axis] / 2 + 0.5)
-			//	continue;
+			rt_sky_grid_indices = Mem_Realloc (rt_sky_grid_indices, sizeof (uint32_t) * (size_t)index_count);
+			rt_sky_grid_index_cap = index_count;
+		}
+		RT_SkyBuildGridIndices (di, dj, rt_sky_grid_indices);
+		rt_sky_grid_di = di;
+		rt_sky_grid_dj = dj;
+	}
 
-			// if (i&1 ^ j&1) continue; //checkerboard test
-			VectorScale (right, qi * i, temp);
-			VectorScale (up, qj * j, temp2);
-			VectorAdd (temp, temp2, temp);
-			VectorAdd (verts[0], temp, p.verts[0]);
+	Sky_EnsureBatchVertexCapacity (&rt_skybatch_solid, (int)vert_count);
+	Sky_EnsureBatchVertexCapacity (&rt_skybatch_alpha, (int)vert_count);
+	rt_skybatch_solid.verts_count = (int)vert_count;
+	rt_skybatch_alpha.verts_count = (int)vert_count;
 
-			VectorScale (up, qj, temp);
-			VectorAdd (p.verts[0], temp, p.verts[1]);
+	const uint32_t packedTint = RT_PackColorToUint32_FromFloat01 (skyTint[0], skyTint[1], skyTint[2], 1.0f);
+	float          scroll_solid = (float)cl.time * 8.0f;
+	float          scroll_alpha = (float)cl.time * 16.0f;
+	scroll_solid -= (int)scroll_solid & ~127;
+	scroll_alpha -= (int)scroll_alpha & ~127;
 
-			VectorScale (right, qi, temp);
-			VectorAdd (p.verts[1], temp, p.verts[2]);
+	uint32_t idx = 0u;
+	for (int i = 0; i <= di; i++)
+	{
+		VectorScale (right, qi * (float)i, temp);
+		for (int j = 0; j <= dj; j++, idx++)
+		{
+			vec3_t pos, dir;
+			VectorScale (up, qj * (float)j, temp2);
+			VectorAdd (temp, temp2, dir);
+			VectorAdd (verts[0], dir, pos);
 
-			VectorAdd (p.verts[0], temp, p.verts[3]);
+			VectorSubtract (pos, r_origin, dir);
+			dir[2] *= 3.0f; // flatten the sphere
 
-			Sky_DrawFaceQuad (cbx, &p, alpha, skyTint);
+			const float len_sq = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
+			const float length = 6.0f * 63.0f / sqrtf (len_sq);
+			const float dx = dir[0] * length;
+			const float dy = dir[1] * length;
+
+			rt_skybatch_solid.verts[idx] = (QrVertex){
+				.position = {pos[0], pos[1], pos[2]},
+				.texCoord = {(scroll_solid + dx) * (1.0f / 128.0f), (scroll_solid + dy) * (1.0f / 128.0f)},
+				.packedColor = packedTint,
+			};
+			rt_skybatch_alpha.verts[idx] = (QrVertex){
+				.position = {pos[0], pos[1], pos[2]},
+				.texCoord = {(scroll_alpha + dx) * (1.0f / 128.0f), (scroll_alpha + dy) * (1.0f / 128.0f)},
+				.packedColor = packedTint,
+			};
 		}
 	}
 
+	Atomic_AddUInt32 (&rs_skypolys, quad_count);
+	Atomic_AddUInt32 (&rs_skypasses, quad_count);
 
 	for (int alphalayer = 0; alphalayer <= 1; alphalayer++)
 	{
@@ -1506,8 +1510,10 @@ void Sky_DrawFace (cb_context_t *cbx, int axis, float alpha, const float skyTint
 
 		QrRasterizedGeometryUploadInfo info = {
 			.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_SKY,
-			.vertexCount = alphalayer ? rt_skybatch_alpha.verts_count : rt_skybatch_solid.verts_count,
+			.vertexCount = vert_count,
 			.pVertices = alphalayer ? rt_skybatch_alpha.verts : rt_skybatch_solid.verts,
+			.indexCount = index_count,
+			.pIndices = rt_sky_grid_indices,
 			.transform = RT_TRANSFORM_IDENTITY,
 			.color = {1.0f, 1.0f, 1.0f, alpha},
 			.material = texture ? texture->rtmaterial : QR_NO_MATERIAL,

@@ -948,6 +948,13 @@ void Key_GetGrabbedInput (int *lastkey, int *lastchar)
 		*lastchar = key_inputgrab.lastchar;
 }
 
+static qboolean Key_HandleOverlayHotkeys (int key, qboolean down, qboolean repeat)
+{
+	if (down && !repeat && !key_inputgrab.active && RT_Stats_KeyEvent (key))
+		return true;
+	return PhotoCam_KeyEvent (key, down) || Observer_KeyEvent (key, down);
+}
+
 /*
 ===================
 Key_Event
@@ -989,10 +996,7 @@ void Key_Event (int key, qboolean down)
 
 	keydown[key] = down;
 
-	if (PhotoCam_KeyEvent (key, down))
-		return;
-
-	if (Observer_KeyEvent (key, down))
+	if (Key_HandleOverlayHotkeys (key, down, repeat))
 		return;
 
 	if (key_inputgrab.active)

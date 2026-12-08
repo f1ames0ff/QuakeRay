@@ -71,7 +71,13 @@ GENERATED_FILE_RE = re.compile(
 )
 
 AD_PAK_FILES = ("pak0.pak", "pak1.pak", "pak2.pak", "quake.rc")
-CANONICAL_AD_SAVES = ("qr_fuma_start.sav", "qr_ad_start.sav", "qr_gpu_heavy.sav", "qr_ad_swamp.sav")
+CANONICAL_AD_SAVES = (
+    "qr_fuma_start.sav",
+    "qr_ad_start.sav",
+    "qr_gpu_heavy.sav",
+    "qr_ad_swamp.sav",
+    "qr_ad_dpsdrop_1.sav",
+)
 AD_CONFIG_FILES = ("qray.materials.yaml", "qray.lights.yaml")
 
 KEYSYMS: dict[str, int] = {

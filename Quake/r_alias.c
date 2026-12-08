@@ -171,6 +171,15 @@ GetPoseVertices(const qmodel_t* m, const aliashdr_t* hdr, int pose1, int pose2, 
 
     memcpy(tempstorage, v_pose1, hdr->numverts_vbo * sizeof(QrVertex));
 
+    if (blend < FLT_EPSILON)
+    {
+        for (int i = 0; i < hdr->numverts_vbo; i++)
+            tempstorage[i].cluster = (uint32_t)cluster;
+
+        RT_Prof_End (RT_PROF_ALIAS_POSE, prof_pose);
+        return tempstorage;
+    }
+
     for (int i = 0; i < hdr->numverts_vbo; i++)
     {
         QrVertex* dst = &tempstorage[i];
@@ -562,6 +571,53 @@ static int RT_AliasEntityRigidPose (const entity_t *e, const aliashdr_t *hdr, co
 	                                 e->lerpstart, cl.time);
 }
 
+static void RT_AliasEmitModelLights (
+    const entity_t *e, aliashdr_t *paliashdr, gltexture_t *tx, int entuniqueid,
+    const lerpdata_t *lerpdata, float blend, const QrTransform *transform)
+{
+    qboolean dtal_qualifies = false;
+
+    RT_AddAliasEmissiveLights (e->model, tx, RT_GetAliasModelUniqueId (entuniqueid),
+                               GetModelVerticesForPose (e->model, paliashdr, lerpdata->pose1),
+                               GetModelVerticesForPose (e->model, paliashdr, lerpdata->pose2), blend,
+                               paliashdr->numverts_vbo, e->model->rtindices, paliashdr->numindexes,
+                               transform, &dtal_qualifies);
+
+    if (!dtal_qualifies && tx && tx->rthaslightcolor && tx->rtislight && RT_AllowFakeLights ())
+    {
+        rt_emitter_light_t light = {0};
+
+        light.name = tx->name;
+        light.uniqueID = RT_GetAliasModelUniqueId (entuniqueid);
+        light.kind = RT_LIGHT_KIND_MATERIAL;
+        VectorCopy (lerpdata->origin, light.position);
+        VectorCopy (tx->rtlightcolor, light.color);
+        light.intensity = CVAR_TO_FLOAT (rt_dlight_intensity);
+        light.radius = CVAR_TO_FLOAT (rt_dlight_radius);
+        light.modelSize = RT_AliasModelLightSize (paliashdr, lerpdata, e->model);
+        light.style = -1;
+
+        RT_LIGHT_Emit (&light);
+    }
+}
+
+static void RT_RecordAliasDrawChurn (
+    const entity_t *e, const aliashdr_t *paliashdr, const lerpdata_t *lerpdata,
+    float blend, qboolean isfirstperson, qboolean isviewer)
+{
+    if (!RT_Bench_Active () || isfirstperson || isviewer)
+        return;
+
+    RT_Bench_AddChurn (RT_CHURN_DYN_ALIAS_DRAWS, 1u);
+    RT_Bench_AddChurn (RT_CHURN_DYN_ALIAS_VERTS, (uint32_t)paliashdr->numverts_vbo);
+    if (lerpdata->pose1 == lerpdata->pose2 || blend == 0.0f)
+        RT_Bench_AddChurn (RT_CHURN_DYN_ALIAS_SINGLEPOSE, 1u);
+    if ((((e->effects >> 24) | e->model->flags) & EF_ROTATE) != 0)
+        RT_Bench_AddChurn (RT_CHURN_DYN_ALIAS_ROTATE, 1u);
+    if (paliashdr->poseverttype != PV_QUAKE1)
+        RT_Bench_AddChurn (RT_CHURN_DYN_ALIAS_MD3, 1u);
+}
+
 static void GL_DrawAliasFrame(
     cb_context_t* cbx, entity_t* e, aliashdr_t* paliashdr, lerpdata_t lerpdata, gltexture_t* tx, float entity_alpha,
     qboolean alphatest, int entuniqueid)
@@ -597,40 +653,20 @@ static void GL_DrawAliasFrame(
        churn the cluster lists every frame; a weapon that lights the room keeps its light_color
        and the dlight below. */
     const double prof_lights = RT_Prof_Begin ();
-    qboolean dtal_qualifies = false;
 
     R_AliasCaptureViewmodelMuzzle (isfirstperson, e->model, paliashdr, &transform);
 
     if (!isfirstperson)
-        RT_AddAliasEmissiveLights (e->model, tx, RT_GetAliasModelUniqueId (entuniqueid),
-                                   GetModelVerticesForPose (e->model, paliashdr, lerpdata.pose1),
-                                   GetModelVerticesForPose (e->model, paliashdr, lerpdata.pose2), blend,
-                                   paliashdr->numverts_vbo, e->model->rtindices, paliashdr->numindexes,
-                                   &transform, &dtal_qualifies);
+        RT_AliasEmitModelLights (e, paliashdr, tx, entuniqueid, &lerpdata, blend, &transform);
 
-    if (!dtal_qualifies && tx && tx->rthaslightcolor && tx->rtislight && RT_AllowFakeLights ())
-    {
-        rt_emitter_light_t light;
-
-        memset (&light, 0, sizeof (light));
-        light.name = tx->name;
-        light.uniqueID = RT_GetAliasModelUniqueId (entuniqueid);
-        light.kind = RT_LIGHT_KIND_MATERIAL;
-        VectorCopy (lerpdata.origin, light.position);
-        VectorCopy (tx->rtlightcolor, light.color);
-        light.intensity = CVAR_TO_FLOAT (rt_dlight_intensity);
-        light.radius = CVAR_TO_FLOAT (rt_dlight_radius);
-        light.modelSize = RT_AliasModelLightSize (paliashdr, &lerpdata, e->model);
-        light.style = -1;
-
-        RT_LIGHT_Emit (&light);
-    }
     RT_Prof_End (RT_PROF_ALIAS_LIGHTS, prof_lights);
 
 assert(
     (!isviewer && !isfirstperson) ||
     (isviewer && !isfirstperson) ||
     (!isviewer && isfirstperson));
+
+    RT_RecordAliasDrawChurn (e, paliashdr, &lerpdata, blend, isfirstperson, isviewer);
 
 if
 (rasterize)
@@ -764,7 +800,7 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 
 	blend = lerpdata.pose1 != lerpdata.pose2 ? lerpdata.blend : 0;
 	const int inst_pose = RT_AliasEntityRigidPose (e, paliashdr, &lerpdata);
-
+	RT_RecordAliasDrawChurn (e, paliashdr, &lerpdata, blend, isfirstperson, isviewer);
 	int cluster = RT_ResolvePointCluster (lerpdata.origin);
 	vertices = GetPoseVertices (e->model, paliashdr, lerpdata.pose1, lerpdata.pose2, blend, 0);
 	transform = RT_GetAliasModelTransform (paliashdr, &lerpdata, isfirstperson, e->model);
@@ -1135,11 +1171,62 @@ void R_DrawAliasModel_ShowTris(cb_context_t* cbx, entity_t* e)
 }
 
 #define RT_STATIC_ALIAS_MAX_GEOMS 4096
+#define RT_STATIC_ALIAS_SETTLE_FRAMES 30
+#define RT_STATIC_ALIAS_SETTLE_SECONDS 1.5
+#define RT_STATIC_ALIAS_EDICT_MIN_PROMOTE 16
+
+typedef struct
+{
+	const qmodel_t *model;
+	int             frame;
+	int             skinnum;
+	int             pose1;
+	byte            alpha;
+	int             effects;
+	vec3_t          origin;
+	vec3_t          angles;
+	double          settled_since;
+	uint32_t        vis_gen;
+	uint16_t        settled_frames;
+	int             geom_count;
+	qboolean        is_emissive;
+	qboolean        never_promote;
+	qboolean        promoted;
+	qboolean        eligible;
+} rt_alias_track_t;
 
 static uint32_t          rt_static_alias_generation = 1u;
 static int               rt_static_alias_num_statics = -1;
 static qboolean          rt_static_alias_drawentities = false;
 static qboolean          rt_static_alias_lightmap = false;
+static double            rt_static_alias_last_cl_time = 0.0;
+static uint32_t          rt_alias_vis_gen = 1u;
+static rt_alias_track_t *rt_alias_track = NULL;
+static int               rt_alias_track_cap = 0;
+static int               rt_alias_track_count = 0;
+
+static void RT_StaticAliasZeroTrackRange (rt_alias_track_t *tracks, int count)
+{
+	static const rt_alias_track_t empty_track = {0};
+
+	for (int i = 0; i < count; i++)
+		tracks[i] = empty_track;
+}
+
+static void RT_StaticAliasResetTracking (void)
+{
+	if (rt_alias_track && rt_alias_track_count > 0)
+	{
+		for (int i = 1; i < rt_alias_track_count && i < cl.num_entities; i++)
+		{
+			cl.entities[i].rt_static_alias_gen = 0u;
+			cl.entities[i].rt_static_alias_emissive = 0;
+		}
+		RT_StaticAliasZeroTrackRange (rt_alias_track, rt_alias_track_cap);
+	}
+	rt_alias_track_count = 0;
+	rt_static_alias_last_cl_time = 0.0;
+}
 
 void RT_StaticAliasClear (void)
 {
@@ -1165,7 +1252,27 @@ static qboolean RT_StaticAliasIsEntityValid (const entity_t *e)
 	return (((e->effects >> 24) | e->model->flags) & EF_ROTATE) == 0;
 }
 
-static gltexture_t *RT_StaticAliasFindStaticSkin (int unique_index, const aliashdr_t *hdr, int skinnum)
+static qboolean RT_StaticAliasIsLerpSettled (const entity_t *e, int posenum)
+{
+	if (e->lerpflags & (LERP_RESETANIM | LERP_RESETANIM2 | LERP_RESETMOVE))
+		return false;
+	if (r_lerpmodels.value && !(e->model->flags & MOD_NOLERP && r_lerpmodels.value != 2))
+	{
+		double dur = (e->lerpflags & LERP_FINISH) ? (e->lerpfinish - e->lerpstart) : 0.1;
+		if (e->currentpose != posenum || e->previouspose != posenum || cl.time < e->lerpstart + dur)
+			return false;
+	}
+	if (r_lerpmove.value && (e->lerpflags & LERP_MOVESTEP))
+	{
+		double dur = (e->lerpflags & LERP_FINISH) ? (e->lerpfinish - e->lerpstart) : 0.1;
+		if (cl.time < e->movelerpstart + dur)
+			return false;
+	}
+	return true;
+}
+
+static gltexture_t *RT_StaticAliasFindStaticSkin (
+	int unique_index, const aliashdr_t *hdr, int skinnum, qboolean allow_emissive, qboolean *out_is_emissive)
 {
 	int resolved_skin = (skinnum < 0 || skinnum >= hdr->numskins) ? 0 : skinnum;
 	gltexture_t *tx = hdr->gltextures[resolved_skin][0];
@@ -1181,36 +1288,237 @@ static gltexture_t *RT_StaticAliasFindStaticSkin (int unique_index, const aliash
 	rt_light_t    *light_ov = RT_LIGHT_FindEmitter (tx->name, unique_id);
 	if (tx->rtforcerasterize || (light_ov && light_ov->force_rasterize))
 		return NULL;
-	if (tx->rtislight || tx->rthaslightcolor || light_ov != NULL || RT_AliasTextureCanEmitLight (tx))
+
+	const qboolean is_emissive = tx->rtislight || tx->rthaslightcolor || light_ov != NULL || RT_AliasTextureCanEmitLight (tx);
+	if (!allow_emissive && is_emissive)
 		return NULL;
+
+	if (out_is_emissive)
+		*out_is_emissive = is_emissive;
 
 	return tx;
 }
 
-/* Extracts static properties for a map-static opaque, non-animated, non-emissive alias entity. */
-static qboolean RT_StaticAliasExtractProps (int unique_index, const entity_t *e, aliashdr_t **out_hdr,
-                                            int *out_pose1, gltexture_t **out_tx)
+typedef struct rt_static_alias_props_s
 {
-	if (!RT_StaticAliasIsEntityValid (e))
+	aliashdr_t  *hdr;
+	gltexture_t *tx;
+	int          pose1;
+	int          geom_count;
+	qboolean     is_emissive;
+} rt_static_alias_props_t;
+
+static qboolean RT_StaticAliasExtractEnhanced (
+	int unique_index, int skinnum, aliashdr_t *hdr, int posenum, rt_static_alias_props_t *out)
+{
+	int          geom_count = 0;
+	gltexture_t *first_tx = NULL;
+
+	for (aliashdr_t *surf = hdr; surf; surf = surf->nextsurface)
+	{
+		if (surf->numverts <= 0 || surf->numindices < 3)
+			return false;
+
+		qboolean     surf_emissive = false;
+		gltexture_t *stx = RT_StaticAliasFindStaticSkin (unique_index, surf, skinnum, false, &surf_emissive);
+		if (!stx)
+			return false;
+		if (!first_tx)
+			first_tx = stx;
+		geom_count++;
+	}
+
+	if (geom_count <= 0)
+		return false;
+
+	out->hdr = hdr;
+	out->tx = first_tx;
+	out->pose1 = posenum;
+	out->geom_count = geom_count;
+	out->is_emissive = false;
+	return true;
+}
+
+/* Extracts static-promotion properties for an opaque, non-animated alias entity (PV_QUAKE1 may emit lights; enhanced/MD3 must be non-emissive). */
+static qboolean RT_StaticAliasExtractProps (
+	int unique_index, const entity_t *e, qboolean check_lerp_settled, rt_static_alias_props_t *out)
+{
+	if (!RT_StaticAliasIsEntityValid (e) || !out)
 		return false;
 
 	aliashdr_t *hdr = (aliashdr_t *)Mod_Extradata (e->model);
-	if (!hdr || hdr->poseverttype != PV_QUAKE1 || hdr->numverts_vbo <= 0 || hdr->numindexes < 3)
+	if (!hdr || hdr->numverts_vbo <= 0)
 		return false;
 
-	int frame = e->frame;
+	const int frame = e->frame;
 	if (frame < 0 || frame >= hdr->numframes || hdr->frames[frame].numposes != 1)
 		return false;
 
-	int posenum = hdr->frames[frame].firstpose;
-	gltexture_t *tx = RT_StaticAliasFindStaticSkin (unique_index, hdr, e->skinnum);
+	const int posenum = hdr->frames[frame].firstpose;
+	if (check_lerp_settled && !RT_StaticAliasIsLerpSettled (e, posenum))
+		return false;
+
+	if (hdr->poseverttype != PV_QUAKE1)
+		return RT_StaticAliasExtractEnhanced (unique_index, e->skinnum, hdr, posenum, out);
+
+	if (hdr->numindexes < 3)
+		return false;
+
+	qboolean     is_emissive = false;
+	gltexture_t *tx = RT_StaticAliasFindStaticSkin (unique_index, hdr, e->skinnum, true, &is_emissive);
 	if (!tx)
 		return false;
 
-	*out_hdr = hdr;
-	*out_pose1 = posenum;
-	*out_tx = tx;
+	out->hdr = hdr;
+	out->tx = tx;
+	out->pose1 = posenum;
+	out->geom_count = 1;
+	out->is_emissive = is_emissive;
 	return true;
+}
+
+static void RT_StaticAliasEnsureTrackCapacity (int count)
+{
+	if (count <= rt_alias_track_cap)
+		return;
+
+	int new_cap = rt_alias_track_cap > 0 ? rt_alias_track_cap : 256;
+	while (new_cap < count)
+		new_cap *= 2;
+
+	rt_alias_track_t *grown = (rt_alias_track_t *)Mem_Realloc (rt_alias_track, sizeof (*rt_alias_track) * (size_t)new_cap);
+	if (!grown)
+		return;
+
+	RT_StaticAliasZeroTrackRange (grown + rt_alias_track_cap, new_cap - rt_alias_track_cap);
+	rt_alias_track = grown;
+	rt_alias_track_cap = new_cap;
+}
+
+static qboolean RT_StaticAliasTrackReady (const rt_alias_track_t *tr)
+{
+	if (tr->never_promote || !tr->eligible)
+		return false;
+	if (tr->settled_frames < RT_STATIC_ALIAS_SETTLE_FRAMES)
+		return false;
+	return (cl.time - tr->settled_since) >= RT_STATIC_ALIAS_SETTLE_SECONDS;
+}
+
+static qboolean RT_StaticAliasVec3Equal (const vec3_t a, const vec3_t b)
+{
+	return a[0] == b[0] && a[1] == b[1] && a[2] == b[2];
+}
+
+static qboolean RT_StaticAliasEntryUnchanged (const entity_t *e, const rt_alias_track_t *tr, int pose1)
+{
+	if (e->model != tr->model || e->frame != tr->frame || e->skinnum != tr->skinnum || pose1 != tr->pose1)
+		return false;
+	if (e->alpha != tr->alpha || e->effects != tr->effects)
+		return false;
+	return RT_StaticAliasVec3Equal (e->origin, tr->origin) && RT_StaticAliasVec3Equal (e->angles, tr->angles);
+}
+
+static qboolean RT_StaticAliasSyncTrackVisibility (void)
+{
+	if (cl.time < rt_static_alias_last_cl_time)
+		RT_StaticAliasResetTracking ();
+	rt_static_alias_last_cl_time = cl.time;
+
+	RT_StaticAliasEnsureTrackCapacity (cl.num_entities);
+	if (!rt_alias_track)
+		return false;
+
+	if (cl.num_entities > rt_alias_track_count)
+	{
+		const int clear_count = q_min (cl.num_entities, rt_alias_track_cap) - rt_alias_track_count;
+		if (clear_count > 0)
+			RT_StaticAliasZeroTrackRange (rt_alias_track + rt_alias_track_count, clear_count);
+		rt_alias_track_count = q_min (cl.num_entities, rt_alias_track_cap);
+	}
+
+	if (++rt_alias_vis_gen == 0u)
+	{
+		rt_alias_vis_gen = 1u;
+		for (int i = 0; i < rt_alias_track_count; i++)
+			rt_alias_track[i].vis_gen = 0u;
+	}
+
+	for (int k = 0; k < cl_numvisedicts; k++)
+	{
+		entity_t *ve = cl_visedicts[k];
+		if (ve >= cl.entities + 1 && ve < cl.entities + rt_alias_track_count)
+			rt_alias_track[ve - cl.entities].vis_gen = rt_alias_vis_gen;
+	}
+
+	return true;
+}
+
+static void RT_StaticAliasRecordTrackPose (
+	entity_t *e, rt_alias_track_t *tr, int pose1, qboolean is_emissive, int geom_count)
+{
+	tr->model = e->model;
+	tr->frame = e->frame;
+	tr->skinnum = e->skinnum;
+	tr->pose1 = pose1;
+	tr->alpha = e->alpha;
+	tr->effects = e->effects;
+	tr->is_emissive = is_emissive;
+	tr->geom_count = geom_count;
+	VectorCopy (e->origin, tr->origin);
+	VectorCopy (e->angles, tr->angles);
+	tr->settled_since = cl.time;
+	tr->settled_frames = 1u;
+}
+
+static void RT_StaticAliasUpdateTrackEntry (int idx, qboolean *out_demoted, int *out_ready)
+{
+	entity_t         *e = &cl.entities[idx];
+	rt_alias_track_t *tr = &rt_alias_track[idx];
+
+	const qboolean skip_edict = (idx == cl.viewentity || idx <= cl.maxclients);
+	const qboolean in_vis = (!skip_edict && tr->vis_gen == rt_alias_vis_gen);
+
+	rt_static_alias_props_t props = {0};
+	const qboolean          eligible =
+		in_vis && RT_StaticAliasExtractProps (cl.num_statics + idx, e, true, &props);
+
+	if (tr->promoted)
+	{
+		if (!eligible || !RT_StaticAliasEntryUnchanged (e, tr, props.pose1))
+		{
+			tr->promoted = false;
+			tr->eligible = false;
+			tr->never_promote = true;
+			tr->settled_frames = 0u;
+			tr->model = NULL;
+			e->rt_static_alias_gen = 0u;
+			e->rt_static_alias_emissive = 0;
+			*out_demoted = true;
+		}
+		return;
+	}
+
+	tr->eligible = eligible;
+	if (tr->never_promote || !eligible)
+	{
+		tr->settled_frames = 0u;
+		tr->model = NULL;
+		return;
+	}
+
+	if (RT_StaticAliasEntryUnchanged (e, tr, props.pose1))
+	{
+		tr->is_emissive = props.is_emissive;
+		tr->geom_count = props.geom_count;
+		if (tr->settled_frames < 255u)
+			tr->settled_frames++;
+		if (RT_StaticAliasTrackReady (tr))
+			(*out_ready)++;
+	}
+	else
+	{
+		RT_StaticAliasRecordTrackPose (e, tr, props.pose1, props.is_emissive, props.geom_count);
+	}
 }
 
 qboolean RT_StaticAliasNeedsSubmit (void)
@@ -1239,15 +1547,49 @@ static void RT_StaticAliasPrepareStatics (int *io_covered)
 
 	for (int i = 0; i < cl.num_statics && *io_covered < RT_STATIC_ALIAS_MAX_GEOMS; i++)
 	{
-		entity_t    *e = cl.static_entities[i];
-		aliashdr_t  *hdr = NULL;
-		gltexture_t *tx = NULL;
-		int          pose1 = 0;
-		if (!RT_StaticAliasExtractProps (i, e, &hdr, &pose1, &tx))
+		entity_t               *e = cl.static_entities[i];
+		rt_static_alias_props_t props = {0};
+		if (!RT_StaticAliasExtractProps (i, e, false, &props))
+			continue;
+		if (*io_covered + props.geom_count > RT_STATIC_ALIAS_MAX_GEOMS)
 			continue;
 
 		e->rt_static_alias_gen = rt_static_alias_generation;
-		(*io_covered)++;
+		e->rt_static_alias_emissive = props.is_emissive ? 1 : 0;
+		*io_covered += props.geom_count;
+	}
+}
+
+static void RT_StaticAliasPromoteEdicts (int *io_covered)
+{
+	if (!rt_alias_track || !cl.entities)
+		return;
+
+	const int limit = q_min (rt_alias_track_count, cl.num_entities);
+	int       edict_ready = 0;
+
+	for (int i = 1; i < limit; i++)
+	{
+		if (RT_StaticAliasTrackReady (&rt_alias_track[i]))
+			edict_ready++;
+	}
+
+	if (edict_ready < RT_STATIC_ALIAS_EDICT_MIN_PROMOTE)
+		return;
+
+	for (int i = 1; i < limit && *io_covered < RT_STATIC_ALIAS_MAX_GEOMS; i++)
+	{
+		rt_alias_track_t *tr = &rt_alias_track[i];
+		if (!RT_StaticAliasTrackReady (tr))
+			continue;
+		const int geom_count = tr->geom_count > 0 ? tr->geom_count : 1;
+		if (*io_covered + geom_count > RT_STATIC_ALIAS_MAX_GEOMS)
+			continue;
+
+		cl.entities[i].rt_static_alias_gen = rt_static_alias_generation;
+		cl.entities[i].rt_static_alias_emissive = tr->is_emissive ? 1 : 0;
+		tr->promoted = true;
+		*io_covered += geom_count;
 	}
 }
 
@@ -1259,6 +1601,21 @@ void RT_StaticAliasPrepare (void)
 	rt_static_alias_num_statics = cl.num_statics;
 	rt_static_alias_drawentities = CVAR_TO_BOOL (r_drawentities);
 	rt_static_alias_lightmap = r_lightmap_cheatsafe;
+
+	for (int i = 0; i < rt_alias_track_count; i++)
+		rt_alias_track[i].promoted = false;
+	if (cl.static_entities)
+	{
+		for (int i = 0; i < cl.num_statics; i++)
+			if (cl.static_entities[i])
+				cl.static_entities[i]->rt_static_alias_emissive = 0;
+	}
+	if (cl.entities)
+	{
+		const int limit = q_min (rt_alias_track_count, cl.num_entities);
+		for (int i = 1; i < limit; i++)
+			cl.entities[i].rt_static_alias_emissive = 0;
+	}
 
 	if (!CVAR_TO_BOOL (rt_alias_persistent) || !rt_static_alias_drawentities || rt_static_alias_lightmap)
 		return;
@@ -1284,61 +1641,130 @@ static uint32_t RT_StaticAliasUploadFlags (const gltexture_t *tx, qboolean is_gl
 	return flags;
 }
 
-static void RT_StaticAliasUploadOne (entity_t *e, int unique_index)
+typedef struct rt_static_alias_surf_s
 {
-	aliashdr_t  *hdr = NULL;
-	gltexture_t *tx = NULL;
-	int          pose1 = 0;
-	if (!RT_StaticAliasExtractProps (unique_index, e, &hdr, &pose1, &tx))
-		return;
+	const entity_t    *e;
+	gltexture_t       *tx;
+	uint64_t           unique_id;
+	uint32_t           vertex_count;
+	const QrVertex    *vertices;
+	uint32_t           index_count;
+	const uint32_t    *indices;
+	const QrTransform *transform;
+	int                cluster;
+} rt_static_alias_surf_t;
 
-	const uint64_t unique_id = RT_GetAliasModelUniqueId (unique_index);
-	const qboolean alphatest = !!(e->model->flags & MF_HOLEY) || tx->rtalphatest;
-	const qboolean is_glass = tx->rtglass;
-
-	lerpdata_t lerpdata = {0};
-	lerpdata.pose1 = (short)pose1;
-	lerpdata.pose2 = (short)pose1;
-	VectorCopy (e->origin, lerpdata.origin);
-	VectorCopy (e->angles, lerpdata.angles);
-
-	const int         cluster = RT_ResolvePointCluster (e->origin);
-	const QrTransform transform = RT_GetAliasModelTransform (hdr, &lerpdata, false, e->model);
-	const QrVertex   *vertices = GetModelVerticesForPose (e->model, hdr, pose1);
+static void RT_StaticAliasUploadSurface (const rt_static_alias_surf_t *s)
+{
+	const qboolean alphatest = !!(s->e->model->flags & MF_HOLEY) || s->tx->rtalphatest;
+	const qboolean is_glass = s->tx->rtglass;
 
 	QrGeometryUploadInfo info = {
-		.uniqueID = unique_id,
-		.flags = RT_StaticAliasUploadFlags (tx, is_glass, alphatest),
+		.uniqueID = s->unique_id,
+		.flags = RT_StaticAliasUploadFlags (s->tx, is_glass, alphatest),
 		.geomType = QR_GEOMETRY_TYPE_STATIC,
-		.passThroughType = RT_AliasResolvePassThrough (false, is_glass, tx->rtwater, alphatest),
+		.passThroughType = RT_AliasResolvePassThrough (false, is_glass, s->tx->rtwater, alphatest),
 		.visibilityType = QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
-		.vertexCount = hdr->numverts_vbo,
-		.pVertices = vertices,
-		.indexCount = hdr->numindexes,
-		.pIndices = e->model->rtindices,
+		.vertexCount = s->vertex_count,
+		.pVertices = s->vertices,
+		.indexCount = s->index_count,
+		.pIndices = s->indices,
 		.layerColors = {RT_COLOR_WHITE},
 		.layerBlendingTypes = {QR_GEOMETRY_MATERIAL_BLEND_TYPE_OPAQUE},
-		.texCoordScale = {tx->rtuvscale[0], tx->rtuvscale[1]},
-		.texCoordOffset = {tx->rtuvoffset[0], tx->rtuvoffset[1]},
-		.geomMaterial = {tx->rtmaterial, is_glass ? tx->rtoverlaymaterial : QR_NO_MATERIAL},
+		.texCoordScale = {s->tx->rtuvscale[0], s->tx->rtuvscale[1]},
+		.texCoordOffset = {s->tx->rtuvoffset[0], s->tx->rtuvoffset[1]},
+		.geomMaterial = {s->tx->rtmaterial, is_glass ? s->tx->rtoverlaymaterial : QR_NO_MATERIAL},
 		.defaultRoughness = CVAR_TO_FLOAT (rt_model_rough),
 		.defaultMetallicity = CVAR_TO_FLOAT (rt_model_metal),
 		.defaultEmission = 0,
-		.transform = transform,
-		.clusterOverride = RT_AliasClusterOverride (cluster),
+		.transform = *s->transform,
+		.clusterOverride = RT_AliasClusterOverride (s->cluster),
 	};
 
 	if (is_glass)
 	{
-		VectorCopy (tx->rtglasscolor, info.layerColors[1].data);
-		info.layerColors[2].data[0] = tx->rtglassior;
-		info.layerColors[2].data[1] = tx->rtglassthickness;
+		VectorCopy (s->tx->rtglasscolor, info.layerColors[1].data);
+		info.layerColors[2].data[0] = s->tx->rtglassior;
+		info.layerColors[2].data[1] = s->tx->rtglassthickness;
 	}
 
-	TexMgr_FillSubsurfaceUpload (tx, &info);
+	TexMgr_FillSubsurfaceUpload (s->tx, &info);
 
 	QrResult r = qrUploadGeometry (vulkan_globals.instance, &info);
 	QR_CHECK (r);
+}
+
+static void RT_StaticAliasUploadOne (entity_t *e, int unique_index)
+{
+	rt_static_alias_props_t props = {0};
+	if (!RT_StaticAliasExtractProps (unique_index, e, false, &props))
+		return;
+
+	const uint64_t unique_id = RT_GetAliasModelUniqueId (unique_index);
+
+	lerpdata_t lerpdata = {0};
+	lerpdata.pose1 = (short)props.pose1;
+	lerpdata.pose2 = (short)props.pose1;
+	VectorCopy (e->origin, lerpdata.origin);
+	VectorCopy (e->angles, lerpdata.angles);
+
+	const int         cluster = RT_ResolvePointCluster (e->origin);
+	const QrTransform transform = RT_GetAliasModelTransform (props.hdr, &lerpdata, false, e->model);
+	const QrVertex   *vertices = GetModelVerticesForPose (e->model, props.hdr, props.pose1);
+
+	if (props.hdr->poseverttype == PV_QUAKE1)
+	{
+		const rt_static_alias_surf_t surf_upload = {
+			.e = e, .tx = props.tx, .unique_id = unique_id,
+			.vertex_count = (uint32_t)props.hdr->numverts_vbo, .vertices = vertices,
+			.index_count = (uint32_t)props.hdr->numindexes, .indices = e->model->rtindices,
+			.transform = &transform, .cluster = cluster,
+		};
+		RT_StaticAliasUploadSurface (&surf_upload);
+		return;
+	}
+
+	uint32_t surface_index = 0;
+	for (aliashdr_t *surf = props.hdr; surf; surf = surf->nextsurface, ++surface_index)
+	{
+		const int    resolved_skin = (e->skinnum < 0 || e->skinnum >= surf->numskins) ? 0 : e->skinnum;
+		gltexture_t *stx = surf->gltextures[resolved_skin][0];
+		if (!stx)
+			continue;
+
+		const rt_static_alias_surf_t surf_upload = {
+			.e = e, .tx = stx, .unique_id = unique_id | ((uint64_t)surface_index << 32),
+			.vertex_count = (uint32_t)surf->numverts, .vertices = vertices + surf->firstvertex_vbo,
+			.index_count = (uint32_t)surf->numindices, .indices = e->model->rtindices + surf->firstindex,
+			.transform = &transform, .cluster = cluster,
+		};
+		RT_StaticAliasUploadSurface (&surf_upload);
+	}
+}
+
+void RT_StaticAliasEmitLights (entity_t *e, int entuniqueid)
+{
+	if (!e || !e->model || !e->rt_static_alias_emissive)
+		return;
+
+	rt_static_alias_props_t props = {0};
+	if (!RT_StaticAliasExtractProps (entuniqueid, e, false, &props))
+		return;
+	if (!props.is_emissive || props.hdr->poseverttype != PV_QUAKE1)
+		return;
+
+	lerpdata_t lerpdata = {0};
+	lerpdata.pose1 = (short)props.pose1;
+	lerpdata.pose2 = (short)props.pose1;
+	VectorCopy (e->origin, lerpdata.origin);
+	VectorCopy (e->angles, lerpdata.angles);
+
+	const QrTransform transform = RT_GetAliasModelTransform (props.hdr, &lerpdata, false, e->model);
+	const double      prof_lights = RT_Prof_Begin ();
+
+	RT_AliasEmitModelLights (e, props.hdr, props.tx, entuniqueid, &lerpdata, 0.0f, &transform);
+
+	RT_Prof_End (RT_PROF_ALIAS_LIGHTS, prof_lights);
 }
 
 void RT_StaticAliasUpload (void)

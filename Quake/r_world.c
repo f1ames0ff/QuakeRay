@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_dtal_lod.h"
 #include "rt_lights.h"
 #include "rt_light_volume_local.h"
+#include "rt_phase12_helpers.h"
 #include "gl_heap.h"
 
 extern cvar_t r_oldskyleaf;
@@ -144,6 +145,14 @@ static gltexture_t      *rt_wldlights_emissive_tex[MAX_WORLDLIGHTS_COUNT];
 /* The map's lights as handed to the renderer, and the center each one is placed by. */
 static QrTexturedAreaLightUploadInfo rt_wldlights_emissive_upload[MAX_WORLDLIGHTS_COUNT];
 static vec3_t                        rt_wldlights_emissive_center[MAX_WORLDLIGHTS_COUNT];
+static int                           rt_wldlights_dynamic_idx[MAX_WORLDLIGHTS_COUNT];
+static int                           rt_wldlights_dynamic_count = 0;
+static qboolean                      rt_wldlights_upload_baked = false;
+static float                         rt_wldlights_baked_emis_intensity = -1.0f;
+static float                         rt_wldlights_baked_global_mult = -1.0f;
+static float                         rt_wldlights_baked_brightness = -1.0f;
+static qboolean                      rt_wldlights_baked_light_styles = false;
+static vec3_t                        rt_wldlights_baked_light_color = { -1.0f, -1.0f, -1.0f };
 
 /* Whether a style of a stored light is accepted by the reach test of RT_SurfaceLightStyleScale.
    The answer only changes with the light list itself or with the reach cvar, never per frame:
@@ -913,6 +922,8 @@ typedef struct rt_uploadsurf_state_t
 	gltexture_t *diffuse_tex;
 	gltexture_t *light_tex;
 	gltexture_t *lightmap_tex;
+	QrTransform  transform;
+	qboolean     has_transform;
 	qboolean     alpha_test;
 	qboolean     alpha_transmission;
 	float        alpha;
@@ -922,6 +933,10 @@ typedef struct rt_uploadsurf_state_t
 	qboolean     is_acid;
 	qboolean     is_teleport;
 	qboolean     is_animated;
+	qboolean     has_light_styles;
+	qboolean     emission_ray_only;
+	qboolean     may_emit_light;
+	qboolean     has_precomputed_flags;
 } rt_uploadsurf_state_t;
 
 static void RT_EmitEmissiveWireTriangle (const QrFloat3D *p0, const QrFloat3D *p1, const QrFloat3D *p2)
@@ -984,7 +999,7 @@ typedef struct
 	qboolean          set;
 } rt_surfacepackent_entry_t;
 
-#define RT_SURFACEPACK_ENT_SIZE 512
+#define RT_SURFACEPACK_ENT_SIZE 2048
 
 typedef struct
 {
@@ -1134,6 +1149,12 @@ static uint32_t RT_PackSurfaceLightStyles (const rt_uploadsurf_state_t *s, const
 	return packed;
 }
 
+#define RT_STATIC_BRUSH_MAX_GEOMS 512
+#define RT_STATIC_BRUSH_MAX_VERTS 262144
+
+static qboolean RT_BrushSurfaceCanEmitLight (const msurface_t *surf);
+static void     RT_AddEmissiveLight (const rt_uploadsurf_state_t *s);
+
 typedef struct rt_movable_model_s
 {
 	struct rt_movable_model_s *next;
@@ -1142,14 +1163,33 @@ typedef struct rt_movable_model_s
 	int                        numBatches;
 	int                        maxBatches;
 	uint64_t                  *batchUniqueIDs;
+	msurface_t               **emissiveSurfs;
+	int                        numEmissiveSurfs;
 	vec3_t                     lastOrigin;
 	vec3_t                     lastAngles;
 	QrTransform                lastTransform;
 	qboolean                   hidden;
 } rt_movable_model_t;
 
-static rt_movable_model_t *rt_movable_models;
+typedef struct rt_static_brush_entry_s
+{
+	entity_t    *ent;
+	msurface_t **emissiveSurfs;
+	int          numEmissiveSurfs;
+} rt_static_brush_entry_t;
+
+static rt_movable_model_t      *rt_movable_models;
 static THREAD_LOCAL rt_movable_model_t *rt_movable_upload_entry;
+static rt_static_brush_entry_t *rt_static_brushes;
+static int                      rt_static_brush_count;
+static int                      rt_static_brush_cap;
+static uint32_t                 rt_static_brush_generation = 1u;
+static int                      rt_static_brush_num_statics = -1;
+static qboolean                 rt_static_brush_drawentities = false;
+static qboolean                 rt_static_brush_lightmap = false;
+static THREAD_LOCAL qboolean    rt_static_brush_upload_active;
+static int                      rt_static_brush_uploaded_batches;
+static int                      rt_static_brush_uploaded_verts;
 
 static qboolean RT_StaticMovableEligible (const qmodel_t *model, const entity_t *owner)
 {
@@ -1173,6 +1213,42 @@ static qboolean RT_StaticMovableEligible (const qmodel_t *model, const entity_t 
 	return true;
 }
 
+static void RT_CollectBrushModelEmissiveSurfs (const qmodel_t *model, msurface_t ***out_surfs, int *out_count)
+{
+	if (*out_surfs != NULL)
+	{
+		Mem_Free ((void *) *out_surfs);
+		*out_surfs = NULL;
+	}
+	*out_count = 0;
+
+	if (model == NULL || model->nummodelsurfaces <= 0)
+		return;
+
+	int count = 0;
+	for (int i = 0; i < model->nummodelsurfaces; i++)
+	{
+		const msurface_t *surf = &model->surfaces[model->firstmodelsurface + i];
+		if (RT_BrushSurfaceCanEmitLight (surf))
+			count++;
+	}
+
+	if (count <= 0)
+		return;
+
+	msurface_t **list = (msurface_t **)Mem_Alloc (sizeof (uintptr_t) * (size_t)count);
+	int          cursor = 0;
+	for (int i = 0; i < model->nummodelsurfaces; i++)
+	{
+		msurface_t *surf = &model->surfaces[model->firstmodelsurface + i];
+		if (RT_BrushSurfaceCanEmitLight (surf))
+			list[cursor++] = surf;
+	}
+
+	*out_surfs = list;
+	*out_count = cursor;
+}
+
 void RT_StaticMovableClear (void)
 {
 	extern qmodel_t mod_known[];
@@ -1189,6 +1265,8 @@ void RT_StaticMovableClear (void)
 
 		if (entry->batchUniqueIDs != NULL)
 			Mem_Free (entry->batchUniqueIDs);
+		if (entry->emissiveSurfs != NULL)
+			Mem_Free ((void *) entry->emissiveSurfs);
 
 		Mem_Free (entry);
 		entry = next;
@@ -1196,6 +1274,73 @@ void RT_StaticMovableClear (void)
 
 	rt_movable_models = NULL;
 	rt_movable_upload_entry = NULL;
+
+	if (rt_static_brushes != NULL)
+	{
+		for (int i = 0; i < rt_static_brush_count; i++)
+		{
+			if (rt_static_brushes[i].ent != NULL)
+			{
+				rt_static_brushes[i].ent->rt_static_brush_gen = 0u;
+				rt_static_brushes[i].ent->rt_static_brush_entry = 0;
+				rt_static_brushes[i].ent->rt_static_brush_emissive = 0;
+			}
+			if (rt_static_brushes[i].emissiveSurfs != NULL)
+				Mem_Free ((void *) rt_static_brushes[i].emissiveSurfs);
+		}
+		Mem_Free (rt_static_brushes);
+		rt_static_brushes = NULL;
+	}
+
+	rt_static_brush_count = 0;
+	rt_static_brush_cap = 0;
+	if (++rt_static_brush_generation == 0u)
+		rt_static_brush_generation = 1u;
+	rt_static_brush_num_statics = -1;
+	rt_static_brush_upload_active = false;
+}
+
+qboolean RT_StaticBrushNeedsSubmit (void)
+{
+	if (!CVAR_TO_BOOL (rt_brush_persistent))
+		return false;
+
+	const qboolean drawentities = CVAR_TO_BOOL (r_drawentities);
+	return cl.num_statics != rt_static_brush_num_statics ||
+	       drawentities != rt_static_brush_drawentities ||
+	       r_lightmap_cheatsafe != rt_static_brush_lightmap;
+}
+
+static void RT_StaticBrushPrepareEntities (void)
+{
+	if (!rt_static_brush_drawentities || rt_static_brush_lightmap ||
+	    cl.static_entities == NULL || cl.num_statics <= 0)
+		return;
+
+	for (int i = 0; i < cl.num_statics; i++)
+	{
+		entity_t *e = cl.static_entities[i];
+		if (e == NULL || e->model == NULL || e->model == cl.worldmodel || e->model->rt_movable != NULL)
+			continue;
+		if (!RT_StaticMovableEligible (e->model, e))
+			continue;
+
+		if (rt_static_brush_count == rt_static_brush_cap)
+		{
+			const int new_cap = rt_static_brush_cap > 0 ? rt_static_brush_cap * 2 : 64;
+			rt_static_brush_entry_t *grown =
+				(rt_static_brush_entry_t *)Mem_Realloc (
+					(void *)rt_static_brushes, sizeof (rt_static_brush_entry_t) * (size_t)new_cap);
+			if (grown == NULL)
+				break;
+			rt_static_brushes = grown;
+			rt_static_brush_cap = new_cap;
+		}
+
+		rt_static_brush_entry_t *sb = &rt_static_brushes[rt_static_brush_count++];
+		*sb = (rt_static_brush_entry_t){0};
+		sb->ent = e;
+	}
 }
 
 void RT_StaticMovablePrepare (void)
@@ -1207,6 +1352,10 @@ void RT_StaticMovablePrepare (void)
 
 	if (!CVAR_TO_BOOL (rt_brush_persistent))
 		return;
+
+	rt_static_brush_num_statics = cl.num_statics;
+	rt_static_brush_drawentities = CVAR_TO_BOOL (r_drawentities);
+	rt_static_brush_lightmap = r_lightmap_cheatsafe;
 
 	for (int m = 0; m < mod_numknown; m++)
 	{
@@ -1246,6 +1395,8 @@ void RT_StaticMovablePrepare (void)
 		rt_movable_models = entry;
 		model->rt_movable = entry;
 	}
+
+	RT_StaticBrushPrepareEntities ();
 }
 
 static void RT_StaticMovableRecordBatch (uint64_t uniqueID)
@@ -1262,6 +1413,45 @@ static void RT_StaticMovableRecordBatch (uint64_t uniqueID)
 	}
 
 	entry->batchUniqueIDs[entry->numBatches++] = uniqueID;
+}
+
+static void RT_StaticBrushUploadEntities (cb_context_t *cbx)
+{
+	rt_static_brush_uploaded_batches = 0;
+	rt_static_brush_uploaded_verts = 0;
+
+	if (!CVAR_TO_BOOL (rt_brush_persistent) || !rt_static_brush_drawentities || rt_static_brush_lightmap)
+		return;
+
+	for (int i = 0; i < rt_static_brush_count; i++)
+	{
+		rt_static_brush_entry_t *sb = &rt_static_brushes[i];
+		entity_t                *owner = sb->ent;
+
+		if (owner == NULL || owner->model == NULL || !RT_StaticMovableEligible (owner->model, owner))
+			continue;
+
+		int model_verts = 0;
+		for (int s = 0; s < owner->model->nummodelsurfaces; s++)
+			model_verts += owner->model->surfaces[owner->model->firstmodelsurface + s].numedges;
+
+		if (rt_static_brush_uploaded_batches + owner->model->nummodelsurfaces > RT_STATIC_BRUSH_MAX_GEOMS ||
+		    rt_static_brush_uploaded_verts + model_verts > RT_STATIC_BRUSH_MAX_VERTS)
+			continue;
+
+		rt_static_brush_upload_active = true;
+		R_ClearTextureChains (owner->model, chain_model_0);
+		for (int s = 0; s < owner->model->nummodelsurfaces; s++)
+			R_ChainSurface (&owner->model->surfaces[owner->model->firstmodelsurface + s], chain_model_0);
+
+		R_DrawTextureChains (cbx, owner->model, owner, chain_model_0, RT_GetEntityUniqueId (owner));
+		rt_static_brush_upload_active = false;
+
+		RT_CollectBrushModelEmissiveSurfs (owner->model, &sb->emissiveSurfs, &sb->numEmissiveSurfs);
+		owner->rt_static_brush_gen = rt_static_brush_generation;
+		owner->rt_static_brush_entry = i + 1;
+		owner->rt_static_brush_emissive = sb->numEmissiveSurfs > 0 ? 1 : 0;
+	}
 }
 
 void RT_StaticMovableUpload (cb_context_t *cbx)
@@ -1291,24 +1481,143 @@ void RT_StaticMovableUpload (cb_context_t *cbx)
 			R_ChainSurface (&entry->model->surfaces[entry->model->firstmodelsurface + i], chain_model_0);
 
 		R_DrawTextureChains (cbx, entry->model, owner, chain_model_0, RT_GetEntityUniqueId (owner));
+		RT_CollectBrushModelEmissiveSurfs (entry->model, &entry->emissiveSurfs, &entry->numEmissiveSurfs);
 
 		rt_movable_upload_entry = NULL;
 	}
+
+	RT_StaticBrushUploadEntities (cbx);
+}
+
+qboolean RT_StaticMovableCoversEntity (const entity_t *e)
+{
+	const rt_movable_model_t *entry;
+
+	if (rt_movable_upload_entry != NULL || rt_static_brush_upload_active)
+		return false;
+
+	if (e == NULL || e->model == NULL || e->model == cl.worldmodel || e->model->type != mod_brush)
+		return false;
+
+	entry = e->model->rt_movable;
+	if (entry == NULL || entry->numBatches == 0)
+		return false;
+
+	if (ENTALPHA_DECODE (e->alpha) < 1.0f)
+		return false;
+
+	if (entry->ownerIndex <= 0 || entry->ownerIndex >= cl.num_entities)
+		return false;
+
+	return &cl.entities[entry->ownerIndex] == e;
+}
+
+qboolean RT_StaticBrushCoversEntity (const entity_t *e)
+{
+	if (rt_movable_upload_entry != NULL || rt_static_brush_upload_active)
+		return false;
+
+	if (e == NULL || e->model == NULL || e->model == cl.worldmodel || e->model->type != mod_brush)
+		return false;
+
+	if (e->rt_static_brush_gen == 0u || e->rt_static_brush_gen != rt_static_brush_generation)
+		return false;
+
+	if (!CVAR_TO_BOOL (rt_brush_persistent) || ENTALPHA_DECODE (e->alpha) < 1.0f)
+		return false;
+
+	return e->rt_static_brush_entry > 0 && e->rt_static_brush_entry <= rt_static_brush_count &&
+	       rt_static_brushes[e->rt_static_brush_entry - 1].ent == e;
+}
+
+static void RT_EmitBrushEmissiveSurfs (
+	entity_t *e, int entuniqueid, msurface_t *const *surfs, int num_surfs, qmodel_t *model)
+{
+	if (num_surfs <= 0 || surfs == NULL)
+		return;
+
+	const QrTransform transf = RT_GetBrushModelMatrix (e);
+	const float       entalpha = ENTALPHA_DECODE (e->alpha);
+	const int         ent_frame = e->frame;
+	const double      prof_lights = RT_Prof_Begin ();
+
+	for (int i = 0; i < num_surfs; i++)
+	{
+		msurface_t  *s = surfs[i];
+		texture_t   *t = s->texinfo->texture;
+		gltexture_t *diffuse_tex = R_TextureAnimation (t, ent_frame)->gltexture;
+		gltexture_t *light_tex = RT_CanonicalLightTex (t, ent_frame);
+
+		rt_uploadsurf_state_t st = {
+			.entuniqueid = entuniqueid,
+			.ent = e,
+			.model = model,
+			.surf = s,
+			.diffuse_tex = diffuse_tex,
+			.light_tex = light_tex,
+			.transform = transf,
+			.has_transform = true,
+			.alpha = entalpha,
+		};
+
+		RT_AddEmissiveLight (&st);
+	}
+
+	if (prof_lights != 0.0)
+		Atomic_AddUInt32 (&rs_covered_emissive_us, (uint32_t)((Sys_DoubleTime () - prof_lights) * 1e6));
+
+	RT_Prof_End (RT_PROF_BRUSH_LIGHTS, prof_lights);
+}
+
+qboolean RT_StaticMovableTryFastDraw (entity_t *e, int entuniqueid)
+{
+	if (rt_light_report_filter.string[0] != '\0' || !RT_StaticMovableCoversEntity (e))
+		return false;
+
+	const rt_movable_model_t *entry = e->model->rt_movable;
+	const uint32_t            num_surfs = (uint32_t)e->model->nummodelsurfaces;
+
+	Atomic_AddUInt32 (&rs_brushpolys, num_surfs);
+	Atomic_AddUInt32 (&rs_covered_surfaces, num_surfs);
+	Atomic_AddUInt32 (&rs_covered_models, 1u);
+
+	RT_EmitBrushEmissiveSurfs (e, entuniqueid, entry->emissiveSurfs, entry->numEmissiveSurfs, e->model);
+	return true;
+}
+
+qboolean RT_StaticBrushTryFastDraw (entity_t *e, int entuniqueid)
+{
+	if (rt_light_report_filter.string[0] != '\0' || !RT_StaticBrushCoversEntity (e))
+		return false;
+
+	const rt_static_brush_entry_t *sb = &rt_static_brushes[e->rt_static_brush_entry - 1];
+	const uint32_t                 num_surfs = (uint32_t)e->model->nummodelsurfaces;
+
+	Atomic_AddUInt32 (&rs_brushpolys, num_surfs);
+	Atomic_AddUInt32 (&rs_covered_surfaces, num_surfs);
+	Atomic_AddUInt32 (&rs_covered_models, 1u);
+
+	RT_EmitBrushEmissiveSurfs (e, entuniqueid, sb->emissiveSurfs, sb->numEmissiveSurfs, e->model);
+	return true;
+}
+
+qboolean RT_StaticBrushOrMovableFastSkipNoEmissive (entity_t *e)
+{
+	if (rt_light_report_filter.string[0] != '\0' || CVAR_TO_BOOL (rt_enable_pvs))
+		return false;
+
+	if (RT_StaticMovableCoversEntity (e))
+		return e->model->rt_movable->numEmissiveSurfs == 0;
+
+	if (RT_StaticBrushCoversEntity (e))
+		return e->rt_static_brush_emissive == 0;
+
+	return false;
 }
 
 static qboolean RT_StaticMovableCovers (const rt_uploadsurf_state_t *s)
 {
-	const rt_movable_model_t *entry;
-
-	if (rt_movable_upload_entry != NULL)
-		return false;
-
-	if (s->model == NULL || s->model == cl.worldmodel || s->model->type != mod_brush)
-		return false;
-
-	entry = s->model->rt_movable;
-
-	if (entry == NULL || entry->numBatches == 0)
+	if (rt_movable_upload_entry != NULL || rt_static_brush_upload_active)
 		return false;
 
 	if (s->is_warp || s->is_teleport || s->alpha < 1.0f)
@@ -1317,10 +1626,7 @@ static qboolean RT_StaticMovableCovers (const rt_uploadsurf_state_t *s)
 	if (s->surf->texinfo->texture->anim_total != 0)
 		return false;
 
-	if (entry->ownerIndex <= 0 || entry->ownerIndex >= cl.num_entities)
-		return false;
-
-	return &cl.entities[entry->ownerIndex] == s->ent;
+	return RT_StaticMovableCoversEntity (s->ent) || RT_StaticBrushCoversEntity (s->ent);
 }
 
 static void RT_StaticMovableApplyTransform (const rt_movable_model_t *entry, const QrTransform *transform)
@@ -1409,6 +1715,47 @@ static qboolean RT_IsStaticBatchGeometry (const rt_uploadsurf_state_t *s)
 	       RT_IsStaticWorldWarpSurface (s->surf, s->surf->texinfo->texture);
 }
 
+static QrGeometryType RT_ResolveBatchGeomType (qboolean is_static_geom)
+{
+	if (rt_movable_upload_entry != NULL)
+		return QR_GEOMETRY_TYPE_STATIC_MOVABLE;
+	if (is_static_geom || rt_static_brush_upload_active)
+		return QR_GEOMETRY_TYPE_STATIC;
+	return QR_GEOMETRY_TYPE_DYNAMIC;
+}
+
+static void RT_RecordBatchFlushStats (
+	const rt_uploadsurf_state_t *s, const QrGeometryUploadInfo *info, int num_surf_verts)
+{
+	if (RT_Bench_Active () && info->geomType == QR_GEOMETRY_TYPE_DYNAMIC)
+	{
+		if (s->ent != NULL)
+		{
+			RT_Bench_AddChurn (RT_CHURN_DYN_BRUSH_BATCHES, 1u);
+			RT_Bench_AddChurn (RT_CHURN_DYN_BRUSH_VERTS, (uint32_t)num_surf_verts);
+		}
+		else if (s->is_warp)
+		{
+			RT_Bench_AddChurn (RT_CHURN_WATER_BATCHES, 1u);
+			RT_Bench_AddChurn (RT_CHURN_WATER_VERTS, (uint32_t)num_surf_verts);
+		}
+		else if (s->is_animated)
+		{
+			RT_Bench_AddChurn (RT_CHURN_ANIM_BATCHES, 1u);
+			RT_Bench_AddChurn (RT_CHURN_ANIM_VERTS, (uint32_t)num_surf_verts);
+		}
+	}
+
+	if (rt_movable_upload_entry != NULL)
+		RT_StaticMovableRecordBatch (info->uniqueID);
+
+	if (rt_static_brush_upload_active)
+	{
+		rt_static_brush_uploaded_batches++;
+		rt_static_brush_uploaded_verts += num_surf_verts;
+	}
+}
+
 static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, uint32_t *brushpasses)
 {
 	if (cbx->batch_verts_count == 0 || cbx->batch_indices_count == 0)
@@ -1461,7 +1808,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 			.pVertices = vertices,
 			.indexCount = num_surf_indices,
 			.pIndices = indices,
-			.transform = RT_GetBrushModelMatrix (s->ent),
+			.transform = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent),
 			.color = RT_COLOR_WHITE,
 			.texCoordScale = {diffuse_tex ? diffuse_tex->rtuvscale[0] : 1.0f, diffuse_tex ? diffuse_tex->rtuvscale[1] : 1.0f},
 			.texCoordOffset = {diffuse_tex ? diffuse_tex->rtuvoffset[0] : 0.0f, diffuse_tex ? diffuse_tex->rtuvoffset[1] : 0.0f},
@@ -1509,8 +1856,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 			    (RT_UV_TRANSFORM_ACTIVE (diffuse_tex) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
 			    (cbx->batch_emission_ray_only ? QR_GEOMETRY_UPLOAD_EMISSION_RAY_ONLY_BIT : 0) |
                 QR_GEOMETRY_UPLOAD_GENERATE_NORMALS_BIT,
-			.geomType = rt_movable_upload_entry != NULL ? QR_GEOMETRY_TYPE_STATIC_MOVABLE :
-			            (is_static_geom ? QR_GEOMETRY_TYPE_STATIC : QR_GEOMETRY_TYPE_DYNAMIC),
+			.geomType = RT_ResolveBatchGeomType (is_static_geom),
 			.passThroughType = 
 			    is_mirror ? QR_GEOMETRY_PASS_THROUGH_TYPE_MIRROR :
 			    s->is_water ? QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT :
@@ -1556,7 +1902,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 			.defaultRoughness = CVAR_TO_FLOAT (rt_brush_rough),
 			.defaultMetallicity = CVAR_TO_FLOAT (rt_brush_metal),
 			.defaultEmission = 0,
-			.transform = RT_GetBrushModelMatrix (s->ent),
+			.transform = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent),
 		};
 
 		if (is_teleport_portal)
@@ -1583,8 +1929,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 		RT_Prof_End (RT_PROF_BRUSH_UPLOAD, prof_upload);
 		QR_CHECK (r);
 
-		if (rt_movable_upload_entry != NULL)
-			RT_StaticMovableRecordBatch (info.uniqueID);
+		RT_RecordBatchFlushStats (s, &info, num_surf_verts);
 	}
 
 	RT_ClearBatch (cbx);
@@ -2375,6 +2720,38 @@ static qboolean RT_EmissiveLightParamsForTex(gltexture_t *light_tex, rt_emissive
 	}
 
 	return true;
+}
+
+static qboolean RT_TextureRingHasLight (texture_t *start)
+{
+	rt_emissive_params_t params;
+
+	for (texture_t *t = start; t != NULL; t = t->anim_next)
+	{
+		if (t->gltexture && RT_EmissiveLightParamsForTex (t->gltexture, &params))
+			return true;
+
+		if (!t->anim_next || t->anim_next == start)
+			break;
+	}
+
+	return false;
+}
+
+static qboolean RT_BrushSurfaceCanEmitLight (const msurface_t *surf)
+{
+	texture_t *t = (surf && surf->texinfo) ? surf->texinfo->texture : NULL;
+
+	if (!t)
+		return false;
+
+	if (RT_TextureRingHasLight (t))
+		return true;
+
+	if (t->alternate_anims && RT_TextureRingHasLight (t->alternate_anims))
+		return true;
+
+	return false;
 }
 
 /*
@@ -4815,6 +5192,54 @@ int RT_AddAliasEmissiveLights (qmodel_t *model, gltexture_t *tex, uint64_t base_
 	                                     transform, light_offset, min_area, max_lights, budget, model_size, proxy_floor);
 }
 
+#define RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE 512
+
+typedef struct
+{
+	const qmodel_t                *model;
+	const msurface_t              *surf;
+	rt_brush_emissive_local_fit_t  fit;
+} rt_brush_emissive_fit_entry_t;
+
+typedef struct
+{
+	uint32_t                      generation;
+	rt_brush_emissive_fit_entry_t entries[RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE];
+} rt_brush_emissive_fit_cache_t;
+
+static uint32_t rt_brushcluster_cache_generation = 1;
+static THREAD_LOCAL rt_brush_emissive_fit_cache_t rt_brush_emissive_fit_cache;
+
+static const rt_brush_emissive_local_fit_t *RT_LookupBrushEmissiveFit (
+	const qmodel_t *model, const msurface_t *surf, const QrVertex *verts, int vertcount,
+	rt_brush_emissive_local_fit_t *scratch_fit)
+{
+	if (RT_CacheGenerationStale (rt_brush_emissive_fit_cache.generation, rt_brushcluster_cache_generation))
+	{
+		for (size_t i = 0; i < RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE; i++)
+			rt_brush_emissive_fit_cache.entries[i] = (rt_brush_emissive_fit_entry_t){0};
+		rt_brush_emissive_fit_cache.generation = rt_brushcluster_cache_generation;
+	}
+
+	const size_t idx = (((size_t)(uintptr_t)model / sizeof (void *)) * 1315423911u ^
+	                    ((size_t)(uintptr_t)surf / sizeof (void *))) % RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE;
+	rt_brush_emissive_fit_entry_t *entry = &rt_brush_emissive_fit_cache.entries[idx];
+
+	if (entry->model == model && entry->surf == surf && entry->fit.valid)
+		return &entry->fit;
+
+	RT_ComputeLocalBrushEmissiveFit (
+		verts, vertcount,
+		surf->plane ? surf->plane->normal : NULL,
+		(surf->flags & SURF_PLANEBACK) != 0,
+		scratch_fit);
+
+	entry->model = model;
+	entry->surf = surf;
+	entry->fit = *scratch_fit;
+	return &entry->fit;
+}
+
 static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 {
 	/* A static world light is collected regardless of rt_truelight: the cvar gates only its
@@ -4826,6 +5251,10 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		return;
 
 	gltexture_t *light_tex = s->light_tex ? s->light_tex : s->diffuse_tex;
+	if (!is_static_geom && rt_light_report_filter.string[0] == '\0' &&
+	    (!light_tex || !light_tex->rtislight || !(light_tex->rtlightgain > 0.0f)))
+		return;
+
 	rt_emis_watch_t *watch = RT_EmisWatch (light_tex ? light_tex->name : NULL);
 
 	Atomic_AddUInt32 (&rt_emis_stats.surfaces, 1);
@@ -4897,7 +5326,7 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		}
 	}
 
-	const QrTransform transf = RT_GetBrushModelMatrix (s->ent);
+	const QrTransform transf = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent);
 	const int        vertcount = s->surf->numedges;
 	const QrVertex  *verts = rtallbrushvertices + s->surf->vbo_firstvert;
 
@@ -4909,58 +5338,24 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		return;
 	}
 
-	vec3_t accum_center = {0, 0, 0};
-	vec3_t accum_normal = {0, 0, 0};
-	float  total_area = 0.0f;
-	int    num_tris = 0;
+	rt_brush_emissive_local_fit_t       local_fit_buf;
+	const rt_brush_emissive_local_fit_t *local_fit = NULL;
 
-	float ss = 0.0f, st = 0.0f, tt = 0.0f, ssum = 0.0f, tsum = 0.0f;
-	vec3_t sx = {0, 0, 0}, tx = {0, 0, 0}, psum = {0, 0, 0};
-
-	for (int i = 0; i < vertcount; i++)
+	if (!is_static_geom && s->model != NULL && s->ent != NULL)
 	{
-		QrFloat3D    p = ApplyTransform (&transf, verts[i].position);
-		const float  su = verts[i].texCoord[0];
-		const float  tv = verts[i].texCoord[1];
-
-		ss += su * su;
-		st += su * tv;
-		tt += tv * tv;
-		ssum += su;
-		tsum += tv;
-
-		VectorMA (sx, su, p.data, sx);
-		VectorMA (tx, tv, p.data, tx);
-		VectorAdd (psum, p.data, psum);
-
-		if (i >= 2)
-		{
-			const QrFloat3D p0 = ApplyTransform (&transf, verts[0].position);
-			const QrFloat3D p1 = ApplyTransform (&transf, verts[i - 1].position);
-			const QrFloat3D p2 = p;
-
-			vec3_t e1, e2, cross;
-			VectorSubtract (p1.data, p0.data, e1);
-			VectorSubtract (p2.data, p0.data, e2);
-			CrossProduct (e1, e2, cross);
-
-			const float area = 0.5f * VectorLength (cross);
-			if (area <= 0.0f)
-				continue;
-
-			vec3_t tri_center;
-			VectorAdd (p0.data, p1.data, tri_center);
-			VectorAdd (tri_center, p2.data, tri_center);
-			VectorScale (tri_center, 1.0f / 3.0f, tri_center);
-
-			VectorMA (accum_center, area, tri_center, accum_center);
-			VectorAdd (accum_normal, cross, accum_normal);
-			total_area += area;
-			num_tris++;
-		}
+		local_fit = RT_LookupBrushEmissiveFit (s->model, s->surf, verts, vertcount, &local_fit_buf);
+	}
+	else
+	{
+		RT_ComputeLocalBrushEmissiveFit (
+			verts, vertcount,
+			s->surf->plane ? s->surf->plane->normal : NULL,
+			(s->surf->flags & SURF_PLANEBACK) != 0,
+			&local_fit_buf);
+		local_fit = &local_fit_buf;
 	}
 
-	if (num_tris == 0 || total_area <= 0.0f)
+	if (!local_fit->valid || local_fit->total_area <= 0.0f)
 	{
 		Atomic_AddUInt32 (&rt_emis_stats.degenerate, 1);
 		if (watch)
@@ -4968,17 +5363,19 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		return;
 	}
 
+	const float total_area = local_fit->total_area;
+	const qboolean fit_ok = local_fit->fit_ok != 0;
+	vec3_t A, B, C, world_center, normal;
+	RT_TransformBrushEmissiveFit (local_fit, &transf, A, B, C, world_center, normal);
+
 	rt_light_t *style_ov = RT_LIGHT_Find (light_tex->name);
 	const qboolean style_override = (style_ov != NULL && style_ov->has_style);
 
 	if ((style_override || light_tex->rtlightstyles) && CVAR_TO_BOOL (rt_light_styles))
 	{
-		vec3_t center;
-		VectorScale (accum_center, 1.0f / total_area, center);
-
 		const float style_scale =
 		    style_override ? CLAMP (0.0f, (float)d_lightstylevalue[CLAMP (0, style_ov->style, 255)] * (1.0f / 256.0f), 1.0f)
-		                   : RT_SurfaceLightStyleScale (s->surf, center);
+		                   : RT_SurfaceLightStyleScale (s->surf, world_center);
 
 		if (watch)
 		{
@@ -5005,103 +5402,6 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 				RT_EmisNoteSkip (light_tex->name, "lightstyle off");
 				return;
 			}
-		}
-	}
-
-	vec3_t normal;
-	{
-		vec3_t accum_normal_dir;
-		VectorCopy (accum_normal, accum_normal_dir);
-		VectorNormalize (accum_normal_dir);
-
-		if (s->surf->plane != NULL)
-		{
-			vec3_t pn;
-			VectorCopy (s->surf->plane->normal, pn);
-			if (s->surf->flags & SURF_PLANEBACK)
-			{
-				pn[0] = -pn[0];
-				pn[1] = -pn[1];
-				pn[2] = -pn[2];
-			}
-			normal[0] = transf.matrix[0][0] * pn[0] + transf.matrix[0][1] * pn[1] + transf.matrix[0][2] * pn[2];
-			normal[1] = transf.matrix[1][0] * pn[0] + transf.matrix[1][1] * pn[1] + transf.matrix[1][2] * pn[2];
-			normal[2] = transf.matrix[2][0] * pn[0] + transf.matrix[2][1] * pn[1] + transf.matrix[2][2] * pn[2];
-			VectorNormalize (normal);
-		}
-		else
-		{
-			VectorCopy (accum_normal_dir, normal);
-		}
-	}
-
-	qboolean fit_ok = false;
-	vec3_t   A = {0, 0, 0}, B = {0, 0, 0}, C = {0, 0, 0};
-
-	{
-		float m[3][3] = {
-			{ ss, st, ssum },
-			{ st, tt, tsum },
-			{ ssum, tsum, (float) vertcount },
-		};
-		float rhs[3][3] = {
-			{ sx[0], sx[1], sx[2] },
-			{ tx[0], tx[1], tx[2] },
-			{ psum[0], psum[1], psum[2] },
-		};
-
-		fit_ok = true;
-		for (int col = 0; col < 3 && fit_ok; col++)
-		{
-			int piv = col;
-			for (int row = col + 1; row < 3; row++)
-			{
-				if (fabs (m[row][col]) > fabs (m[piv][col]))
-					piv = row;
-			}
-			if (fabs (m[piv][col]) < 1e-9f)
-			{
-				fit_ok = false;
-				break;
-			}
-			if (piv != col)
-			{
-				for (int k = 0; k < 3; k++)
-				{
-					float tmp = m[col][k];
-					m[col][k] = m[piv][k];
-					m[piv][k] = tmp;
-					tmp = rhs[col][k];
-					rhs[col][k] = rhs[piv][k];
-					rhs[piv][k] = tmp;
-				}
-			}
-			const float inv = 1.0f / m[col][col];
-			for (int k = 0; k < 3; k++)
-			{
-				m[col][k] *= inv;
-				rhs[col][k] *= inv;
-			}
-			for (int row = 0; row < 3; row++)
-			{
-				if (row == col)
-					continue;
-				const float factor = m[row][col];
-				if (fabs (factor) < 1e-10f)
-					continue;
-				for (int k = 0; k < 3; k++)
-				{
-					m[row][k] -= factor * m[col][k];
-					rhs[row][k] -= factor * rhs[col][k];
-				}
-			}
-		}
-
-		if (fit_ok)
-		{
-			A[0] = rhs[0][0]; A[1] = rhs[0][1]; A[2] = rhs[0][2];
-			B[0] = rhs[1][0]; B[1] = rhs[1][1]; B[2] = rhs[1][2];
-			C[0] = rhs[2][0]; C[1] = rhs[2][1]; C[2] = rhs[2][2];
 		}
 	}
 
@@ -5257,8 +5557,6 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		   the mask instead, which is the emission an unmasked light carries as well. */
 		light_info.material = QR_NO_MATERIAL;
 
-		VectorScale (accum_center, 1.0f / total_area, accum_center);
-
 		const float L = sqrt (total_area);
 
 		vec3_t axis = {0, 0, 1};
@@ -5271,7 +5569,7 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		CrossProduct (normal, u, v);
 
 		vec3_t corner;
-		VectorMA (accum_center, -0.5f * L, u, corner);
+		VectorMA (world_center, -0.5f * L, u, corner);
 		VectorMA (corner, -0.5f * L, v, corner);
 
 		light_info.numVerts = 4;
@@ -5464,6 +5762,8 @@ static void RT_CollectWorldEmissiveLightsAndBuild (void)
 {
 	rt_wldlights_emissive_count = 0;
 	rt_wldlights_proxy_count = 0;
+	rt_wldlights_dynamic_count = 0;
+	rt_wldlights_upload_baked = false;
 	rt_wldlights_style_accepted_dirty = true;
 
 	memset (&rt_emis_stats, 0, sizeof (rt_emis_stats));
@@ -5492,7 +5792,7 @@ qboolean RT_AliasTextureCanEmitLight (gltexture_t *tex)
 	return tex != NULL && RT_EmissiveLightParamsForTex (tex, &params) && params.material != QR_NO_MATERIAL;
 }
 
-#define RT_BRUSHCLUSTER_CACHE_SIZE 256
+#define RT_BRUSHCLUSTER_CACHE_SIZE 2048
 
 typedef struct
 {
@@ -5508,7 +5808,6 @@ typedef struct
 	rt_brushcluster_cacheentry_t entries[RT_BRUSHCLUSTER_CACHE_SIZE];
 } rt_brushcluster_cache_t;
 
-static uint32_t rt_brushcluster_cache_generation = 1;
 static THREAD_LOCAL rt_brushcluster_cache_t rt_brushcluster_cache;
 
 static rt_brushcluster_cacheentry_t *RT_BrushClusterCacheEntry (size_t index)
@@ -5569,12 +5868,57 @@ static int RT_ResolveBrushSurfCluster (const rt_uploadsurf_state_t *s, const QrV
 	return ce->cluster;
 }
 
+static qboolean RT_BatchSurfaceNeedsEmissive (const rt_uploadsurf_state_t *s)
+{
+	if (s->model == cl.worldmodel || rt_movable_upload_entry != NULL || rt_static_brush_upload_active)
+		return false;
+	return !s->has_precomputed_flags || s->may_emit_light || rt_light_report_filter.string[0] != '\0';
+}
+
+static void RT_BatchSurfaceAttributes (const rt_uploadsurf_state_t *s, QrVertex *batch_verts, int num_surf_verts)
+{
+	if (s->ent && s->model != cl.worldmodel)
+	{
+		const double   prof_cluster = RT_Prof_Begin ();
+		const uint32_t cluster = (uint32_t)RT_ResolveBrushSurfCluster (s, batch_verts, num_surf_verts);
+		RT_Prof_End (RT_PROF_BRUSH_CLUSTER, prof_cluster);
+
+		for (int i = 0; i < num_surf_verts; i++)
+			batch_verts[i].cluster = cluster;
+	}
+
+	if (CVAR_TO_BOOL (rt_light_styles) && (!s->has_precomputed_flags || s->has_light_styles))
+	{
+		const double      prof_matrix = RT_Prof_Begin ();
+		const QrTransform transform = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent);
+		RT_Prof_End (RT_PROF_BRUSH_MATRIX, prof_matrix);
+		const double   prof_styles = RT_Prof_Begin ();
+		const uint32_t packed_styles = RT_PackSurfaceLightStyles (s, batch_verts, num_surf_verts, &transform);
+		RT_Prof_End (RT_PROF_BRUSH_STYLES, prof_styles);
+
+		if (packed_styles != 0)
+		{
+			for (int i = 0; i < num_surf_verts; i++)
+				batch_verts[i].lightStyles = packed_styles;
+		}
+	}
+}
+
+static qboolean RT_BatchSurfaceIsEmissionRayOnly (const rt_uploadsurf_state_t *s)
+{
+	if (s->has_precomputed_flags)
+		return s->emission_ray_only;
+
+	rt_emissive_params_t emissive_params;
+	return !RT_EmissiveLightParamsForTex (s->light_tex ? s->light_tex : s->diffuse_tex, &emissive_params);
+}
+
 static void RT_BatchSurface (cb_context_t *cbx, const rt_uploadsurf_state_t *s, uint32_t *brushpasses)
 {
 	int num_surf_verts = s->surf->numedges;
 	int num_surf_indices = RT_GetFanIndexCount (num_surf_verts);
 
-	if (s->model != cl.worldmodel)
+	if (RT_BatchSurfaceNeedsEmissive (s))
 	{
 		const double prof_lights = RT_Prof_Begin ();
 		RT_AddEmissiveLight (s);
@@ -5582,45 +5926,21 @@ static void RT_BatchSurface (cb_context_t *cbx, const rt_uploadsurf_state_t *s, 
 	}
 
 	if (cbx->batch_indices_count + num_surf_indices > MAX_BATCH_INDICES ||
-		cbx->batch_verts_count + num_surf_verts > MAX_BATCH_VERTS)
+	    cbx->batch_verts_count + num_surf_verts > MAX_BATCH_VERTS)
 	{
 		RT_FlushBatch (cbx, s, brushpasses);
 	}
 
 	const double prof_pack = RT_Prof_Begin ();
 	RT_WriteFanIndices (cbx->batch_verts_count, num_surf_verts, &cbx->batch_indices[cbx->batch_indices_count]);
-	QrVertex *batch_verts = &cbx->batch_verts[cbx->batch_verts_count];
-	memcpy (batch_verts, rtallbrushvertices + s->surf->vbo_firstvert, sizeof (QrVertex) * num_surf_verts);
+	QrVertex       *batch_verts = &cbx->batch_verts[cbx->batch_verts_count];
+	const QrVertex *src_verts = rtallbrushvertices + s->surf->vbo_firstvert;
+	for (int i = 0; i < num_surf_verts; i++)
+		batch_verts[i] = src_verts[i];
 
-	if (s->ent && s->model != cl.worldmodel)
-	{
-		const double prof_cluster = RT_Prof_Begin ();
-		const uint32_t cluster = (uint32_t) RT_ResolveBrushSurfCluster (s, batch_verts, num_surf_verts);
-		RT_Prof_End (RT_PROF_BRUSH_CLUSTER, prof_cluster);
-
-		for (int i = 0; i < num_surf_verts; i++)
-			batch_verts[i].cluster = cluster;
-	}
-
-	{
-		const double prof_matrix = RT_Prof_Begin ();
-		const QrTransform transform = RT_GetBrushModelMatrix (s->ent);
-		RT_Prof_End (RT_PROF_BRUSH_MATRIX, prof_matrix);
-		const double prof_styles = RT_Prof_Begin ();
-		const uint32_t    packed_styles = RT_PackSurfaceLightStyles (s, batch_verts, num_surf_verts, &transform);
-		RT_Prof_End (RT_PROF_BRUSH_STYLES, prof_styles);
-
-		if (packed_styles != 0)
-			for (int i = 0; i < num_surf_verts; i++)
-				batch_verts[i].lightStyles = packed_styles;
-	}
-
-	{
-		rt_emissive_params_t emissive_params;
-
-		if (!RT_EmissiveLightParamsForTex (s->light_tex ? s->light_tex : s->diffuse_tex, &emissive_params))
-			cbx->batch_emission_ray_only = true;
-	}
+	RT_BatchSurfaceAttributes (s, batch_verts, num_surf_verts);
+	if (RT_BatchSurfaceIsEmissionRayOnly (s))
+		cbx->batch_emission_ray_only = true;
 
 	cbx->batch_indices_count += num_surf_indices;
 	cbx->batch_verts_count += num_surf_verts;
@@ -5759,6 +6079,27 @@ static gltexture_t *RT_ResolveWaterLightmapTex (const msurface_t *s)
 	return (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture;
 }
 
+typedef struct rt_chain_tex_flags_s
+{
+	qboolean has_light_styles;
+	qboolean emission_ray_only;
+	qboolean may_emit_light;
+} rt_chain_tex_flags_t;
+
+static rt_chain_tex_flags_t RT_ComputeChainTexFlags (
+	texture_t *t, gltexture_t *diffuse_tex, gltexture_t *light_tex, qboolean allow_tal, qboolean use_light_styles)
+{
+	rt_chain_tex_flags_t flags;
+	gltexture_t *const   emis_tex = light_tex ? light_tex : diffuse_tex;
+	gltexture_t *const   canon_light0 = RT_CanonicalLightTex (t, 0);
+	rt_emissive_params_t emissive_params;
+
+	flags.emission_ray_only = !RT_EmissiveLightParamsForTex (emis_tex, &emissive_params);
+	flags.may_emit_light = allow_tal && emis_tex != NULL && emis_tex->rtislight && emis_tex->rtlightgain > 0.0f;
+	flags.has_light_styles = use_light_styles && canon_light0 != NULL && canon_light0->rtlightstyles;
+	return flags;
+}
+
 static void RT_DrawWaterTextureChain (cb_context_t *cbx, texture_t *t, const rt_water_chain_opts_t *opts, uint32_t *brushpasses)
 {
 	msurface_t           *head = t ? t->texturechains[opts->chain] : NULL;
@@ -5778,6 +6119,9 @@ static void RT_DrawWaterTextureChain (cb_context_t *cbx, texture_t *t, const rt_
 	gltexture_t *surf_tex = (anim_tex && anim_tex->rthasmaterial) ? anim_tex : t->gltexture;
 	gltexture_t *light_tex = RT_CanonicalLightTex (t, 0);
 	gltexture_t *resolved_light = light_tex ? light_tex : surf_tex;
+	const QrTransform model_transform = RT_GetBrushModelMatrix (opts->ent);
+	const rt_chain_tex_flags_t tex_flags = RT_ComputeChainTexFlags (
+		t, surf_tex, resolved_light, RT_AllowTexturedAreaLights (), CVAR_TO_BOOL (rt_light_styles));
 
 	for (msurface_t *s = head; s; s = s->texturechains[opts->chain])
 	{
@@ -5792,6 +6136,8 @@ static void RT_DrawWaterTextureChain (cb_context_t *cbx, texture_t *t, const rt_
 			.diffuse_tex = surf_tex,
 			.light_tex = resolved_light,
 			.lightmap_tex = RT_ResolveWaterLightmapTex (s),
+			.transform = model_transform,
+			.has_transform = true,
 			.alpha_test = false,
 			.alpha = GL_WaterAlphaForEntitySurface (opts->ent, s),
 			.use_zbias = false,
@@ -5799,6 +6145,10 @@ static void RT_DrawWaterTextureChain (cb_context_t *cbx, texture_t *t, const rt_
 			.is_water = s->flags & SURF_DRAWWATER,
 			.is_acid = s->flags & SURF_DRAWSLIME,
 			.is_teleport = (s->flags & SURF_DRAWTELE),
+			.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+			.emission_ray_only = tex_flags.emission_ray_only,
+			.may_emit_light = tex_flags.may_emit_light,
+			.has_precomputed_flags = true,
 		};
 
 		const qboolean legacy_split = cur_state.lightmap_tex != last_state.lightmap_tex ||
@@ -5850,6 +6200,9 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 	msurface_t           *s;
 	texture_t            *t;
 	rt_uploadsurf_state_t last_state = {0};
+	const QrTransform     world_transform = RT_GetBrushModelMatrix (NULL);
+	const qboolean        allow_tal = RT_AllowTexturedAreaLights ();
+	const qboolean        use_light_styles = CVAR_TO_BOOL (rt_light_styles);
 
 	uint32_t brushpasses = 0;
 	for (i = 0; i < model->numtextures; ++i)
@@ -5873,6 +6226,7 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 
 		const qboolean alpha_test = (t->texturechains[chain_world]->flags & SURF_DRAWFENCE) != 0 ||
 		                            (diffuse_tex && diffuse_tex->rtalphatest);
+		const rt_chain_tex_flags_t tex_flags = RT_ComputeChainTexFlags (t, diffuse_tex, light_tex, allow_tal, use_light_styles);
 
 		for (s = t->texturechains[chain_world]; s; s = s->texturechains[chain_world])
 		{
@@ -5887,6 +6241,8 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 				.diffuse_tex = diffuse_tex,
 				.light_tex = light_tex,
 				.lightmap_tex = (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture,
+				.transform = world_transform,
+				.has_transform = true,
 				.alpha_test = alpha_test,
 				.alpha_transmission = diffuse_tex && diffuse_tex->rtalphatest,
 				.alpha = 1.0f,
@@ -5896,6 +6252,10 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 				.is_acid = false,
 				.is_teleport = false,
 				.is_animated = true,
+				.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+				.emission_ray_only = tex_flags.emission_ray_only,
+				.may_emit_light = tex_flags.may_emit_light,
+				.has_precomputed_flags = true,
 			};
 
 			if (RT_ShouldSplitBatch (&cur_state, &last_state, cur_state.lightmap_tex != last_state.lightmap_tex))
@@ -5913,6 +6273,42 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 	Atomic_AddUInt32 (&rs_brushpasses, brushpasses);
 }
 
+static qboolean RT_TryCoverBrushSurface (
+	const rt_uploadsurf_state_t *cur_state, qboolean emit_if_covered,
+	uint32_t *covered_surfs, uint32_t *covered_emis_us)
+{
+	if (!RT_StaticMovableCovers (cur_state))
+		return false;
+
+	(*covered_surfs)++;
+
+	if (cur_state->model != cl.worldmodel && emit_if_covered)
+	{
+		const double prof_lights = RT_Prof_Begin ();
+		RT_AddEmissiveLight (cur_state);
+
+		if (prof_lights != 0.0)
+			(*covered_emis_us) += (uint32_t)((Sys_DoubleTime () - prof_lights) * 1e6);
+
+		RT_Prof_End (RT_PROF_BRUSH_LIGHTS, prof_lights);
+	}
+	return true;
+}
+
+static void RT_CommitBrushPassCounters (
+	entity_t *ent, uint32_t brushpasses, uint32_t visitedSurfaces,
+	uint32_t coveredSurfaces, uint32_t coveredEmissiveUs)
+{
+	if (brushpasses != 0)
+		Atomic_AddUInt32 (&rs_brushpasses, brushpasses);
+	if (coveredSurfaces != 0)
+		Atomic_AddUInt32 (&rs_covered_surfaces, coveredSurfaces);
+	if (coveredEmissiveUs != 0)
+		Atomic_AddUInt32 (&rs_covered_emissive_us, coveredEmissiveUs);
+	if (ent != NULL && visitedSurfaces != 0 && coveredSurfaces == visitedSurfaces)
+		Atomic_AddUInt32 (&rs_covered_models, 1u);
+}
+
 /*
 ================
 R_DrawTextureChains_Multitexture
@@ -5927,7 +6323,11 @@ void R_DrawTextureChains_Multitexture (
 	qboolean              use_zbias = (gl_zfix.value && model != cl.worldmodel);
 	int                   ent_frame = ent != NULL ? ent->frame : 0;
 	rt_uploadsurf_state_t last_state = {0};
-	
+	const QrTransform     model_transform = RT_GetBrushModelMatrix (ent);
+	const qboolean        allow_tal = RT_AllowTexturedAreaLights ();
+	const qboolean        use_light_styles = CVAR_TO_BOOL (rt_light_styles);
+	const qboolean        filter_active = rt_light_report_filter.string[0] != '\0';
+
 	uint32_t brushpasses = 0;
 	uint32_t coveredSurfaces = 0;
 	uint32_t visitedSurfaces = 0;
@@ -5949,6 +6349,7 @@ void R_DrawTextureChains_Multitexture (
 		                            (diffuse_tex && diffuse_tex->rtalphatest);
 
 		gltexture_t *light_tex = RT_CanonicalLightTex (t, ent_frame);
+		const rt_chain_tex_flags_t tex_flags = RT_ComputeChainTexFlags (t, diffuse_tex, light_tex, allow_tal, use_light_styles);
 
 		for (s = t->texturechains[chain]; s; s = s->texturechains[chain])
 		{
@@ -5965,6 +6366,8 @@ void R_DrawTextureChains_Multitexture (
 				.diffuse_tex = diffuse_tex,
 				.light_tex = light_tex,
 				.lightmap_tex = (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture,
+				.transform = model_transform,
+				.has_transform = true,
 				.alpha_test = alpha_test,
 				.alpha_transmission = diffuse_tex && diffuse_tex->rtalphatest,
 				.alpha = alpha,
@@ -5973,24 +6376,15 @@ void R_DrawTextureChains_Multitexture (
 				.is_water = false,
 				.is_acid = false,
 				.is_teleport = false,
+				.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+				.emission_ray_only = tex_flags.emission_ray_only,
+				.may_emit_light = tex_flags.may_emit_light,
+				.has_precomputed_flags = true,
 			};
 
-			if (RT_StaticMovableCovers (&cur_state))
-			{
-				coveredSurfaces++;
-
-				if (cur_state.model != cl.worldmodel)
-				{
-					const double prof_lights = RT_Prof_Begin ();
-					RT_AddEmissiveLight (&cur_state);
-
-					if (prof_lights != 0.0)
-						coveredEmissiveUs += (uint32_t)((Sys_DoubleTime () - prof_lights) * 1e6);
-
-					RT_Prof_End (RT_PROF_BRUSH_LIGHTS, prof_lights);
-				}
+			if (RT_TryCoverBrushSurface (&cur_state, tex_flags.may_emit_light || filter_active,
+			                             &coveredSurfaces, &coveredEmissiveUs))
 				continue;
-			}
 
 			if (cur_state.lightmap_tex != last_state.lightmap_tex)
 			{
@@ -6004,16 +6398,332 @@ void R_DrawTextureChains_Multitexture (
 		RT_FlushBatch (cbx, &last_state, &brushpasses);
 	}
 
-	Atomic_AddUInt32 (&rs_brushpasses, brushpasses);
+	RT_CommitBrushPassCounters (ent, brushpasses, visitedSurfaces, coveredSurfaces, coveredEmissiveUs);
+}
 
-	if (coveredSurfaces != 0)
-		Atomic_AddUInt32 (&rs_covered_surfaces, coveredSurfaces);
+#define RT_LOCAL_BRUSH_MAX_SURFS   2048
+#define RT_LOCAL_BRUSH_MAX_BUCKETS 256
+#define RT_LOCAL_BRUSH_HASH_SIZE   512
+#define RT_LOCAL_BRUSH_HASH_MASK   (RT_LOCAL_BRUSH_HASH_SIZE - 1)
 
-	if (coveredEmissiveUs != 0)
-		Atomic_AddUInt32 (&rs_covered_emissive_us, coveredEmissiveUs);
+typedef struct rt_local_brush_bucket_s
+{
+	texture_t *tex;
+	int        head;
+	qboolean   is_warp;
+} rt_local_brush_bucket_t;
 
-	if (ent != NULL && visitedSurfaces != 0 && coveredSurfaces == visitedSurfaces)
-		Atomic_AddUInt32 (&rs_covered_models, 1u);
+typedef struct rt_local_brush_tls_s
+{
+	msurface_t             *surfs[RT_LOCAL_BRUSH_MAX_SURFS];
+	int                     next[RT_LOCAL_BRUSH_MAX_SURFS];
+	rt_local_brush_bucket_t buckets[RT_LOCAL_BRUSH_MAX_BUCKETS];
+	uint32_t                slot_gen[RT_LOCAL_BRUSH_HASH_SIZE];
+	int                     slot_bucket[RT_LOCAL_BRUSH_HASH_SIZE];
+	uint32_t                gen;
+	int                     surf_count;
+	int                     bucket_count;
+} rt_local_brush_tls_t;
+
+typedef struct rt_local_brush_ctx_s
+{
+	cb_context_t         *cbx;
+	rt_local_brush_tls_t *tls;
+	qmodel_t             *model;
+	entity_t             *e;
+	int                   entuniqueid;
+	QrTransform           model_transform;
+	float                 entalpha;
+	int                   ent_frame;
+	qboolean              use_zbias;
+	qboolean              allow_tal;
+	qboolean              use_light_styles;
+	qboolean              filter_active;
+	uint32_t              brushpasses;
+	uint32_t              visitedSurfaces;
+	uint32_t              coveredSurfaces;
+	uint32_t              coveredEmissiveUs;
+} rt_local_brush_ctx_t;
+
+static THREAD_LOCAL rt_local_brush_tls_t rt_local_brush_tls;
+
+static void RT_FlushLocalNormalBucket (rt_local_brush_ctx_t *ctx, const rt_local_brush_bucket_t *b)
+{
+	rt_local_brush_tls_t *const tls = ctx->tls;
+	gltexture_t *const          diffuse_tex = R_TextureAnimation (b->tex, ctx->ent_frame)->gltexture;
+	gltexture_t *const          light_tex = RT_CanonicalLightTex (b->tex, ctx->ent_frame);
+	const rt_chain_tex_flags_t  tex_flags =
+		RT_ComputeChainTexFlags (b->tex, diffuse_tex, light_tex, ctx->allow_tal, ctx->use_light_styles);
+	const qboolean alpha_test = ((tls->surfs[b->head]->flags & SURF_DRAWFENCE) != 0) ||
+	                            (diffuse_tex && diffuse_tex->rtalphatest);
+	const qboolean alpha_transmission = diffuse_tex && diffuse_tex->rtalphatest;
+
+	RT_ClearBatch (ctx->cbx);
+	rt_uploadsurf_state_t last_state = {0};
+
+	for (int sidx = b->head; sidx >= 0; sidx = tls->next[sidx])
+	{
+		msurface_t *const s = tls->surfs[sidx];
+		ctx->visitedSurfaces++;
+
+		rt_uploadsurf_state_t cur_state = {
+			.entuniqueid = ctx->entuniqueid,
+			.ent = ctx->e,
+			.model = ctx->model,
+			.surf = s,
+			.diffuse_tex = diffuse_tex,
+			.light_tex = light_tex,
+			.lightmap_tex = (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture,
+			.transform = ctx->model_transform,
+			.has_transform = true,
+			.alpha_test = alpha_test,
+			.alpha_transmission = alpha_transmission,
+			.alpha = ctx->entalpha,
+			.use_zbias = ctx->use_zbias,
+			.is_warp = false,
+			.is_water = false,
+			.is_acid = false,
+			.is_teleport = false,
+			.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+			.emission_ray_only = tex_flags.emission_ray_only,
+			.may_emit_light = tex_flags.may_emit_light,
+			.has_precomputed_flags = true,
+		};
+
+		if (RT_TryCoverBrushSurface (&cur_state, tex_flags.may_emit_light || ctx->filter_active,
+		                             &ctx->coveredSurfaces, &ctx->coveredEmissiveUs))
+			continue;
+
+		if (cur_state.lightmap_tex != last_state.lightmap_tex)
+			RT_FlushBatch (ctx->cbx, &last_state, &ctx->brushpasses);
+
+		RT_BatchSurface (ctx->cbx, &cur_state, &ctx->brushpasses);
+		last_state = cur_state;
+	}
+
+	RT_FlushBatch (ctx->cbx, &last_state, &ctx->brushpasses);
+}
+
+static void RT_FlushLocalWarpBucket (rt_local_brush_ctx_t *ctx, const rt_local_brush_bucket_t *b)
+{
+	rt_local_brush_tls_t *const tls = ctx->tls;
+	gltexture_t *const          anim_tex = R_TextureAnimation (b->tex, 0)->gltexture;
+	gltexture_t *const          surf_tex = (anim_tex && anim_tex->rthasmaterial) ? anim_tex : b->tex->gltexture;
+	gltexture_t *const          light_tex = RT_CanonicalLightTex (b->tex, 0);
+	gltexture_t *const          resolved_light = light_tex ? light_tex : surf_tex;
+	const rt_chain_tex_flags_t  tex_flags =
+		RT_ComputeChainTexFlags (b->tex, surf_tex, resolved_light, ctx->allow_tal, ctx->use_light_styles);
+
+	RT_ClearBatch (ctx->cbx);
+	rt_uploadsurf_state_t last_state = {0};
+
+	for (int sidx = b->head; sidx >= 0; sidx = tls->next[sidx])
+	{
+		msurface_t *const s = tls->surfs[sidx];
+
+		rt_uploadsurf_state_t cur_state = {
+			.entuniqueid = ctx->entuniqueid,
+			.ent = ctx->e,
+			.model = ctx->model,
+			.surf = s,
+			.diffuse_tex = surf_tex,
+			.light_tex = resolved_light,
+			.lightmap_tex = RT_ResolveWaterLightmapTex (s),
+			.transform = ctx->model_transform,
+			.has_transform = true,
+			.alpha_test = false,
+			.alpha = GL_WaterAlphaForEntitySurface (ctx->e, s),
+			.use_zbias = false,
+			.is_warp = true,
+			.is_water = s->flags & SURF_DRAWWATER,
+			.is_acid = s->flags & SURF_DRAWSLIME,
+			.is_teleport = (s->flags & SURF_DRAWTELE),
+			.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+			.emission_ray_only = tex_flags.emission_ray_only,
+			.may_emit_light = tex_flags.may_emit_light,
+			.has_precomputed_flags = true,
+		};
+
+		const qboolean legacy_split = cur_state.lightmap_tex != last_state.lightmap_tex ||
+		                              fabsf (cur_state.alpha - last_state.alpha) < 0.001f;
+		if (RT_ShouldSplitBatch (&cur_state, &last_state, legacy_split))
+			RT_FlushBatch (ctx->cbx, &last_state, &ctx->brushpasses);
+
+		RT_BatchSurface (ctx->cbx, &cur_state, &ctx->brushpasses);
+		last_state = cur_state;
+	}
+
+	RT_FlushBatch (ctx->cbx, &last_state, &ctx->brushpasses);
+}
+
+static void RT_FlushLocalBrushBuckets (rt_local_brush_ctx_t *ctx)
+{
+	rt_local_brush_tls_t *const tls = ctx->tls;
+
+	for (int pass = 0; pass < 2; pass++)
+	{
+		const qboolean want_warp = (pass != 0);
+
+		for (int bidx = 0; bidx < tls->bucket_count; bidx++)
+		{
+			const rt_local_brush_bucket_t *b = &tls->buckets[bidx];
+			if (b->is_warp != want_warp || b->head < 0)
+				continue;
+
+			if (want_warp)
+				RT_FlushLocalWarpBucket (ctx, b);
+			else
+				RT_FlushLocalNormalBucket (ctx, b);
+		}
+	}
+
+	tls->surf_count = 0;
+	tls->bucket_count = 0;
+	tls->gen++;
+	if (tls->gen == 0u)
+	{
+		for (int i = 0; i < RT_LOCAL_BRUSH_HASH_SIZE; i++)
+			tls->slot_gen[i] = 0u;
+		tls->gen = 1u;
+	}
+}
+
+static qboolean RT_LocalBrushIsSurfaceBackfaceCulled (
+	const msurface_t *psurf, qboolean use_pvs, const vec3_t modelorg)
+{
+	if (!use_pvs)
+		return false;
+
+	const mplane_t *const pplane = psurf->plane;
+	const float           dot = DotProduct (modelorg, pplane->normal) - pplane->dist;
+	const qboolean        back = (psurf->flags & SURF_PLANEBACK) != 0;
+	return (back && dot >= -BACKFACE_EPSILON) || (!back && dot <= BACKFACE_EPSILON);
+}
+
+static int RT_LocalBrushFindBucketSlot (
+	const rt_local_brush_tls_t *tls, texture_t *t, qboolean is_warp, uint32_t *out_slot)
+{
+	uint32_t slot = (((uint32_t)((uintptr_t)t >> 5) * 2654435761u) ^ (uint32_t)is_warp) & RT_LOCAL_BRUSH_HASH_MASK;
+	for (;;)
+	{
+		if (tls->slot_gen[slot] != tls->gen)
+		{
+			*out_slot = slot;
+			return -1;
+		}
+		const int cand = tls->slot_bucket[slot];
+		if (tls->buckets[cand].tex == t && tls->buckets[cand].is_warp == is_warp)
+		{
+			*out_slot = slot;
+			return cand;
+		}
+		slot = (slot + 1u) & RT_LOCAL_BRUSH_HASH_MASK;
+	}
+}
+
+static void RT_LocalBrushInsertSurface (
+	rt_local_brush_ctx_t *ctx, msurface_t *psurf, texture_t *t, qboolean is_warp, double *prof_chain)
+{
+	rt_local_brush_tls_t *const tls = ctx->tls;
+	uint32_t                    slot = 0u;
+	int                         bidx = RT_LocalBrushFindBucketSlot (tls, t, is_warp, &slot);
+
+	if (tls->surf_count >= RT_LOCAL_BRUSH_MAX_SURFS ||
+	    (bidx < 0 && tls->bucket_count >= RT_LOCAL_BRUSH_MAX_BUCKETS))
+	{
+		RT_Prof_End (RT_PROF_BRUSH_CHAIN, *prof_chain);
+		RT_FlushLocalBrushBuckets (ctx);
+		*prof_chain = RT_Prof_Begin ();
+		bidx = RT_LocalBrushFindBucketSlot (tls, t, is_warp, &slot);
+	}
+
+	if (bidx < 0)
+	{
+		bidx = tls->bucket_count++;
+		tls->buckets[bidx].tex = t;
+		tls->buckets[bidx].head = -1;
+		tls->buckets[bidx].is_warp = is_warp;
+		tls->slot_gen[slot] = tls->gen;
+		tls->slot_bucket[slot] = bidx;
+	}
+
+	const int sidx = tls->surf_count++;
+	tls->surfs[sidx] = psurf;
+	tls->next[sidx] = tls->buckets[bidx].head;
+	tls->buckets[bidx].head = sidx;
+}
+
+static qboolean RT_LocalBrushShouldSkipSurface (const msurface_t *psurf, qboolean is_warp)
+{
+	if (psurf->flags & SURF_DRAWSKY)
+		return true;
+	return !is_warp && (psurf->flags & (SURF_DRAWTILED | SURF_NOTEXTURE)) != 0;
+}
+
+static void RT_InitLocalBrushCtx (
+	rt_local_brush_ctx_t *ctx, cb_context_t *cbx, rt_local_brush_tls_t *tls,
+	qmodel_t *model, entity_t *e, int entuniqueid)
+{
+	*ctx = (rt_local_brush_ctx_t){
+		.cbx = cbx,
+		.tls = tls,
+		.model = model,
+		.e = e,
+		.entuniqueid = entuniqueid,
+		.model_transform = RT_GetBrushModelMatrix (e),
+		.entalpha = (e != NULL) ? ENTALPHA_DECODE (e->alpha) : 1.0f,
+		.ent_frame = (e != NULL) ? e->frame : 0,
+		.use_zbias = (gl_zfix.value && model != cl.worldmodel),
+		.allow_tal = RT_AllowTexturedAreaLights (),
+		.use_light_styles = CVAR_TO_BOOL (rt_light_styles),
+		.filter_active = rt_light_report_filter.string[0] != '\0',
+	};
+}
+
+void RT_DrawBrushModelLocal (
+	cb_context_t *cbx, qmodel_t *model, entity_t *e, int entuniqueid, qboolean use_pvs, const vec3_t modelorg)
+{
+	if (model == NULL || model->nummodelsurfaces <= 0)
+		return;
+
+	rt_local_brush_tls_t *const tls = &rt_local_brush_tls;
+	if (tls->gen == 0u)
+		tls->gen = 1u;
+	tls->surf_count = 0;
+	tls->bucket_count = 0;
+
+	rt_local_brush_ctx_t ctx;
+	RT_InitLocalBrushCtx (&ctx, cbx, tls, model, e, entuniqueid);
+
+	uint32_t    brushpolys = 0;
+	double      prof_chain = RT_Prof_Begin ();
+	msurface_t *psurf = &model->surfaces[model->firstmodelsurface];
+
+	for (int i = 0; i < model->nummodelsurfaces; i++, psurf++)
+	{
+		if (RT_LocalBrushIsSurfaceBackfaceCulled (psurf, use_pvs, modelorg))
+			continue;
+
+		brushpolys++;
+		const qboolean is_warp = (psurf->flags & SURF_DRAWTURB) != 0;
+		if (RT_LocalBrushShouldSkipSurface (psurf, is_warp))
+			continue;
+
+		texture_t *const t = (psurf->texinfo != NULL) ? psurf->texinfo->texture : NULL;
+		if (t != NULL)
+			RT_LocalBrushInsertSurface (&ctx, psurf, t, is_warp, &prof_chain);
+	}
+
+	RT_Prof_End (RT_PROF_BRUSH_CHAIN, prof_chain);
+
+	if (tls->bucket_count > 0)
+		RT_FlushLocalBrushBuckets (&ctx);
+
+	if (brushpolys != 0)
+		Atomic_AddUInt32 (&rs_brushpolys, brushpolys);
+
+	RT_CommitBrushPassCounters (
+		e, ctx.brushpasses, ctx.visitedSurfaces, ctx.coveredSurfaces, ctx.coveredEmissiveUs);
 }
 
 /*
@@ -6186,6 +6896,121 @@ static void RT_UploadActiveDtalGroupBatch (void)
 	RT_DtalGroupsDebugDraw ();
 }
 
+static qboolean RT_PrepareWorldEmissiveUploadEntry (
+	int i, qboolean use_light_styles, uint32_t *anim_light_cnt, uint32_t *styled_light_cnt)
+{
+	QrTexturedAreaLightUploadInfo *li = &rt_wldlights_emissive_upload[i];
+	const msurface_t              *surf = rt_wldlights_emissive_surf[i];
+	gltexture_t                   *light_tex = rt_wldlights_emissive_tex[i];
+
+	*li = rt_wldlights_emissive[i];
+
+	/* Animated world textures (teleporters and the like) light the level from the frame
+	   they currently show. Re-derive the emission from that frame every frame. The light's
+	   identity and geometry come from the surface and stay fixed, so this never moves the
+	   light in the array or in the cluster lists; only its colour and mean emission change.
+	   A frame that cannot host a light dims the light instead of dropping it. */
+	gltexture_t *cur_tex = RT_AnimatedLightTex (surf->texinfo->texture);
+	if (cur_tex && cur_tex != light_tex)
+	{
+		(*anim_light_cnt)++;
+		rt_emissive_params_t params;
+		if (RT_EmissiveLightParamsForTex (cur_tex, &params))
+		{
+			/* The mask the shader samples belongs to the frame the surface shows, so the
+			   material moves with it; the geometry stays where the surface is. */
+			li->material = params.material;
+			li->meanEmiss = params.meanEmiss;
+			li->angleInner = params.angleInner;
+			li->angleOuter = params.angleOuter;
+			li->projector = params.projector ? 1.0f : 0.0f;
+			RT_FillAreaLightShafts (li, &params);
+			VectorCopy (params.color, li->color.data);
+		}
+		else
+		{
+			VectorCopy (vec3_origin, li->color.data);
+		}
+	}
+
+	const qboolean has_style = light_tex && light_tex->rtlightstyles;
+	if (has_style && use_light_styles)
+	{
+		(*styled_light_cnt)++;
+		const float style_scale = RT_WorldLightStyleScale (surf, rt_wldlights_style_accepted[i]);
+
+		/* A switched-off style dims the light's emission to zero instead of dropping it
+		   from the light array: a missing id leaves a hole in every cluster list naming it.
+		   The scale goes on the color, which is the radiance the shader reads of a light
+		   with a mask and without one alike. meanEmiss is not it: for a masked light the
+		   shader never reads meanEmiss, so a style written there would not dim the light. */
+		VectorScale (li->color.data, style_scale, li->color.data);
+	}
+
+	RT_ScaleEmissiveLightColor (li->color.data);
+
+	/* The light manager drops a light whose colour channels sum to less than its keep
+	   threshold, so a light switched off by its style or by a dark animation frame is
+	   clamped to a barely-there emission instead of being dropped. */
+	RT_KeepEmissiveLightColor (li->color.data);
+
+	return (surf->texinfo->texture->anim_total != 0) || (cur_tex && cur_tex != light_tex) || has_style;
+}
+
+static void RT_BakeOrUpdateWorldEmissiveLights (void)
+{
+	extern cvar_t  rt_globallight_mult;
+	extern cvar_t  rt_brightness;
+	const float    cur_emis_intensity = CVAR_TO_FLOAT (rt_emis_light_intensity);
+	const float    cur_global_mult = CVAR_TO_FLOAT (rt_globallight_mult);
+	const float    cur_brightness = CVAR_TO_FLOAT (rt_brightness);
+	const qboolean use_light_styles = CVAR_TO_BOOL (rt_light_styles);
+	vec3_t         cur_light_color;
+	RT_GetLightColor (cur_light_color);
+
+	const qboolean need_bake =
+		!rt_wldlights_upload_baked ||
+		rt_wldlights_baked_emis_intensity != cur_emis_intensity ||
+		rt_wldlights_baked_global_mult != cur_global_mult ||
+		rt_wldlights_baked_brightness != cur_brightness ||
+		rt_wldlights_baked_light_styles != use_light_styles ||
+		!VectorCompare (rt_wldlights_baked_light_color, cur_light_color);
+
+	uint32_t anim_light_cnt = 0;
+	uint32_t styled_light_cnt = 0;
+
+	if (need_bake)
+	{
+		rt_wldlights_dynamic_count = 0;
+		for (int i = 0; i < rt_wldlights_emissive_count; i++)
+		{
+			if (RT_PrepareWorldEmissiveUploadEntry (i, use_light_styles, &anim_light_cnt, &styled_light_cnt))
+				rt_wldlights_dynamic_idx[rt_wldlights_dynamic_count++] = i;
+		}
+		rt_wldlights_baked_emis_intensity = cur_emis_intensity;
+		rt_wldlights_baked_global_mult = cur_global_mult;
+		rt_wldlights_baked_brightness = cur_brightness;
+		rt_wldlights_baked_light_styles = use_light_styles;
+		VectorCopy (cur_light_color, rt_wldlights_baked_light_color);
+		rt_wldlights_upload_baked = true;
+	}
+	else
+	{
+		for (int k = 0; k < rt_wldlights_dynamic_count; k++)
+			RT_PrepareWorldEmissiveUploadEntry (
+				rt_wldlights_dynamic_idx[k], use_light_styles, &anim_light_cnt, &styled_light_cnt);
+	}
+
+	if (RT_Bench_Active () && rt_wldlights_emissive_count > 0)
+	{
+		RT_Bench_AddChurn (RT_CHURN_WLIGHTS_TOTAL, (uint32_t)rt_wldlights_emissive_count);
+		if (anim_light_cnt)
+			RT_Bench_AddChurn (RT_CHURN_WLIGHTS_ANIM, anim_light_cnt);
+		if (styled_light_cnt)
+			RT_Bench_AddChurn (RT_CHURN_WLIGHTS_STYLED, styled_light_cnt);
+	}
+}
+
 void RT_UploadAllWorldModelLights (void)
 {
 	/* Alias-model lights are counted while the parallel entity draws run; this runs after them
@@ -6200,6 +7025,7 @@ void RT_UploadAllWorldModelLights (void)
 	    rt_wldlights_style_accepted_reach != CVAR_TO_FLOAT (rt_light_styles_reach))
 	{
 		RT_BuildWorldLightStyleAcceptance ();
+		rt_wldlights_upload_baked = false;
 	}
 
 	if (rt_dtal_groups_active && rt_dtal_build != NULL)
@@ -6221,60 +7047,7 @@ void RT_UploadAllWorldModelLights (void)
 		return;
 	}
 
-	for (int i = 0; i < rt_wldlights_emissive_count; i++)
-	{
-		QrTexturedAreaLightUploadInfo *li = &rt_wldlights_emissive_upload[i];
-		const msurface_t *surf = rt_wldlights_emissive_surf[i];
-		gltexture_t *light_tex = rt_wldlights_emissive_tex[i];
-
-		*li = rt_wldlights_emissive[i];
-
-		/* Animated world textures (teleporters and the like) light the level from the frame
-		   they currently show. Re-derive the emission from that frame every frame. The light's
-		   identity and geometry come from the surface and stay fixed, so this never moves the
-		   light in the array or in the cluster lists; only its colour and mean emission change.
-		   A frame that cannot host a light dims the light instead of dropping it. */
-		gltexture_t *cur_tex = RT_AnimatedLightTex (surf->texinfo->texture);
-		if (cur_tex && cur_tex != light_tex)
-		{
-			rt_emissive_params_t params;
-			if (RT_EmissiveLightParamsForTex (cur_tex, &params))
-			{
-				/* The mask the shader samples belongs to the frame the surface shows, so the
-				   material moves with it; the geometry stays where the surface is. */
-				li->material  = params.material;
-				li->meanEmiss = params.meanEmiss;
-				li->angleInner = params.angleInner;
-				li->angleOuter = params.angleOuter;
-				li->projector = params.projector ? 1.0f : 0.0f;
-				RT_FillAreaLightShafts (li, &params);
-				VectorCopy (params.color, li->color.data);
-			}
-			else
-			{
-				VectorCopy (vec3_origin, li->color.data);
-			}
-		}
-
-		if (light_tex && light_tex->rtlightstyles && CVAR_TO_BOOL (rt_light_styles))
-		{
-			const float style_scale = RT_WorldLightStyleScale (surf, rt_wldlights_style_accepted[i]);
-
-			/* A switched-off style dims the light's emission to zero instead of dropping it
-			   from the light array: a missing id leaves a hole in every cluster list naming it.
-			   The scale goes on the color, which is the radiance the shader reads of a light
-			   with a mask and without one alike. meanEmiss is not it: for a masked light the
-			   shader never reads meanEmiss, so a style written there would not dim the light. */
-			VectorScale (li->color.data, style_scale, li->color.data);
-		}
-
-		RT_ScaleEmissiveLightColor (li->color.data);
-
-		/* The light manager drops a light whose colour channels sum to less than its keep
-		   threshold, so a light switched off by its style or by a dark animation frame is
-		   clamped to a barely-there emission instead of being dropped. */
-		RT_KeepEmissiveLightColor (li->color.data);
-	}
+	RT_BakeOrUpdateWorldEmissiveLights ();
 
 	if (CVAR_TO_BOOL (rt_wmodel_lights_batch))
 	{

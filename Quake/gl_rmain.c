@@ -764,63 +764,181 @@ void R_SetupViewBeforeMark (void *unused)
 //
 //==============================================================================
 
+static entity_t **rt_opaque_edicts = NULL;
+static entity_t **rt_alpha_edicts = NULL;
+static entity_t **rt_sky_brush_edicts = NULL;
+static int        rt_partition_edicts_cap = 0;
+static int        rt_num_opaque_edicts = 0;
+static int        rt_num_alpha_edicts = 0;
+static int        rt_num_sky_brush_edicts = 0;
+
+entity_t **RT_GetSkyBrushEdicts (int *out_count)
+{
+	if (out_count)
+		*out_count = rt_num_sky_brush_edicts;
+	return rt_sky_brush_edicts;
+}
+
+typedef struct rt_partition_counts_s
+{
+	uint32_t static_alias_cnt;
+	uint32_t brush_ent_cnt;
+	uint32_t covered_models;
+	uint32_t covered_surfaces;
+	uint32_t brushpolys;
+} rt_partition_counts_t;
+
+static void R_PartitionClassifyEntity (entity_t *e, rt_partition_counts_t *counts)
+{
+	if (!e || !e->model)
+		return;
+
+	if (e->model->type == mod_brush && (e->model->used_specials & SURF_DRAWSKY) && e->alpha != ENTALPHA_ZERO)
+		rt_sky_brush_edicts[rt_num_sky_brush_edicts++] = e;
+
+	if (e->eflags & EFLAGS_EXTERIORMODEL)
+		return;
+
+	if (e->model->type == mod_alias && RT_StaticAliasCovers (e) && !e->rt_static_alias_emissive)
+	{
+		counts->static_alias_cnt++;
+		return;
+	}
+
+	if (e->model->type == mod_brush && RT_StaticBrushOrMovableFastSkipNoEmissive (e))
+	{
+		const uint32_t num_surfs = (uint32_t)e->model->nummodelsurfaces;
+		counts->brush_ent_cnt++;
+		counts->covered_models++;
+		counts->covered_surfaces += num_surfs;
+		counts->brushpolys += num_surfs;
+		return;
+	}
+
+	if (ENTALPHA_DECODE (e->alpha) < 1.0f)
+		rt_alpha_edicts[rt_num_alpha_edicts++] = e;
+	else
+		rt_opaque_edicts[rt_num_opaque_edicts++] = e;
+}
+
+static void R_PartitionVisEdictsTask (void *unused)
+{
+	(void)unused;
+
+	rt_num_opaque_edicts = 0;
+	rt_num_alpha_edicts = 0;
+	rt_num_sky_brush_edicts = 0;
+
+	if (!r_drawentities.value)
+		return;
+
+	const int             count = q_min (cl_numvisedicts, rt_partition_edicts_cap);
+	rt_partition_counts_t counts = {0};
+
+	for (int i = 0; i < count; i++)
+		R_PartitionClassifyEntity (cl_visedicts[i], &counts);
+
+	if (counts.brushpolys != 0)
+		Atomic_AddUInt32 (&rs_brushpolys, counts.brushpolys);
+	if (counts.covered_surfaces != 0)
+		Atomic_AddUInt32 (&rs_covered_surfaces, counts.covered_surfaces);
+	if (counts.covered_models != 0)
+		Atomic_AddUInt32 (&rs_covered_models, counts.covered_models);
+
+	if (RT_Bench_Active ())
+	{
+		if (counts.static_alias_cnt)
+			RT_Bench_AddChurn (RT_CHURN_STATIC_ALIAS, counts.static_alias_cnt);
+		if (counts.brush_ent_cnt)
+			RT_Bench_AddChurn (RT_CHURN_BRUSH_ENTS, counts.brush_ent_cnt);
+	}
+}
+
+typedef struct rt_draw_list_counts_s
+{
+	uint32_t static_alias_cnt;
+	uint32_t brush_ent_cnt;
+	uint32_t sprite_ent_cnt;
+} rt_draw_list_counts_t;
+
+static void R_DrawOneEntityFromList (
+	cb_context_t *cbx, qboolean alphapass, int chain, entity_t *currententity, rt_draw_list_counts_t *counts)
+{
+	if ((ENTALPHA_DECODE (currententity->alpha) < 1 && !alphapass) ||
+	    (ENTALPHA_DECODE (currententity->alpha) == 1 && alphapass))
+		return;
+
+	if (currententity == &cl.entities[cl.viewentity])
+		currententity->angles[0] *= 0.3;
+
+	if ((currententity->eflags & EFLAGS_EXTERIORMODEL) || !currententity->model)
+		return;
+
+	const int    entuniqueid = RT_GetEntityUniqueId (currententity);
+	const double prof_entity = RT_Prof_Begin ();
+
+	switch (currententity->model->type)
+	{
+	case mod_alias:
+		if (RT_StaticAliasCovers (currententity))
+		{
+			counts->static_alias_cnt++;
+			if (currententity->rt_static_alias_emissive)
+				RT_StaticAliasEmitLights (currententity, entuniqueid);
+			return;
+		}
+		R_DrawAliasModel (cbx, currententity, entuniqueid);
+		RT_Prof_End (RT_PROF_ENTS_ALIAS, prof_entity);
+		break;
+	case mod_brush:
+		counts->brush_ent_cnt++;
+		R_DrawBrushModel (cbx, currententity, chain, entuniqueid);
+		RT_Prof_End (RT_PROF_ENTS_BRUSH, prof_entity);
+		break;
+	case mod_sprite:
+		counts->sprite_ent_cnt++;
+		R_DrawSpriteModel (cbx, currententity, entuniqueid);
+		RT_Prof_End (RT_PROF_ENTS_SPRITE, prof_entity);
+		break;
+	default:
+		break;
+	}
+}
+
 /*
 =============
 R_DrawEntitiesOnList
 =============
 */
-void R_DrawEntitiesOnList (cb_context_t *cbx, qboolean alphapass, int chain, int startedict, int endedict) // johnfitz -- added parameter
+static void R_DrawEntitiesFromList (
+	cb_context_t *cbx, qboolean alphapass, int chain, entity_t **list, int startedict, int endedict, int step)
 {
-	int i;
-
 	if (!r_drawentities.value)
 		return;
 
+	rt_draw_list_counts_t counts = {0};
+
 	R_BeginDebugUtilsLabel (cbx, alphapass ? "Entities Alpha Pass" : "Entities");
-	// johnfitz -- sprites are not a special case
-	for (i = startedict; i < endedict; ++i)
+	R_SpriteBatchBegin ();
+	for (int i = startedict; i < endedict; i += step)
+		R_DrawOneEntityFromList (cbx, alphapass, chain, list[i], &counts);
+	R_SpriteBatchFlush ();
+
+	if (RT_Bench_Active ())
 	{
-		entity_t *currententity = cl_visedicts[i];
-
-		// johnfitz -- if alphapass is true, draw only alpha entites this time
-		// if alphapass is false, draw only nonalpha entities this time
-		if ((ENTALPHA_DECODE (currententity->alpha) < 1 && !alphapass) || (ENTALPHA_DECODE (currententity->alpha) == 1 && alphapass))
-			continue;
-
-		// johnfitz -- chasecam
-		if (currententity == &cl.entities[cl.viewentity])
-			currententity->angles[0] *= 0.3;
-		// johnfitz
-
-		// spike -- this would be more efficient elsewhere, but its more correct here.
-		if (currententity->eflags & EFLAGS_EXTERIORMODEL)
-			continue;
-
-		if (!currententity->model)
-			continue;
-
-		const int entuniqueid = RT_GetEntityUniqueId (currententity);
-		const double prof_entity = RT_Prof_Begin ();
-
-		switch (currententity->model->type)
-		{
-		case mod_alias:
-			if (RT_StaticAliasCovers (currententity))
-				continue;
-			R_DrawAliasModel (cbx, currententity, entuniqueid);
-			RT_Prof_End (RT_PROF_ENTS_ALIAS, prof_entity);
-			break;
-		case mod_brush:
-			R_DrawBrushModel (cbx, currententity, chain, entuniqueid);
-			RT_Prof_End (RT_PROF_ENTS_BRUSH, prof_entity);
-			break;
-		case mod_sprite:
-			R_DrawSpriteModel (cbx, currententity, entuniqueid);
-			RT_Prof_End (RT_PROF_ENTS_SPRITE, prof_entity);
-			break;
-		}
+		if (counts.static_alias_cnt)
+			RT_Bench_AddChurn (RT_CHURN_STATIC_ALIAS, counts.static_alias_cnt);
+		if (counts.brush_ent_cnt)
+			RT_Bench_AddChurn (RT_CHURN_BRUSH_ENTS, counts.brush_ent_cnt);
+		if (counts.sprite_ent_cnt)
+			RT_Bench_AddChurn (RT_CHURN_SPRITE_ENTS, counts.sprite_ent_cnt);
 	}
 	R_EndDebugUtilsLabel (cbx);
+}
+
+void R_DrawEntitiesOnList (cb_context_t *cbx, qboolean alphapass, int chain, int startedict, int endedict) // johnfitz -- added parameter
+{
+	R_DrawEntitiesFromList (cbx, alphapass, chain, cl_visedicts, startedict, endedict, 1);
 }
 
 /*
@@ -1084,6 +1202,7 @@ void R_DrawWorldTask (void *unused)
 		qrEndDeferredLightUploads (vulkan_globals.instance);
 		qrUploadLanePop (vulkan_globals.instance);
 		RT_Prof_End (RT_PROF_WORLD, prof_start);
+		RT_CritPath_BeginWave ();
 		return;
 	}
 
@@ -1093,6 +1212,7 @@ void R_DrawWorldTask (void *unused)
 		qrEndDeferredLightUploads (vulkan_globals.instance);
 		qrUploadLanePop (vulkan_globals.instance);
 		RT_Prof_End (RT_PROF_WORLD, prof_start);
+		RT_CritPath_BeginWave ();
 		return;
 	}
 
@@ -1104,6 +1224,7 @@ void R_DrawWorldTask (void *unused)
 		qrEndDeferredLightUploads (vulkan_globals.instance);
 		qrUploadLanePop (vulkan_globals.instance);
 		RT_Prof_End (RT_PROF_WORLD, prof_start);
+		RT_CritPath_BeginWave ();
 		return;
 	}
 
@@ -1131,6 +1252,7 @@ void R_DrawWorldTask (void *unused)
 	qrEndDeferredLightUploads (vulkan_globals.instance);
 	qrUploadLanePop (vulkan_globals.instance);
 	RT_Prof_End (RT_PROF_WORLD, prof_start);
+	RT_CritPath_BeginWave ();
 }
 
 /*
@@ -1155,6 +1277,7 @@ static void R_DrawSkyAndWaterTask (void *unused)
 	qrUploadLanePop (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_SKY, prof_start);
+	RT_CritPath_EndBranch (RT_CRITPATH_SKY);
 }
 
 /*
@@ -1171,19 +1294,22 @@ static void R_DrawEntitiesTask (int index, void *unused)
 	const int cbx_index = index + CBX_ENTITIES_0;
 	R_SetupContext (&vulkan_globals.secondary_cb_contexts[cbx_index]);
 	Fog_EnableGFog (&vulkan_globals.secondary_cb_contexts[cbx_index]); // johnfitz
-	const int num_edicts_per_cb = (cl_numvisedicts + NUM_ENTITIES_CBX - 1) / NUM_ENTITIES_CBX;
-	int       startedict = index * num_edicts_per_cb;
-	int       endedict = q_min ((index + 1) * num_edicts_per_cb, cl_numvisedicts);
 	qrUploadLanePush (vulkan_globals.instance, (uint32_t)(QR_UPLOAD_LANE_ENTITIES_0 + index));
 	COMPILE_TIME_ASSERT (rt_ents_chunk_slots, RT_PROF_ENTS_CHUNK_5 - RT_PROF_ENTS_CHUNK_0 + 1 == NUM_ENTITIES_CBX);
 	const double prof_chunk = RT_Prof_Begin ();
-	R_DrawEntitiesOnList (&vulkan_globals.secondary_cb_contexts[cbx_index], false, index + chain_model_0, startedict, endedict);
+	const int    num_edicts_per_cb = (rt_num_opaque_edicts + NUM_ENTITIES_CBX - 1) / NUM_ENTITIES_CBX;
+	const int    startedict = index * num_edicts_per_cb;
+	const int    endedict = q_min ((index + 1) * num_edicts_per_cb, rt_num_opaque_edicts);
+	R_DrawEntitiesFromList (
+		&vulkan_globals.secondary_cb_contexts[cbx_index], false, index + chain_model_0,
+		rt_opaque_edicts, startedict, endedict, 1);
 	RT_Prof_End (RT_PROF_ENTS_CHUNK_0 + index, prof_chunk);
 	qrUploadLanePop (vulkan_globals.instance);
 
 	qrEndDeferredLightUploads (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_ENTS, prof_start);
+	RT_CritPath_EndBranch (RT_CRITPATH_ENTS_0 + index);
 }
 
 /*
@@ -1199,13 +1325,14 @@ static void R_DrawAlphaEntitiesTask (void *unused)
 	Fog_EnableGFog (&vulkan_globals.secondary_cb_contexts[CBX_ALPHA_ENTITIES]);
 	qrBeginDeferredLightUploads (vulkan_globals.instance, 1u + NUM_ENTITIES_CBX);
 	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_ALPHA);
-	R_DrawEntitiesOnList (
-		&vulkan_globals.secondary_cb_contexts[CBX_ALPHA_ENTITIES], true, chain_alpha_model, 0,
-		cl_numvisedicts); // johnfitz -- true means this is the pass for alpha entities
+	R_DrawEntitiesFromList (
+		&vulkan_globals.secondary_cb_contexts[CBX_ALPHA_ENTITIES], true, chain_alpha_model,
+		rt_alpha_edicts, 0, rt_num_alpha_edicts, 1); // johnfitz -- true means this is the pass for alpha entities
 	qrUploadLanePop (vulkan_globals.instance);
 	qrEndDeferredLightUploads (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_ALPHA, prof_start);
+	RT_CritPath_EndBranch (RT_CRITPATH_ALPHA);
 }
 
 /*
@@ -1228,6 +1355,7 @@ static void R_DrawParticlesTask (void *unused)
 	qrUploadLanePop (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_PARTICLES, prof_start);
+	RT_CritPath_EndBranch (RT_CRITPATH_PARTICLES);
 }
 
 /*
@@ -1244,7 +1372,9 @@ static void R_DrawViewModelTask (void *unused)
 
 	R_SetupContext (&vulkan_globals.secondary_cb_contexts[CBX_VIEW_MODEL]);
 
+	prof_start = RT_Prof_Begin ();
 	QR_CHECK (qrFlushDeferredLightUploads (vulkan_globals.instance));
+	RT_Prof_End (RT_PROF_LIGHT_FLUSH, prof_start);
 
 	prof_start = RT_Prof_Begin ();
 	RT_UploadAllElights (); // RT
@@ -1268,9 +1398,12 @@ static void R_DrawViewModelTask (void *unused)
 	RT_Distortion_UploadFrame ();
 	R_PinnedNails_Upload ();
 	qrUploadLanePop (vulkan_globals.instance);
+	prof_start = RT_Prof_Begin ();
 	RT_LightGridReachFlush ();
+	RT_Prof_End (RT_PROF_GRID_REACH, prof_start);
 
 	RT_Prof_End (RT_PROF_VIEWMODEL, prof_task);
+	RT_CritPath_EndViewModel ();
 }
 
 /*
@@ -1289,13 +1422,23 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 
 	RT_ColorsRefresh ();
 
-	if (RT_StaticAliasNeedsSubmit ())
+	if (RT_StaticAliasNeedsSubmit () || RT_StaticBrushNeedsSubmit ())
 		Atomic_StoreUInt32 (&rt_require_static_submit, true);
 
 	if (Atomic_LoadUInt32 (&rt_require_static_submit) != 0)
 	{
 		RT_StaticMovablePrepare ();
 		RT_StaticAliasPrepare ();
+	}
+
+	const int needed_partition_cap = q_max (cl_maxvisedicts, cl_numvisedicts);
+	if (needed_partition_cap > rt_partition_edicts_cap)
+	{
+		const size_t part_bytes = sizeof (uintptr_t) * (size_t)needed_partition_cap;
+		rt_opaque_edicts = (entity_t **)Mem_Realloc ((void *)rt_opaque_edicts, part_bytes);
+		rt_alpha_edicts = (entity_t **)Mem_Realloc ((void *)rt_alpha_edicts, part_bytes);
+		rt_sky_brush_edicts = (entity_t **)Mem_Realloc ((void *)rt_sky_brush_edicts, part_bytes);
+		rt_partition_edicts_cap = needed_partition_cap;
 	}
 
 	time1 = Sys_DoubleTime ();
@@ -1328,8 +1471,12 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 		Task_AddDependency (begin_rendering_task, draw_world_task);
 		Task_AddDependency (draw_world_task, draw_done_task);
 
+		task_handle_t partition_visedicts = Task_AllocateAndAssignFunc (R_PartitionVisEdictsTask, NULL, 0);
+		Task_AddDependency (store_efrags, partition_visedicts);
+		Task_AddDependency (draw_world_task, partition_visedicts);
+
 		task_handle_t draw_sky_and_water_task = Task_AllocateAndAssignFunc (R_DrawSkyAndWaterTask, NULL, 0);
-		Task_AddDependency (store_efrags, draw_sky_and_water_task);
+		Task_AddDependency (partition_visedicts, draw_sky_and_water_task);
 		Task_AddDependency (chain_surfaces, draw_sky_and_water_task);
 		Task_AddDependency (begin_rendering_task, draw_sky_and_water_task);
 		Task_AddDependency (draw_sky_and_water_task, draw_done_task);
@@ -1344,12 +1491,12 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 		rt_gui_draw_done_task = draw_view_model_task;
 
 		task_handle_t draw_entities_task = Task_AllocateAndAssignIndexedFunc (R_DrawEntitiesTask, NUM_ENTITIES_CBX, NULL, 0);
-		Task_AddDependency (store_efrags, draw_entities_task);
+		Task_AddDependency (partition_visedicts, draw_entities_task);
 		Task_AddDependency (begin_rendering_task, draw_entities_task);
 		Task_AddDependency (draw_entities_task, draw_done_task);
 
 		task_handle_t draw_alpha_entities_task = Task_AllocateAndAssignFunc (R_DrawAlphaEntitiesTask, NULL, 0);
-		Task_AddDependency (store_efrags, draw_alpha_entities_task);
+		Task_AddDependency (partition_visedicts, draw_alpha_entities_task);
 		Task_AddDependency (begin_rendering_task, draw_alpha_entities_task);
 		Task_AddDependency (draw_alpha_entities_task, draw_done_task);
 
@@ -1369,8 +1516,9 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 		Task_AddDependency (draw_world_task, draw_alpha_entities_task);
 		Task_AddDependency (draw_world_task, draw_particles_task);
 
-		task_handle_t tasks[] = {before_mark,          store_efrags,		                         draw_world_task,     draw_sky_and_water_task,
-		                         draw_view_model_task, draw_entities_task, draw_alpha_entities_task, draw_particles_task};
+		task_handle_t tasks[] = {before_mark,          store_efrags,             draw_world_task,
+		                         partition_visedicts,  draw_sky_and_water_task,  draw_view_model_task,
+		                         draw_entities_task,   draw_alpha_entities_task, draw_particles_task};
 		Tasks_Submit ((sizeof (tasks) / sizeof (task_handle_t)), tasks);
 		if (store_efrags != cull_surfaces)
 		{

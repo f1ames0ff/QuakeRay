@@ -735,6 +735,23 @@ if(BUILD_TESTING)
 
     add_test(NAME rt_cosmic_sky_tests COMMAND rt_cosmic_sky_tests)
 
+    add_executable(rt_phase12_fastpath_tests
+        tests/rt_phase12_fastpath_tests.c
+    )
+    target_include_directories(rt_phase12_fastpath_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/shared
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rt_phase12_fastpath_tests PRIVATE QR_STATIC)
+
+    if(MSVC)
+        target_compile_options(rt_phase12_fastpath_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_phase12_fastpath_tests PRIVATE -Wall -Wextra)
+    endif()
+
+    add_test(NAME rt_phase12_fastpath_tests COMMAND rt_phase12_fastpath_tests)
+
     add_executable(gui_draw_tests tests/gui_draw_tests.cpp Quake/qr_gui.cpp)
     target_include_directories(gui_draw_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/Quake

@@ -61,13 +61,14 @@ from machine_guard import (  # noqa: E402
     wait_for_idle,
 )
 
-KNOWN_SAVES = ("qr_fuma_start", "qr_ad_start", "qr_gpu_heavy", "qr_swampy_start", "qr_ad_swamp")
+KNOWN_SAVES = ("qr_fuma_start", "qr_ad_start", "qr_gpu_heavy", "qr_swampy_start", "qr_ad_swamp", "qr_ad_dpsdrop_1")
 EXPECTED_MAPS = {
     "qr_fuma_start": "ad_tfuma",
     "qr_ad_start": "start",
     "qr_gpu_heavy": "ad_swampy",
     "qr_swampy_start": "ad_swampy",
     "qr_ad_swamp": "ad_swampy",
+    "qr_ad_dpsdrop_1": "ad_tears",
 }
 PRESET_FSR = {"quality": 2, "balanced": 3, "performance": 4, "ultra": 5}
 MEDIUM_PROFILE_SETTINGS = (

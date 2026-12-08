@@ -595,3 +595,12 @@ Index validation on 2026-10-08 reanalyzed all 12 B0 and 10 integration captures 
 ### Next-agent task packet
 
 > Read ARCHITECTURE.md, PERFORMANCE.md and the chosen C2 capture. Do not survey the repository again unless the mapped route is insufficient. Form three bottleneck hypotheses with specific functions, counter scope, expected work-elimination mechanism, a falsifying observation and quality/lifetime risks. Pick the highest measured CPU opportunity, run the smallest discriminating experiment, then implement only a supported hypothesis on its own branch. Record binary/settings identities and per-frame before/after results. Do not claim 60/45 FPS or all-map coverage from these short saves.
+
+## Phase 1.1 & Phase 1.2 Linux Debug 4K Evidence (2026-12-08)
+
+- **Instrumentation additions:** `rt_stats` now presents a compact 6-tab HUD overlay (`Ctrl+Shift+Left`/`Right` or console toggle); `rt_bench` additionally logs `host.detail`, `cpu.critpath`, `gpu.subpass` (`compose_*`, `post_*`), and `churn.*` (`entities`, `world`, `lights`), plus optional `rt_upload_trace` mutex contention stats.
+- **Conditions:** Linux Debug (`v0.71.1` post-merge, exe SHA-256 `C29B319570A2AAEE6442EA9EE148511D0DB23F79A966627DF7AECCA5B6B21BA8`, `id1/qray.pkz` `61CAB8E9691B294E02E7A92A5204EE91B8D2EFD8C04651CFE3D0366B51706F5C`), `tests/perf/run_stress.py`, `3840x2160 @ 144 Hz` (Phase 1.1 baseline was `165 Hz`), `--fullscreen 2`, `--preset balanced` (`rt_upscale_fsr31 3`), `--rt-profile medium`, `vid_vsync 1`, `vid_maxframelatency 1`, `--seconds 6`, `--warmup 4`, `--stats-level 0`, `--no-sound`, `FocusVerified=true`, `FocusLosses=0`, 0 Vulkan validation errors, `46/46` CTest passing:
+  - `id1 / start`: **42.96 → 50.01 → 50.65 FPS** (`19.74 ms` mean, `cpu.frame_ms=1.49`, `gpu.frame_ms=19.54`; capture `audit-p12m_id1-20261208-053450-1ecf37`)
+  - `ad / qr_fuma_start`: **44.88 → 44.88 → 55.28 FPS** (`18.09 ms` mean, `cpu.frame_ms=4.37`, `gpu.frame_ms=17.79`; capture `audit-p12m_fuma-20261208-053510-482516`)
+  - `ad / qr_ad_swamp`: **30.53 → 30.14 → 51.12 FPS** (`19.56 ms` mean, `cpu.frame_ms=7.67`, `gpu.frame_ms=19.13`; capture `audit-p12m_swamp-20261208-053535-e1e323`)
+  - `ad / qr_ad_dpsdrop_1`: **45.29 → 44.10 → 44.03 FPS** (`22.71 ms` mean, `cpu.frame_ms=4.19`, `gpu.frame_ms=22.41`, `calls_raster` `838.4 → 356.2`, `ents_sprite` `3.36 → 0.09 ms`; capture `audit-p12m_tears-20261208-053730-049a3b`)
