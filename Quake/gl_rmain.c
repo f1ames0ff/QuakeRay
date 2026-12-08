@@ -42,8 +42,6 @@ mplane_t frustum[4];
 
 QrMediaType rt_cameramedia = QR_MEDIA_TYPE_VACUUM;
 qboolean    rt_lavaeffects = false;
-extern cvar_t rt_waterdrops;
-extern cvar_t rt_waterdrops_duration;
 
 // johnfitz -- rendering statistics
 atomic_uint32_t rs_brushpolys, rs_aliaspolys, rs_skypolys, rs_particles;
@@ -643,60 +641,23 @@ static void R_UpdateLiquidPulse (int contents, qboolean forced)
 	rt_ef_liquid_pulse += (liquid_target - rt_ef_liquid_pulse) * (float)CLAMP (0.0, host_frametime / (double)liquid_rate, 1.0);
 }
 
-static int R_ResolveWaterDropsMedia (int contents, qboolean forced)
+static void R_CheckDeathScreenBlood (int contents, qboolean forced)
 {
-	if (forced)
-	{
-		return 0;
-	}
-	if (contents == CONTENTS_WATER)
-	{
-		return 1;
-	}
-	return (contents == CONTENTS_SLIME) ? 2 : 0;
-}
+	static int prev_alive_health = 0;
 
-static void R_UpdateWaterDropsState (int contents, qboolean forced)
-{
-	const int      current_waterdrops_media = R_ResolveWaterDropsMedia (contents, forced);
+	if (cls.signon != SIGNONS)
+	{
+		prev_alive_health = 0;
+		return;
+	}
+
 	const qboolean drops_frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
-
-	if (!CVAR_TO_BOOL (rt_waterdrops))
+	const qboolean submerged = (!forced && (contents == CONTENTS_WATER || contents == CONTENTS_SLIME));
+	if (!drops_frozen && prev_alive_health > 0 && cl.stats[STAT_HEALTH] <= 0 && !submerged)
 	{
-		rt_waterdrops_wetness = 0.0f;
-		rt_waterdrops_elapsed = 0.0f;
-		rt_waterdrops_prev_media = 0;
-		return;
+		RT_TriggerDeathBloodDrops ();
 	}
-	if (current_waterdrops_media != 0)
-	{
-		rt_waterdrops_wetness = 0.0f;
-		rt_waterdrops_elapsed = 0.0f;
-		rt_waterdrops_is_slime = (current_waterdrops_media == 2);
-		rt_waterdrops_prev_media = current_waterdrops_media;
-		return;
-	}
-	if (rt_waterdrops_prev_media != 0)
-	{
-		RT_TriggerWaterDrops (rt_waterdrops_prev_media == 2);
-		rt_waterdrops_prev_media = 0;
-	}
-	if (rt_waterdrops_wetness > 0.0f && !drops_frozen)
-	{
-		const float duration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_waterdrops_duration), 12.0f);
-		rt_waterdrops_elapsed += (float)host_frametime;
-		if (rt_waterdrops_elapsed >= duration)
-		{
-			rt_waterdrops_wetness = 0.0f;
-			rt_waterdrops_elapsed = 0.0f;
-		}
-		else
-		{
-			const float t = CLAMP (0.0f, rt_waterdrops_elapsed / duration, 1.0f);
-			const float u = CLAMP (0.0f, (t - 0.15f) / 0.85f, 1.0f);
-			rt_waterdrops_wetness = 1.0f - (u * u * (3.0f - 2.0f * u));
-		}
-	}
+	prev_alive_health = cl.stats[STAT_HEALTH];
 }
 
 /*
@@ -752,7 +713,7 @@ void R_SetupViewBeforeMark (void *unused)
 		}
 
 		R_UpdateLiquidPulse (contents, forced);
-		R_UpdateWaterDropsState (contents, forced);
+		R_CheckDeathScreenBlood (contents, forced);
 
 		if (rt_cameramedia != QR_MEDIA_TYPE_VACUUM && CVAR_TO_INT32 (r_waterwarp) == 2)
 		{

@@ -25,6 +25,7 @@
 extern cvar_t new_particles;
 extern cvar_t new_blood;
 extern cvar_t r_particles;
+extern cvar_t rt_blooddrops;
 extern int    SV_HullPointContents (hull_t *hull, int num, vec3_t p);
 
 static const float kPiF = 3.14159265358979323846f;
@@ -669,7 +670,7 @@ static void ApplyBloodStyle (QrParticleBurstInfo *burst, const blood_style_t *st
 	SetFloat4 (&burst->colorEnd, style->colorEnd[0], style->colorEnd[1], style->colorEnd[2], style->colorEnd[3]);
 }
 
-void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count)
+void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count, int allow_screen_blood)
 {
 	static const blood_style_t kPrimaryStyles[2] = {
 		{1.05f, 1.00f, 1.25f, 0.90f, 0.000f, 0.14f, 0.85f, QR_GPU_PARTICLE_FLAG_CLASSIC_DISTANCE_SCALE_BIT,
@@ -714,7 +715,9 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 
 	const int                     styleIdx = (bloodMode == 2) ? 1 : 0;
 	const QrGpuParticleRenderMode mode = styleIdx ? QR_GPU_PARTICLE_RENDER_LIQUID : QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
-	const QrGpuParticleFlags      flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
+	QrGpuParticleFlags            flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
+	if (allow_screen_blood && CVAR_TO_BOOL (rt_blooddrops) && !RT_ScreenLiquids_IsAcidSuppressingBlood ())
+		flags |= QR_GPU_PARTICLE_FLAG_SCREEN_BLOOD_BIT;
 
 	primary = MakeBaseBurst (safeOrg, sprayDir, cluster, mode, flags);
 	primary.coneHalfAngleRadians = cone;
@@ -779,7 +782,11 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 	const int                     steps = CLAMP (1, (int)(len / (heavy ? 8.0f : 14.0f)), 4);
 	const int                     styleIdx = (bloodMode == 2) ? 1 : 0;
 	const QrGpuParticleRenderMode mode = styleIdx ? QR_GPU_PARTICLE_RENDER_LIQUID : QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
-	const QrGpuParticleFlags      flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
+	QrGpuParticleFlags            flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
+	const qboolean                from_player_body = RT_IsPlayerSelfBloodOrigin (start);
+	if (CVAR_TO_BOOL (rt_blooddrops) && !RT_ScreenLiquids_IsAcidSuppressingBlood () &&
+	    (cl.stats[STAT_HEALTH] > 0 || !from_player_body))
+		flags |= QR_GPU_PARTICLE_FLAG_SCREEN_BLOOD_BIT;
 
 	for (int i = 0; i < steps; i++)
 	{

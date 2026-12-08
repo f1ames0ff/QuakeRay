@@ -23,6 +23,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #ifndef _QUAKE_VIEW_H
 #define _QUAKE_VIEW_H
 
+#define RT_SCREEN_LIQUID_DMG_NONE        0
+#define RT_SCREEN_LIQUID_DMG_BLOOD       1
+#define RT_SCREEN_LIQUID_DMG_BLOOD_MELEE 2
+#define RT_SCREEN_LIQUID_DMG_ACID        3
+
 extern cvar_t vid_gamma;
 extern cvar_t vid_contrast;
 
@@ -35,13 +40,19 @@ extern float rt_ef_lowhealth_pulse;
 extern float rt_ef_liquid_pulse;
 extern float rt_ef_pickup_pulse;
 extern float rt_ef_suit_pulse;
-extern float    rt_waterdrops_wetness;
-extern float    rt_waterdrops_elapsed;
-extern qboolean rt_waterdrops_is_slime;
-extern int      rt_waterdrops_prev_media;
 
-void  RT_TriggerWaterDrops (qboolean is_slime);
-void  V_ResetRtEffects (void);
+void     RT_TriggerWaterDrops (qboolean is_slime);
+void     RT_SplashBloodDrops (int count, float size_scale);
+void     RT_SplashBloodDropsPaced (int count, float size_scale, float cooldown_sec);
+void     RT_SplashAcidDrops (int count);
+void     RT_SplashAcidDropsPaced (int count, float cooldown_sec);
+void     RT_TrackAcidProjectile (const vec3_t pos);
+qboolean RT_ScreenLiquids_IsAcidSuppressingBlood (void);
+qboolean RT_IsPlayerSelfBloodOrigin (const float org[3]);
+void     RT_TriggerDeathBloodDrops (void);
+float    RT_ScreenLiquids_ProximityStrength (float dist, float max_dist, float min_strength, float max_strength);
+void     RT_NotifyLocalPlayerDamage (int kind, float damage);
+void     V_ResetRtEffects (void);
 void  V_Init (void);
 void  V_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame_task, task_handle_t draw_done_task);
 void  V_CalcBlend (void);
