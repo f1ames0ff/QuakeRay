@@ -141,6 +141,63 @@ static void Test_DefaultStringParity (void)
 	}
 }
 
+static int AppendChecked (char *out, size_t out_size, size_t *io_len, const char *src)
+{
+	while (*src != '\0')
+	{
+		if (*io_len + 1u >= out_size)
+			return 0;
+		out[(*io_len)++] = *src++;
+	}
+	out[*io_len] = '\0';
+	return 1;
+}
+
+static int BuildCfgPath (char *out, size_t out_size, const char *root, const char *suffix)
+{
+	size_t len = 0u;
+	return out_size > 0u &&
+	       AppendChecked (out, out_size, &len, root) &&
+	       AppendChecked (out, out_size, &len, suffix);
+}
+
+static char *SkipSpaces (char *p)
+{
+	while (*p == ' ' || *p == '\t')
+		p++;
+	return p;
+}
+
+static char *ScanTokenEnd (char *p)
+{
+	while (*p != '\0' && *p != ' ' && *p != '\t' && *p != '\r' && *p != '\n')
+		p++;
+	return p;
+}
+
+static int ParseCfgCvarLine (char *line, const char **name_out, const char **val_out)
+{
+	char *name_start = SkipSpaces (line);
+	char *name_end = ScanTokenEnd (name_start);
+	if (name_end == name_start)
+		return 0;
+
+	char *q = SkipSpaces (name_end);
+	if (*q != '"')
+		return 0;
+
+	*name_end = '\0';
+	q++;
+	char *val_end = strchr (q, '"');
+	if (val_end == NULL || val_end == q)
+		return 0;
+
+	*val_end = '\0';
+	*name_out = name_start;
+	*val_out = q;
+	return 1;
+}
+
 static FILE *OpenDefaultCfg (const char *source_dir)
 {
 	const char *roots[4];
@@ -155,7 +212,8 @@ static FILE *OpenDefaultCfg (const char *source_dir)
 	for (size_t i = 0; i < count; i++)
 	{
 		char path[1024];
-		snprintf (path, sizeof (path), "%s/Misc/default.cfg", roots[i]);
+		if (!BuildCfgPath (path, sizeof (path), roots[i], "/Misc/default.cfg"))
+			continue;
 		FILE *f = fopen (path, "r");
 		if (f != NULL)
 			return f;
@@ -211,9 +269,9 @@ static void Test_ShippedDefaultCfgParity (const char *source_dir)
 	char line[512];
 	while (fgets (line, sizeof (line), f) != NULL)
 	{
-		char name[128];
-		char raw_val[128];
-		if (sscanf (line, " %127s \"%127[^\"]\"", name, raw_val) != 2)
+		const char *name = NULL;
+		const char *raw_val = NULL;
+		if (!ParseCfgCvarLine (line, &name, &raw_val))
 			continue;
 		for (size_t i = 0; i < sizeof (expected) / sizeof (expected[0]); i++)
 		{

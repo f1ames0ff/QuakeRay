@@ -3023,28 +3023,23 @@ static qboolean M_EffectsOptions_TryAdjustSlider (int opt, int dir, qboolean mou
 	return false;
 }
 
-static void M_EffectsOptions_AdjustSliders (int dir, qboolean mouse)
+static qboolean M_EffectsOptions_IsDiscreteOpt (int opt)
 {
-	float clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
+	switch (opt)
+	{
+	case EFFECTS_OPT_DISTORTION:
+	case EFFECTS_OPT_TONEMAP_TYPE:
+	case EFFECTS_OPT_HDR_DISPLAY:
+	case EFFECTS_OPT_RESET:
+		return true;
+	default:
+		return false;
+	}
+}
 
-	if (fabsf (clamped_mouse - (float)m_mouse_x) > 12.0f)
-		mouse = false;
-
-	const qboolean hdr_supported = M_IsHdrDisplaySupported ();
-
-	if (dir && !(effects_options_cursor == EFFECTS_OPT_HDR_DISPLAY && !hdr_supported))
-		S_LocalSound ("misc/menu3.wav");
-
-	if (mouse && effects_options_cursor != EFFECTS_OPT_DISTORTION &&
-	    effects_options_cursor != EFFECTS_OPT_TONEMAP_TYPE &&
-	    effects_options_cursor != EFFECTS_OPT_HDR_DISPLAY &&
-	    effects_options_cursor != EFFECTS_OPT_RESET)
-		slider_grab = true;
-
-	if (M_EffectsOptions_TryAdjustSlider (effects_options_cursor, dir, mouse, clamped_mouse))
-		return;
-
-	switch (effects_options_cursor)
+static void M_EffectsOptions_AdjustDiscrete (int opt, int dir, qboolean hdr_supported)
+{
+	switch (opt)
 	{
 	case EFFECTS_OPT_TONEMAP_TYPE:
 		if (dir != 0)
@@ -3067,7 +3062,30 @@ static void M_EffectsOptions_AdjustSliders (int dir, qboolean mouse)
 	case EFFECTS_OPT_RESET:
 		M_EffectsOptions_ResetDefaults ();
 		break;
+	default:
+		break;
 	}
+}
+
+static void M_EffectsOptions_AdjustSliders (int dir, qboolean mouse)
+{
+	float clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
+
+	if (fabsf (clamped_mouse - (float)m_mouse_x) > 12.0f)
+		mouse = false;
+
+	const qboolean hdr_supported = M_IsHdrDisplaySupported ();
+
+	if (dir && !(effects_options_cursor == EFFECTS_OPT_HDR_DISPLAY && !hdr_supported))
+		S_LocalSound ("misc/menu3.wav");
+
+	if (mouse && !M_EffectsOptions_IsDiscreteOpt (effects_options_cursor))
+		slider_grab = true;
+
+	if (M_EffectsOptions_TryAdjustSlider (effects_options_cursor, dir, mouse, clamped_mouse))
+		return;
+
+	M_EffectsOptions_AdjustDiscrete (effects_options_cursor, dir, hdr_supported);
 }
 
 static void M_EffectsOptions_Key (int k)
