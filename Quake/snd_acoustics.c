@@ -279,7 +279,7 @@ static void SNDAC_TraceSourceOcclusion (const channel_t *ch, sndac_channel_t *en
 
 static qboolean SNDAC_FillSourceMeta (int channel_index, const channel_t *ch, QrAudioSourceAcoustic *out_ac)
 {
-	sndac_sound_class_t cls;
+	sndac_sound_class_t sound_class;
 
 	out_ac->is_ambient = (channel_index >= 0 && channel_index < NUM_AMBIENTS) ? 1 : 0;
 	out_ac->is_ui = ch->is_ui ? 1 : 0;
@@ -287,9 +287,9 @@ static qboolean SNDAC_FillSourceMeta (int channel_index, const channel_t *ch, Qr
 	if (out_ac->is_ambient || out_ac->is_ui || out_ac->is_first_person)
 		return false;
 
-	cls = SNDAC_ClassifySound (ch->sfx ? ch->sfx->name : NULL);
-	out_ac->reverb_weight = SNDAC_ReverbWeight (cls);
-	out_ac->is_explosive = (cls == SNDAC_CLASS_EXPLOSION) ? 1 : 0;
+	sound_class = SNDAC_ClassifySound (ch->sfx ? ch->sfx->name : NULL);
+	out_ac->reverb_weight = SNDAC_ReverbWeight (sound_class);
+	out_ac->is_explosive = (sound_class == SNDAC_CLASS_EXPLOSION) ? 1 : 0;
 	return true;
 }
 

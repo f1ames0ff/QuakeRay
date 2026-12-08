@@ -99,14 +99,14 @@ static inline sndac_sound_class_t SNDAC_ClassifySound (const char *sfx_name)
 	return SNDAC_CLASS_DEFAULT;
 }
 
-static inline float SNDAC_AttenuationScale (sndac_sound_class_t cls)
+static inline float SNDAC_AttenuationScale (sndac_sound_class_t sound_class)
 {
-	return qrAudioClassAttenuationScale (cls);
+	return qrAudioClassAttenuationScale (sound_class);
 }
 
-static inline float SNDAC_GainBoost (sndac_sound_class_t cls)
+static inline float SNDAC_GainBoost (sndac_sound_class_t sound_class)
 {
-	return qrAudioClassGainBoost (cls);
+	return qrAudioClassGainBoost (sound_class);
 }
 
 static inline float SNDAC_DistanceAttenuation (float dist_norm)
@@ -114,9 +114,9 @@ static inline float SNDAC_DistanceAttenuation (float dist_norm)
 	return qrAudioDistanceAttenuation (dist_norm);
 }
 
-static inline float SNDAC_ReverbWeight (sndac_sound_class_t cls)
+static inline float SNDAC_ReverbWeight (sndac_sound_class_t sound_class)
 {
-	return qrAudioClassReverbWeight (cls);
+	return qrAudioClassReverbWeight (sound_class);
 }
 
 static inline void SNDAC_CombineRoomHits (const float *ray_dist_m, const int *ray_is_sky, int ray_count,

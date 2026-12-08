@@ -225,9 +225,9 @@ void SNDAC_EvalSource (int channel_index, const channel_t *ch, float dt, qboolea
 	out_ac->is_first_person = (!out_ac->is_ambient && !out_ac->is_ui && ch->entnum == cl.viewentity) ? 1 : 0;
 	if (!out_ac->is_ambient && !out_ac->is_ui && !out_ac->is_first_person)
 	{
-		sndac_sound_class_t cls = SNDAC_ClassifySound (ch->sfx ? ch->sfx->name : NULL);
-		out_ac->reverb_weight = SNDAC_ReverbWeight (cls);
-		out_ac->is_explosive = (cls == SNDAC_CLASS_EXPLOSION) ? 1 : 0;
+		sndac_sound_class_t sound_class = SNDAC_ClassifySound (ch->sfx ? ch->sfx->name : NULL);
+		out_ac->reverb_weight = SNDAC_ReverbWeight (sound_class);
+		out_ac->is_explosive = (sound_class == SNDAC_CLASS_EXPLOSION) ? 1 : 0;
 	}
 }
 
@@ -1568,10 +1568,10 @@ static void TestEfxOpenSkyCourtyardNoHallEcho (void)
 
 static void RenderClassifiedBurst (loopback_ctx_t *lb, QrAudioEfx *efx, const reg_class_spec_t *spec, float *out_stereo)
 {
-	sndac_sound_class_t   cls = SNDAC_ClassifySound (spec->sfx_name);
-	float                 atten_scale = SNDAC_AttenuationScale (cls);
-	float                 gain_boost = SNDAC_GainBoost (cls);
-	float                 rev_weight = SNDAC_ReverbWeight (cls);
+	sndac_sound_class_t   sound_class = SNDAC_ClassifySound (spec->sfx_name);
+	float                 atten_scale = SNDAC_AttenuationScale (sound_class);
+	float                 gain_boost = SNDAC_GainBoost (sound_class);
+	float                 rev_weight = SNDAC_ReverbWeight (sound_class);
 	float                 dist_norm = (spec->dist_m * 32.0f) * atten_scale / 1000.0f;
 	float                 dry_atten = SNDAC_DistanceAttenuation (dist_norm);
 	float                 base_gain = (255.0f / 510.0f) * 0.7f * gain_boost;
@@ -1581,7 +1581,7 @@ static void RenderClassifiedBurst (loopback_ctx_t *lb, QrAudioEfx *efx, const re
 	ac.occlusion = spec->occlusion;
 	ac.dry_atten = dry_atten;
 	ac.reverb_weight = rev_weight;
-	ac.is_explosive = (cls == SNDAC_CLASS_EXPLOSION) ? 1 : 0;
+	ac.is_explosive = (sound_class == SNDAC_CLASS_EXPLOSION) ? 1 : 0;
 
 	qrAudioEfxReset (efx);
 	qrAudioEfxUpdateRoom (efx, spec->probe, spec->cfg, 0.0f);
