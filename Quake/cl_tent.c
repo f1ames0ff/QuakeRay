@@ -206,6 +206,21 @@ static void CL_SpawnTEntColorExplosion (vec3_t pos, int colorStart, int colorLen
 	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
 }
 
+static void CL_HandleWizSpikeImpact (vec3_t pos)
+{
+	vec3_t      delta, impact, normal;
+	float       dist;
+	RT_TrackAcidProjectile (pos);
+	if (cls.signon != SIGNONS)
+		return;
+	VectorSubtract (pos, r_refdef.vieworg, delta);
+	dist = VectorLength (delta);
+	if (dist < 110.0f && CL_TraceLine (r_refdef.vieworg, pos, impact, normal, NULL) >= 0.99f)
+	{
+		RT_SplashAcidDropsPaced (1, 0.25f);
+	}
+}
+
 /*
 =================
 CL_ParseTEnt
@@ -225,6 +240,7 @@ void CL_ParseTEnt (void)
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
+		CL_HandleWizSpikeImpact (pos);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_WIZSPIKE"))
 			R_RunParticleEffect (pos, vec3_origin, 20, 30);
 		S_StartSound (-1, 0, cl_sfx_wizhit, pos, 1, 1);

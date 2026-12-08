@@ -14,6 +14,12 @@
 ### Removed
 - **5-band graphic equalizer removed** — removed `equalizer`, `s_eq_60`, `s_eq_230`, `s_eq_910`, `s_eq_3600`, `s_eq_14000`, the Sound Options entry, and `Quake/snd_eq.{h,c}` / `Quake/snd_eq_gui.c`, which are no longer needed with the neutral bass-flat HRTF profile.
 
+## v0.71.1
+
+### Fixed
+- **Eliminated CPU write-combined staging readback regression (`QuakeRaySDK 0.70.1`)** — switched CPU-read staging and GPU readback allocations (`GeomInfoManager`, `LightManager` light/grid staging, static `VertexCollector` vertex staging, `Tonemapping`, and `RayStats`) to `HOST_CACHED` coherent system memory while keeping streaming uploads write-combined, and added a stationary fast-path for instanced dirty-AABB checks (cutting `RHI_setup` CPU overhead from ~9.0 ms to ~0.6 ms and `prepare` from ~1.1 ms to ~0.14 ms on `ad_tears`).
+- **Eliminated BLAS/TLAS frame spikes on breakable props and 3D debris** — added resident instanced alias BLAS caching, decoupled movable brush in-place refit, and monotonic dynamic BLAS headroom (merged in `v0.71.0` hotfix).
+
 ## v0.71.0
 
 ### Removed

@@ -474,6 +474,26 @@ Use C2's Bogbottom Balanced capture for the next CPU investigation, not a stale 
 
 **Workstream boundary, updated 2026-10-10:** the staged cluster pipeline (`renderer/Source/ClusterLightLists.*`, `LightManager` publication, `gl_rlight.c`/`gl_rmain.c` cluster calls) is edited by the particle workstream (`calm-eagle`) with the owner's approval; the 2026-10-08 note that put cluster implementation with `crisp-pixel-2` is superseded for this path. Further parallel edits to the same functions still need coordination. The staged-split measurements are in [perf/stage0/cluster-split-2026-10-10.md](perf/stage0/cluster-split-2026-10-10.md); `clusters` and `clust topup` changed meaning there (pipeline wall incl. the task wait; the top-up row is the merge-complete wall).
 
+## Breakable props, instanced alias BLAS, and movable refit (2026-12-06)
+
+Measured in Linux Debug (`x86_64` RADV, `3840x2160` borderless, FSR 3.1 Balanced, `qr_audit_max.cfg`, `rt_dyn_blas_update 0`, `rt_movable_blas_refit 1`, `rt_alias_instancing 1`) comparing untouched baseline against the branch binary:
+
+- **`ad_tears_pots`** (AD pot/vase destruction + 3D debris bursts, 93 frames):
+  - `interval_ms`: mean `22.039 → 20.524 ms`, p99 `38.762 → 24.399 ms`, max **`160.979 → 25.667 ms`** (`FPS 45.4 → 48.7`).
+  - `cpu.frame_ms` max **`144.167 → 10.194 ms`**; `cpu.slot world` max `133.49 → 0.01 ms`.
+  - `gpu.setup_blas_ms` max **`5.921 → 1.068 ms`** (p95 `0.000 ms`, mean `0.064 → 0.013 ms`).
+  - `gpu.setup_tlas_ms`: mean `0.973 → 0.807 ms`, max `1.240 → 1.028 ms`.
+  - `as.static`: `world_rebuilds=0`, `movable_rebuilds=0`, `tlas_recreations=0`, `instanced_meshes=88`, `instanced_instances_avg=356.16`.
+- **`ad_swampy_brk`** (AD courtyard breakables + movable brushes, 104 frames):
+  - `interval_ms`: max **`74.440 → 29.442 ms`** (`FPS 43.9 → 45.3`).
+  - `gpu.setup_blas_ms`: mean **`0.193 → 0.040 ms`**, p50 **`0.188 → 0.038 ms`**, p99 **`0.275 → 0.049 ms`**, max `0.283 → 0.217 ms`.
+  - `gpu.setup_tlas_ms`: mean `1.986 → 1.856 ms`, max `2.198 → 2.097 ms`.
+  - `as.static`: `world_rebuilds=0`, `movable_rebuilds=0`, `movable_refits=208`, `tlas_recreations=0`, `instanced_meshes=182`, `instanced_instances_avg=422.33`.
+- **`qr_fuma_start`** (600 frames): `60.2 → 60.2 FPS` (mean `16.621 → 16.622 ms`, max `22.522 → 22.132 ms`), `gpu.setup_blas_ms` mean **`0.175 → 0.037 ms`**, `gpu.setup_tlas_ms` mean `1.025 → 0.905 ms`, `world_rebuilds=0`, `movable_rebuilds=0`, `tlas_recreations=0`.
+- **`qr_gpu_heavy`** (600 frames): `54.0 → 53.4 FPS` (`-1.1%`, mean `18.522 → 18.711 ms`, max `25.959 → 25.890 ms`), `gpu.setup_blas_ms` mean **`0.191 → 0.039 ms`**, max `0.279 → 0.057 ms`, `gpu.setup_tlas_ms` mean `2.017 → 1.886 ms`, `world_rebuilds=0`, `movable_rebuilds=0`, `tlas_recreations=0`.
+
+Automated regression coverage: `qray_accel_struct_spike_tests` (CTest + `VK_LAYER_KHRONOS_validation`, covering monotonic peak headroom, double-buffered movable BLAS refit, resident instanced BLAS scaling to 60 instances, burst-quiet-burst retention, and post-reset rebuild) and `rt_alias_instancing_tests` (`Quake/rt_alias_instancing.h`). Note: live `quakeray` MCP server session was bound to the main repo checkout rather than this worktree, so worktree CSV verification used `python -B -m quakeray_mcp --root . --import-root build/linux-debug --inspect` alongside `tests/perf/analyze_stress.py`.
+
 ## Capture index
 
 Raw captures are **local build artifacts, not tracked Git files**. The curated numbers and identities above remain in Git, but if raw data is absent in another checkout, obtain the archive or rerun only the required save/preset. Do not invent a missing capture or treat a narrative report as a new measurement.

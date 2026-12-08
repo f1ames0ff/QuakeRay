@@ -190,12 +190,14 @@ atomic_uint32_t rt_end_task_running;
 	CVAR_DEF_T (rt_world_batch_merge, "1") \
 	CVAR_DEF_T (rt_brush_persistent, "1") \
 	CVAR_DEF_T (rt_alias_persistent, "1") \
+	CVAR_DEF_T (rt_alias_instancing, "1") \
 	/* 0 keeps the positional reuse test (the current list must be a prefix of the create-time
 	   shape with the identity fields equal); 1, the default, compares the primitive counts
 	   rank-wise instead - a superset of the positional test that also ignores the list order,
 	   because the allocation depends on the geometry count and the primitive counts alone. */ \
 	CVAR_DEF_T (rt_dyn_blas_sorted, "1") \
 CVAR_DEF_T (rt_dyn_blas_update, "0") \
+CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	/* Percent of create-time slack in a dynamic BLAS handle: the create descriptors pad every \
 	   geometry's primitive and vertex counts by this much (with small floors) and append this \
 	   many percent more geometry slots, so a list that fluctuates within the padding reuses the \
@@ -458,6 +460,15 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_waterdrops_intensity, "1.0") \
 	CVAR_DEF_T (rt_waterdrops_duration, "4.5") \
 	CVAR_DEF_T (rt_waterdrops_density, "1.0") \
+	CVAR_DEF_T (rt_blooddrops, "1") \
+	CVAR_DEF_T (rt_blooddrops_intensity, "1.0") \
+	CVAR_DEF_T (rt_blooddrops_duration, "9.0") \
+	CVAR_DEF_T (rt_blooddrops_density, "1.0") \
+	CVAR_DEF_T (rt_aciddrops, "1") \
+	CVAR_DEF_T (rt_aciddrops_intensity, "1.0") \
+	CVAR_DEF_T (rt_aciddrops_duration, "4.5") \
+	CVAR_DEF_T (rt_aciddrops_hit_duration, "1.2") \
+	CVAR_DEF_T (rt_aciddrops_density, "1.0") \
 	\
 	CVAR_DEF_T (rt_viewm_fovscale, "1.2") \
 	CVAR_DEF_T (rt_viewm_wide, "1.05") \
@@ -565,6 +576,12 @@ static uint64_t rt_bench_dyn_blas_builds;
 static uint64_t rt_bench_dyn_blas_recreations;
 static double   rt_bench_dyn_blas_create_ms;
 static uint32_t rt_bench_dyn_blas_samples;
+static uint64_t rt_bench_static_world_rebuilds;
+static uint64_t rt_bench_static_movable_rebuilds;
+static uint64_t rt_bench_static_movable_refits;
+static uint64_t rt_bench_tlas_recreations;
+static uint32_t rt_bench_instanced_mesh_max;
+static uint64_t rt_bench_instanced_instance_sum;
 static uint32_t rt_bench_dyn_filter_id[QR_DYNAMIC_BLAS_FILTER_MAX];
 static uint64_t rt_bench_dyn_filter_builds[QR_DYNAMIC_BLAS_FILTER_MAX];
 static uint64_t rt_bench_dyn_filter_recreates[QR_DYNAMIC_BLAS_FILTER_MAX];
@@ -629,6 +646,7 @@ static THREAD_LOCAL rt_prof_tls_t *rt_prof_tls;
 static qboolean          rt_upload_trace_on;
 static qboolean          rt_dyn_blas_sorted_on;
 static qboolean          rt_dyn_blas_update_on = true;
+static qboolean          rt_movable_blas_refit_on = true;
 static uint32_t          rt_dyn_blas_headroom_on = 25;
 extern atomic_uint32_t   rs_alias_enhanced_draws;
 extern atomic_uint32_t   rs_alias_pose_draws, rs_alias_pose_static, rs_alias_pose_repeat;
@@ -829,6 +847,12 @@ void RT_Bench_Start (void)
 	rt_bench_dyn_blas_recreations = 0;
 	rt_bench_dyn_blas_create_ms = 0;
 	rt_bench_dyn_blas_samples = 0;
+	rt_bench_static_world_rebuilds = 0;
+	rt_bench_static_movable_rebuilds = 0;
+	rt_bench_static_movable_refits = 0;
+	rt_bench_tlas_recreations = 0;
+	rt_bench_instanced_mesh_max = 0;
+	rt_bench_instanced_instance_sum = 0;
 	rt_bench_dyn_filter_count = 0;
 	rt_particles_dropped = 0;
 	rt_particles_emit_culled = 0;
@@ -919,6 +943,14 @@ void RT_Prof_FrameStart (void)
 	{
 		rt_dyn_blas_update_on = dyn_blas_update;
 		qrSetDynamicShapeRefit (vulkan_globals.instance, dyn_blas_update);
+	}
+
+	const qboolean movable_blas_refit = CVAR_TO_BOOL (rt_movable_blas_refit);
+
+	if (movable_blas_refit != rt_movable_blas_refit_on)
+	{
+		rt_movable_blas_refit_on = movable_blas_refit;
+		qrSetMovableBlasRefit (vulkan_globals.instance, movable_blas_refit);
 	}
 
 	const uint32_t dyn_blas_headroom = (uint32_t)CLAMP (0.0f, rt_dyn_blas_headroom.value, 100.0f);
@@ -1143,6 +1175,22 @@ static void RT_Bench_AddDynamicFilterStats (const QrFrameStats *stats)
 	}
 }
 
+static void RT_Bench_AddRendererStats (const QrFrameStats *stats)
+{
+	rt_bench_dyn_blas_builds += stats->dynamicBlasBuilds;
+	rt_bench_dyn_blas_recreations += stats->dynamicBlasRecreations;
+	rt_bench_dyn_blas_create_ms += stats->dynamicBlasCreateMs;
+	rt_bench_static_world_rebuilds += stats->staticWorldRebuilds;
+	rt_bench_static_movable_rebuilds += stats->staticMovableRebuilds;
+	rt_bench_static_movable_refits += stats->staticMovableRefits;
+	rt_bench_tlas_recreations += stats->tlasRecreations;
+	if (stats->instancedMeshCount > rt_bench_instanced_mesh_max)
+		rt_bench_instanced_mesh_max = stats->instancedMeshCount;
+	rt_bench_instanced_instance_sum += stats->instancedInstanceCount;
+	++rt_bench_dyn_blas_samples;
+	RT_Bench_AddDynamicFilterStats (stats);
+}
+
 static void RT_Prof_RecordRenderer (void)
 {
 	QrFrameStats stats = {0};
@@ -1154,11 +1202,7 @@ static void RT_Prof_RecordRenderer (void)
 	if (rt_bench_active)
 	{
 		rt_bench_renderer_stats = stats;
-		rt_bench_dyn_blas_builds += stats.dynamicBlasBuilds;
-		rt_bench_dyn_blas_recreations += stats.dynamicBlasRecreations;
-		rt_bench_dyn_blas_create_ms += stats.dynamicBlasCreateMs;
-		++rt_bench_dyn_blas_samples;
-		RT_Bench_AddDynamicFilterStats (&stats);
+		RT_Bench_AddRendererStats (&stats);
 	}
 
 	++rt_renderer_cpu_samples;
@@ -1205,11 +1249,7 @@ static void RT_Prof_RecordEndResult (void *context)
 
 		if (rt_bench_active)
 		{
-			rt_bench_dyn_blas_builds += stats->dynamicBlasBuilds;
-			rt_bench_dyn_blas_recreations += stats->dynamicBlasRecreations;
-			rt_bench_dyn_blas_create_ms += stats->dynamicBlasCreateMs;
-			++rt_bench_dyn_blas_samples;
-			RT_Bench_AddDynamicFilterStats (stats);
+			RT_Bench_AddRendererStats (stats);
 		}
 	}
 
@@ -1450,6 +1490,29 @@ static void RT_Bench_ReportIdTech8Settings (FILE *f)
 	RT_Bench_Setting (f, "rt_transparency_froxel_blend");
 }
 
+static void RT_Bench_ReportAccelStats (FILE *f)
+{
+	if (rt_bench_dyn_blas_samples == 0)
+		return;
+
+	char buf[512];
+	q_snprintf (buf, sizeof (buf),
+	            "as.dynamic builds_avg=%.2f recreations_avg=%.2f create_avg_ms=%.3f samples=%u\n"
+	            "as.static world_rebuilds=%llu movable_rebuilds=%llu movable_refits=%llu "
+	            "tlas_recreations=%llu instanced_meshes=%u instanced_instances_avg=%.2f\n",
+	            (double)rt_bench_dyn_blas_builds / rt_bench_dyn_blas_samples,
+	            (double)rt_bench_dyn_blas_recreations / rt_bench_dyn_blas_samples,
+	            rt_bench_dyn_blas_create_ms / rt_bench_dyn_blas_samples,
+	            rt_bench_dyn_blas_samples,
+	            (unsigned long long)rt_bench_static_world_rebuilds,
+	            (unsigned long long)rt_bench_static_movable_rebuilds,
+	            (unsigned long long)rt_bench_static_movable_refits,
+	            (unsigned long long)rt_bench_tlas_recreations,
+	            rt_bench_instanced_mesh_max,
+	            (double)rt_bench_instanced_instance_sum / rt_bench_dyn_blas_samples);
+	fputs (buf, f);
+}
+
 qboolean RT_Bench_Report (const char *demo)
 {
 	RT_Prof_Lock ();
@@ -1567,19 +1630,19 @@ qboolean RT_Bench_Report (const char *demo)
 	const int                hostFrames = rt_bench_host_frames > 0 ? rt_bench_host_frames : 1;
 
 	for (int i = 0; i < RT_HOST_SPEED_COUNT; i++)
-		fprintf (f, "host.pass   %-17s avg_ms=%.2f\n", hostPasses[i], hostSum[i] / hostFrames);
+	{
+		char passLine[128];
+		q_snprintf (passLine, sizeof (passLine), "host.pass   %-17s avg_ms=%.2f\n", hostPasses[i],
+		            hostSum[i] / hostFrames);
+		fputs (passLine, f);
+	}
 
 	fprintf (f, "brush.covered surfaces_avg=%.1f models_avg=%.1f emissive_avg_ms=%.3f\n",
 	         (double)rt_bench_covered_surfaces_sum / frames,
 	         (double)rt_bench_covered_models_sum / frames,
 	         (double)rt_bench_covered_emissive_us_sum / frames / 1000.0);
 
-	if (rt_bench_dyn_blas_samples > 0)
-		fprintf (f, "as.dynamic builds_avg=%.2f recreations_avg=%.2f create_avg_ms=%.3f samples=%u\n",
-		         (double)rt_bench_dyn_blas_builds / rt_bench_dyn_blas_samples,
-		         (double)rt_bench_dyn_blas_recreations / rt_bench_dyn_blas_samples,
-		         rt_bench_dyn_blas_create_ms / rt_bench_dyn_blas_samples,
-		         rt_bench_dyn_blas_samples);
+	RT_Bench_ReportAccelStats (f);
 
 	for (uint32_t i = 0; i < rt_bench_dyn_filter_count && rt_bench_dyn_blas_samples > 0; i++)
 		fprintf (f, "as.filter filter=0x%08x builds_avg=%.2f recreates_avg=%.2f pfail_avg=%.2f sord_avg=%.2f sset_avg=%.2f scount_avg=%.2f sshape_avg=%.2f len_avg=%.1f len_min=%u len_max=%u len_first=%u len_last=%u env_avg=%.1f env_min=%u env_max=%u fdelta_avg=%+.2f fdelta_min=%d fdelta_max=%d len_samples=%u env_prims_avg=%.0f len_prims_avg=%.0f\n",
@@ -1633,8 +1696,10 @@ qboolean RT_Bench_Report (const char *demo)
 	RT_Bench_Setting (f, "rt_world_batch_merge");
 	RT_Bench_Setting (f, "rt_brush_persistent");
 	RT_Bench_Setting (f, "rt_alias_persistent");
+	RT_Bench_Setting (f, "rt_alias_instancing");
 	RT_Bench_Setting (f, "rt_dyn_blas_sorted");
 	RT_Bench_Setting (f, "rt_dyn_blas_update");
+	RT_Bench_Setting (f, "rt_movable_blas_refit");
 	RT_Bench_Setting (f, "rt_dyn_blas_headroom");
 	RT_Bench_Setting (f, "rt_upload_trace");
 	RT_Bench_Setting (f, "rt_wmodel_lights_batch");
@@ -2025,8 +2090,31 @@ static void RT_Stats_f (void)
 
 static void RT_TestWaterDrops_f (void)
 {
-	Cvar_SetValueQuick (&rt_waterdrops, 1.0f);
-	RT_TriggerWaterDrops (Cmd_Argc () >= 2 && q_strcasecmp (Cmd_Argv (1), "slime") == 0);
+	const qboolean is_slime = (Cmd_Argc () >= 2 && q_strcasecmp (Cmd_Argv (1), "slime") == 0);
+	Cvar_SetValueQuick (is_slime ? &rt_aciddrops : &rt_waterdrops, 1.0f);
+	RT_TriggerWaterDrops (is_slime);
+}
+
+static void RT_TestBloodDrops_f (void)
+{
+	const int count = (Cmd_Argc () >= 2) ? CLAMP (1, atoi (Cmd_Argv (1)), QR_MAX_SCREEN_LIQUID_DROPS) : 1;
+	Cvar_SetValueQuick (&rt_blooddrops, 1.0f);
+	RT_SplashBloodDrops (count, count == 1 ? 0.65f : 1.0f);
+}
+
+static void RT_TestAcidDrops_f (void)
+{
+	Cvar_SetValueQuick (&rt_aciddrops, 1.0f);
+	if (Cmd_Argc () >= 2 && q_strcasecmp (Cmd_Argv (1), "emerge") == 0)
+	{
+		RT_TriggerWaterDrops (true);
+		return;
+	}
+	const qboolean explicit_hit = (Cmd_Argc () >= 2 && q_strcasecmp (Cmd_Argv (1), "hit") == 0);
+	const int      count = (Cmd_Argc () >= 2 && !explicit_hit)
+	                           ? CLAMP (1, atoi (Cmd_Argv (1)), QR_MAX_SCREEN_LIQUID_DROPS)
+	                           : 1;
+	RT_SplashAcidDrops (count);
 }
 
 /*
@@ -3757,6 +3845,8 @@ static void GL_InitInstance (void)
 	Cmd_AddCommand ("fog", RT_Fog_Cmd);
 	Cmd_AddCommand ("rt_stats", RT_Stats_f);
 	Cmd_AddCommand ("rt_test_waterdrops", RT_TestWaterDrops_f);
+	Cmd_AddCommand ("rt_test_blooddrops", RT_TestBloodDrops_f);
+	Cmd_AddCommand ("rt_test_aciddrops", RT_TestAcidDrops_f);
 	Cmd_AddCommand ("rt_stats_dump", RT_StatsDump_f);
 	Cmd_AddCommand ("rt_stats_dump_start", RT_StatsDumpStart_f);
 	Cmd_AddCommand ("rt_stats_dump_end", RT_StatsDumpEnd_f);
@@ -4046,7 +4136,7 @@ typedef struct gl_draw_frame_snapshot_s
 	QrPostEffectsColorGradingParams              post_color_grading;
 	QrPostEffectsDistortionParams                post_distortion;
 	QrPostEffectsMotionBlurParams                post_motion_blur;
-	QrPostEffectsWaterDropsParams                post_waterdrops;
+	QrPostEffectsScreenLiquidsParams             post_screen_liquids;
 	QrSmokeRenderMode                            smoke_render_mode;
 } gl_draw_frame_snapshot_t;
 
@@ -4158,7 +4248,7 @@ static gl_draw_frame_snapshot_t *GL_CreateDrawFrameSnapshot (const QrDrawFrameIn
 	COPY_POST_EFFECT (pColorGrading, post_color_grading);
 	COPY_POST_EFFECT (pDistortion, post_distortion);
 	COPY_POST_EFFECT (pMotionBlur, post_motion_blur);
-	COPY_POST_EFFECT (pWaterDrops, post_waterdrops);
+	COPY_POST_EFFECT (pScreenLiquids, post_screen_liquids);
 
 #undef COPY_POST_EFFECT
 
@@ -4181,9 +4271,6 @@ extern qboolean rt_lavaeffects;
 extern float rt_ef_damage_pulse;
 extern float rt_ef_liquid_pulse;
 extern float rt_ef_pickup_pulse;
-extern float    rt_waterdrops_wetness;
-extern float    rt_waterdrops_elapsed;
-extern qboolean rt_waterdrops_is_slime;
 
 static void ResolutionToQray (QrDrawFrameRenderResolutionParams *dst, const QrExtent2D winsize)
 {
@@ -4544,18 +4631,62 @@ static QrPostEffectsMotionBlurParams GL_BuildMotionBlurParams (void)
 	};
 }
 
-static QrPostEffectsWaterDropsParams GL_BuildWaterDropsParams (void)
+static float GL_SrgbToLinear (float c)
 {
-	const float waterdrops_duration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_waterdrops_duration), 12.0f);
-	return (QrPostEffectsWaterDropsParams){
-		.isActive = CVAR_TO_BOOL (rt_waterdrops) && rt_waterdrops_wetness > 1e-4f,
-		.wetness = CLAMP (0.0f, rt_waterdrops_wetness, 1.0f),
-		.elapsed = rt_waterdrops_elapsed,
-		.intensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_waterdrops_intensity), 2.0f),
-		.density = CLAMP (0.25f, CVAR_TO_FLOAT (rt_waterdrops_density), 2.0f),
-		.flowSpeed = CLAMP (0.35f, 4.5f / waterdrops_duration, 2.5f),
-		.tint = rt_waterdrops_is_slime ? (QrFloat3D){{0.65f, 1.05f, 0.55f}} : (QrFloat3D){{1.0f, 1.0f, 1.0f}},
+	const float s = CLAMP (0.0f, c, 1.0f);
+	return (s <= 0.04045f) ? (s / 12.92f) : powf ((s + 0.055f) / 1.055f, 2.4f);
+}
+
+static QrFloat3D GL_GetLinearAcidTint (void)
+{
+	float acid_rgb[3];
+	RT_GetAcidColor (acid_rgb);
+	return (QrFloat3D){{
+		GL_SrgbToLinear (acid_rgb[0]),
+		GL_SrgbToLinear (acid_rgb[1]),
+		GL_SrgbToLinear (acid_rgb[2]),
+	}};
+}
+
+static QrPostEffectsScreenLiquidsParams GL_BuildScreenLiquidsParams (qboolean frozen)
+{
+	QrScreenLiquidsFlags flags = 0u;
+	if (frozen)
+		flags |= QR_SCREEN_LIQUIDS_FROZEN_BIT;
+	if (rt_lavaeffects || M_ForcedUnderwater ())
+		flags |= QR_SCREEN_LIQUIDS_IGNORE_CAMERA_MEDIA_BIT;
+
+	return (QrPostEffectsScreenLiquidsParams){
+		.waterEnabled = CVAR_TO_BOOL (rt_waterdrops) ? QR_TRUE : QR_FALSE,
+		.waterIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_waterdrops_intensity), 2.0f),
+		.waterDuration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_waterdrops_duration), 12.0f),
+		.waterDensity = CLAMP (0.25f, CVAR_TO_FLOAT (rt_waterdrops_density), 2.0f),
+		.waterTint = (QrFloat3D){{1.0f, 1.0f, 1.0f}},
+
+		.bloodEnabled = CVAR_TO_BOOL (rt_blooddrops) ? QR_TRUE : QR_FALSE,
+		.bloodIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_blooddrops_intensity), 2.0f),
+		.bloodDuration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_blooddrops_duration), 24.0f),
+		.bloodDensity = CLAMP (0.25f, CVAR_TO_FLOAT (rt_blooddrops_density), 2.0f),
+		.bloodTint = (QrFloat3D){{0.85f, 0.032f, 0.018f}},
+
+		.acidEnabled = CVAR_TO_BOOL (rt_aciddrops) ? QR_TRUE : QR_FALSE,
+		.acidIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_aciddrops_intensity), 2.0f),
+		.acidDuration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_aciddrops_duration), 12.0f),
+		.acidHitDuration = CLAMP (0.25f, CVAR_TO_FLOAT (rt_aciddrops_hit_duration), 6.0f),
+		.acidDensity = CLAMP (0.25f, CVAR_TO_FLOAT (rt_aciddrops_density), 2.0f),
+		.acidTint = GL_GetLinearAcidTint (),
+
+		.flags = flags,
 	};
+}
+
+static const QrPostEffectsScreenLiquidsParams *GL_ResolveScreenLiquidsPostEffect (
+	QrPostEffectsScreenLiquidsParams *storage, qboolean frozen)
+{
+	if (cl.intermission)
+		return NULL;
+	*storage = GL_BuildScreenLiquidsParams (frozen);
+	return storage;
 }
 
 static void GL_ResolveColorTintEffect (QrPostEffectColorTint *tint_effect)
@@ -4961,7 +5092,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	QrPostEffectsColorGradingParams color_grading_effect = GL_BuildColorGradingParams ();
 	QrPostEffectsDistortionParams distortion_effect = GL_BuildDistortionParams ();
 	QrPostEffectsMotionBlurParams motion_blur_effect = GL_BuildMotionBlurParams ();
-	QrPostEffectsWaterDropsParams waterdrops_effect = GL_BuildWaterDropsParams ();
+	QrPostEffectsScreenLiquidsParams screen_liquids_effect;
 
 	QrDrawFrameDebugParams debug_params = {
 		.drawFlags = CVAR_TO_UINT32 (rt_debugflags),
@@ -5026,7 +5157,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 				.pColorGrading = &color_grading_effect,
 				.pDistortion = &distortion_effect,
 				.pMotionBlur = &motion_blur_effect,
-				.pWaterDrops = cl.intermission ? NULL : &waterdrops_effect,
+				.pScreenLiquids = GL_ResolveScreenLiquidsPostEffect (&screen_liquids_effect, held_clock),
 			},
 		.pDebugParams = &debug_params,
 		.renderUiOnly = RT_ShouldRenderUiOnly (cl.worldmodel != NULL, cls.signon == SIGNONS),
