@@ -68,14 +68,18 @@ static uint32_t *quadindices = NULL;
 
 static vec3_t rt_explosion_glow_org[RT_EXPLOSION_GLOW_SLOTS];
 static float  rt_explosion_glow_end[RT_EXPLOSION_GLOW_SLOTS];
+static float  rt_explosion_glow_max_end;
 static int    rt_explosion_glow_next;
 
 void RT_ExplosionGlowAdd (const vec3_t org)
 {
-	const int slot = rt_explosion_glow_next++ % RT_EXPLOSION_GLOW_SLOTS;
+	const int   slot = rt_explosion_glow_next++ % RT_EXPLOSION_GLOW_SLOTS;
+	const float end = (float)cl.time + RT_EXPLOSION_GLOW_LIFE;
 
 	VectorCopy (org, rt_explosion_glow_org[slot]);
-	rt_explosion_glow_end[slot] = cl.time + RT_EXPLOSION_GLOW_LIFE;
+	rt_explosion_glow_end[slot] = end;
+	if (end > rt_explosion_glow_max_end)
+		rt_explosion_glow_max_end = end;
 }
 
 qboolean RT_ExplosionGlowAt (const vec3_t pos, float *pIntensity)
@@ -83,7 +87,7 @@ qboolean RT_ExplosionGlowAt (const vec3_t pos, float *pIntensity)
 	const float radius = r_particle_explosion_radius.value;
 	float       best   = 0.0f;
 
-	if (radius <= 0.0f)
+	if (radius <= 0.0f || (float)cl.time >= rt_explosion_glow_max_end)
 		return false;
 
 	for (int i = 0; i < RT_EXPLOSION_GLOW_SLOTS; i++)
@@ -408,6 +412,7 @@ void R_ClearParticles (void)
 
 	for (i = 0; i < RT_EXPLOSION_GLOW_SLOTS; i++)
 		rt_explosion_glow_end[i] = 0.0f;
+	rt_explosion_glow_max_end = 0.0f;
 
 	R_GpuParticles_Clear ();
 }

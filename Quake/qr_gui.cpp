@@ -1161,6 +1161,63 @@ void QR_GUI_OverlayBegin (const char *id, float x, float y, float alpha, const c
 	ImGui::BeginGroup ();
 }
 
+static void QR_GUI_DrawTabPill (
+	ImDrawList *dl, ImFont *font, float font_size, const char *label, bool active, bool same_line_after)
+{
+	const float  pad_x = 10.0f * g_overlay_scale;
+	const float  pad_y = 4.0f * g_overlay_scale;
+	const float  gap_x = 6.0f * g_overlay_scale;
+	const float  rounding = 5.0f * g_overlay_scale;
+	const ImVec2 ts = font->CalcTextSizeA (font_size, FLT_MAX, 0.0f, label);
+	const float  pill_w = ts.x + pad_x * 2.0f;
+	const float  pill_h = ts.y + pad_y * 2.0f;
+	const ImVec2 pos = ImGui::GetCursorScreenPos ();
+	const ImVec2 p1 (pos.x + pill_w, pos.y + pill_h);
+
+	ImGui::Dummy (ImVec2 (pill_w, pill_h));
+
+	const ImU32 fill = active ? IM_COL32 (255, 140, 64, 85) : IM_COL32 (255, 255, 255, 18);
+	const ImU32 border = active ? IM_COL32 (255, 155, 80, 220) : IM_COL32 (255, 255, 255, 45);
+	const ImU32 text_col = active ? IM_COL32 (255, 255, 255, 255) : IM_COL32 (195, 195, 195, 230);
+
+	dl->AddRectFilled (pos, p1, fill, rounding);
+	dl->AddRect (pos, p1, border, rounding);
+	dl->AddText (font, font_size, ImVec2 (pos.x + pad_x, pos.y + pad_y), text_col, label);
+
+	if (same_line_after)
+		ImGui::SameLine (0.0f, gap_x);
+}
+
+void QR_GUI_OverlayTabBar (const char *const *labels, int count, int activeIndex, const char *hint)
+{
+	if (!g_ready || labels == nullptr || count <= 0)
+		return;
+
+	if (g_overlay_group && g_overlay_first)
+		ImGui::EndGroup ();
+
+	ImDrawList *dl = ImGui::GetWindowDrawList ();
+	ImFont     *font = (g_overlay_font != nullptr) ? g_overlay_font : ImGui::GetFont ();
+	const float font_size = (g_overlay_font != nullptr) ? g_overlay_font_size : ImGui::GetFontSize ();
+
+	ImGui::Dummy (ImVec2 (0.0f, 2.0f * g_overlay_scale));
+	for (int i = 0; i < count; i++)
+	{
+		const char *label = (labels[i] != nullptr) ? labels[i] : "";
+		QR_GUI_DrawTabPill (dl, font, font_size, label, i == activeIndex, i + 1 < count);
+	}
+
+	if (hint && hint[0])
+		ImGui::TextColored (ImVec4 (0.62f, 0.62f, 0.62f, 1.0f), "%s", hint);
+
+	ImGui::Separator ();
+	ImGui::Dummy (ImVec2 (0.0f, 3.0f * g_overlay_scale));
+
+	g_overlay_group = true;
+	g_overlay_first = true;
+	ImGui::BeginGroup ();
+}
+
 void QR_GUI_OverlaySection (const char *title)
 {
 	if (!g_ready)

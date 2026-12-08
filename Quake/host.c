@@ -908,6 +908,40 @@ Host_Frame
 Runs all active servers
 ==================
 */
+typedef struct host_bench_marks_s
+{
+	double frame_start;
+	double after_sync;
+	double after_cmd;
+	double after_sv;
+	double after_cl;
+	double scr_start;
+	double after_scr;
+	double end;
+} host_bench_marks_t;
+
+static double Host_BenchMark (void)
+{
+	return RT_Bench_Active () ? Sys_DoubleTime () : 0.0;
+}
+
+static void Host_BenchCommitDetail (const host_bench_marks_t *m, double pass3)
+{
+	if (!RT_Bench_Active ())
+		return;
+
+	const double detail_ms[RT_HOST_DETAIL_COUNT] = {
+		(m->after_sync - m->frame_start) * 1000.0,
+		(m->after_cmd - m->after_sync) * 1000.0,
+		(m->after_sv - m->after_cmd) * 1000.0,
+		(m->after_cl - m->after_sv) * 1000.0,
+		(m->after_scr - m->scr_start) * 1000.0,
+		(m->end - m->after_scr) * 1000.0,
+		pass3,
+	};
+	RT_Bench_RecordHostDetail (detail_ms);
+}
+
 void _Host_Frame (double time)
 {
 	static double accumtime = 0;
@@ -931,6 +965,7 @@ void _Host_Frame (double time)
 
 	GL_SynchronizeEndRenderingTask ();
 	assert (Atomic_LoadUInt32 (&rt_end_task_running) == 0);
+	const double t_after_sync = Host_BenchMark ();
 
 	RT_Prof_Update ();
 
@@ -962,6 +997,7 @@ void _Host_Frame (double time)
 
 	CL_AccumulateCmd ();
 	M_UpdateMouse ();
+	const double t_after_cmd = Host_BenchMark ();
 
 	// Run the server+networking (client->server->client), at a different rate from everyt
 	while ((host_netinterval == 0) || (accumtime >= host_netinterval))
@@ -998,10 +1034,12 @@ void _Host_Frame (double time)
 		SV_Physics ();
 		PR_SwitchQCVM (NULL);
 	}
+	const double t_after_sv = Host_BenchMark ();
 
 	// fetch results from server
 	if (cls.state == ca_connected)
 		CL_ReadFromServer ();
+	const double t_after_cl = Host_BenchMark ();
 
 	// update video
 	time1 = Sys_DoubleTime ();
@@ -1011,6 +1049,7 @@ void _Host_Frame (double time)
 	CL_BenchShowPendingResults ();
 
 	SCR_UpdateScreen (false);
+	const double t_after_scr = Host_BenchMark ();
 
 	double prof_particles = RT_Prof_Begin ();
 	CL_RunParticles (); // johnfitz -- seperated from rendering
@@ -1033,6 +1072,7 @@ void _Host_Frame (double time)
 	CDAudio_Update ();
 
 	pass1 = (time1 - time3) * 1000;
+	const double frame_start_t = time3;
 	time3 = Sys_DoubleTime ();
 	pass2 = (time2 - time1) * 1000;
 	pass3 = (time3 - time2) * 1000;
@@ -1041,6 +1081,18 @@ void _Host_Frame (double time)
 	rt_host_speeds_ms[RT_HOST_SPEED_SERVER] = (float)pass1;
 	rt_host_speeds_ms[RT_HOST_SPEED_GFX] = (float)pass2;
 	rt_host_speeds_ms[RT_HOST_SPEED_SOUND] = (float)pass3;
+
+	const host_bench_marks_t marks = {
+		.frame_start = frame_start_t,
+		.after_sync = t_after_sync,
+		.after_cmd = t_after_cmd,
+		.after_sv = t_after_sv,
+		.after_cl = t_after_cl,
+		.scr_start = time1,
+		.after_scr = t_after_scr,
+		.end = time2,
+	};
+	Host_BenchCommitDetail (&marks, pass3);
 
 	RT_Bench_HostFrame ();
 
