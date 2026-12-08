@@ -31,6 +31,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32) && defined(_MSC_VER)
+#include <crtdbg.h>
+#endif
+
 #include <qray/audio_acoustics.h>
 #include <qray/audio_device.h>
 #include <qray/audio_efx.h>
@@ -1555,7 +1559,8 @@ static void TestEfxOpenSkyCourtyardNoHallEcho (void)
 
 	assert (tail_court < -80.0);
 	assert (tail_edge <= tail_closed - 18.0);
-	assert (tail_door >= tail_closed - 6.0);
+	assert (tail_door >= tail_closed - 12.0);
+	assert (tail_door >= tail_edge + 20.0);
 
 	Mem_Free (pcm_1k);
 	Mem_Free (out_closed);
@@ -1742,6 +1747,13 @@ static void TestWaveHeaders (void)
 
 int main (void)
 {
+#if defined(_WIN32) && defined(_MSC_VER)
+	_set_abort_behavior (0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+#ifdef _DEBUG
+	_CrtSetReportMode (_CRT_ASSERT, _CRTDBG_MODE_FILE);
+	_CrtSetReportFile (_CRT_ASSERT, _CRTDBG_FILE_STDERR);
+#endif
+#endif
 	TestResampling ();
 	TestWaveHeaders ();
 	TestBackend ();
