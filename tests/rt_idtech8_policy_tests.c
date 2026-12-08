@@ -238,15 +238,15 @@ static void TestShippedDefaultsAndVersion (const char *root, const char *vidsdl,
 	if (qdef)
 	{
 		CHECK (strstr (qdef, "#define ENGINE_VERSION   0.71") != NULL, "quakedef.h must bump ENGINE_VERSION to 0.71");
-		CHECK (strstr (qdef, "#define ENGINE_VER_PATCH 0") != NULL, "quakedef.h must set ENGINE_VER_PATCH 0");
+		CHECK (strstr (qdef, "#define ENGINE_VER_PATCH 1") != NULL, "quakedef.h must set ENGINE_VER_PATCH 1");
 		free (qdef);
 	}
 
 	char *rc = ReadFile (root, "Windows/QuakeRay.rc");
 	if (rc)
 	{
-		CHECK (strstr (rc, "FILEVERSION 0,71,0,0") != NULL, "QuakeRay.rc FILEVERSION must be 0,71,0,0");
-		CHECK (strstr (rc, "\"0.71.0\"") != NULL, "QuakeRay.rc FileVersion/ProductVersion must be 0.71.0");
+		CHECK (strstr (rc, "FILEVERSION 0,71,1,0") != NULL, "QuakeRay.rc FILEVERSION must be 0,71,1,0");
+		CHECK (strstr (rc, "\"0.71.1\"") != NULL, "QuakeRay.rc FileVersion/ProductVersion must be 0.71.1");
 		free (rc);
 	}
 }
