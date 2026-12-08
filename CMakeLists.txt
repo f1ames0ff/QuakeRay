@@ -394,6 +394,8 @@ set(CORE_SOURCES
     Quake/pr_ext.c
     Quake/r_alias.c
     Quake/r_brush.c
+    Quake/r_fluid_fx.c
+    Quake/r_fluid_fx_math.c
     Quake/r_gpu_part.c
     Quake/r_part.c
     Quake/r_part_fte.c
@@ -834,6 +836,24 @@ if(BUILD_TESTING)
     target_compile_definitions(pinned_nails_tests PRIVATE QR_STATIC)
     add_test(NAME pinned_nails_tests COMMAND pinned_nails_tests)
     set_tests_properties(pinned_nails_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(fluid_fx_tests
+        tests/fluid_fx_tests.cpp
+        Quake/r_fluid_fx_math.c
+    )
+    target_compile_features(fluid_fx_tests PRIVATE cxx_std_20)
+    target_include_directories(fluid_fx_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(fluid_fx_tests PRIVATE QR_STATIC)
+    if(MSVC)
+        target_compile_options(fluid_fx_tests PRIVATE /W4 /EHsc)
+    else()
+        target_compile_options(fluid_fx_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME fluid_fx_tests COMMAND fluid_fx_tests)
+    set_tests_properties(fluid_fx_tests PROPERTIES TIMEOUT 30)
 endif()
 
 # ============================================================================

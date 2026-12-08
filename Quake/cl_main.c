@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_light_volume_local.h"
 #include "r_gpu_part.h"
 #include "r_pinned_nails.h"
+#include "r_fluid_fx.h"
 #include "../shared/rt_frame_policy.h"
 
 // we need to declare some mouse variables here, because the menu system
@@ -156,6 +157,7 @@ void CL_ClearState (void)
 
 	CL_ResetRtViewState ();
 	R_GpuParticles_Clear ();
+	R_FluidFX_Clear ();
 
 	// johnfitz -- cl_entities is now dynamically allocated
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
@@ -220,6 +222,7 @@ void CL_Disconnect (void)
 
 	CL_ResetRtViewState ();
 	R_GpuParticles_Clear ();
+	R_FluidFX_Clear ();
 }
 
 void CL_Disconnect_f (void)
@@ -817,6 +820,8 @@ void CL_RelinkEntities (void)
 
 	bobjrotate = anglemod (100 * cl.time);
 
+	R_FluidFX_BeginFrame ();
+
 	// start on the entity after the world
 	for (i = 1; cl.entities != NULL && i < cl.num_entities; i++)
 	{
@@ -854,6 +859,7 @@ void CL_RelinkEntities (void)
 			}
 
 		CL_TrackFlyingSpike (i, ent);
+		R_FluidFX_TrackEntity (i, ent);
 
 		modelflags = (ent->effects >> 24) & 0xff;
 		modelflags |= ent->model->flags;
@@ -1032,6 +1038,7 @@ void CL_RelinkEntities (void)
 	// johnfitz
 
 	R_PinnedNails_UpdateClient ();
+	R_FluidFX_CheckAxeSplash ();
 }
 
 #ifdef PSET_SCRIPT

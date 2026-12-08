@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "rt_distortions.h"
+#include "r_fluid_fx.h"
 
 int      num_temp_entities;
 entity_t cl_temp_entities[MAX_TEMP_ENTITIES];
@@ -81,6 +82,8 @@ void CL_UpdateBeam (qmodel_t *m, const char *trailname, const char *impactname, 
 {
 	beam_t *b;
 	int     i;
+
+	R_FluidFX_OnBeam (start, end);
 
 #ifdef PSET_SCRIPT
 	CL_SpawnBeamImpact (impactname, start, end);
@@ -159,6 +162,7 @@ static void CL_PlaySpikeRicochetSound (vec3_t pos)
 
 static void CL_SpawnTEntSpike (vec3_t pos, qboolean super_spike)
 {
+	R_FluidFX_OnSpikeImpact (pos, super_spike ? 1 : 0);
 	if (CVAR_TO_BOOL (new_particles))
 		R_GpuParticles_SpikeImpact (pos, super_spike ? 1 : 0);
 	else if (PScript_RunParticleEffectTypeString (pos, NULL, 1, super_spike ? "TE_SUPERSPIKE" : "TE_SPIKE"))
@@ -168,6 +172,7 @@ static void CL_SpawnTEntSpike (vec3_t pos, qboolean super_spike)
 
 static void CL_SpawnTEntGunshot (vec3_t pos, int count)
 {
+	R_FluidFX_OnGunshot (pos, count);
 	if (CVAR_TO_BOOL (new_particles))
 		R_ParticleGunshot (pos, count);
 	else if (PScript_RunParticleEffectTypeString (pos, NULL, count, "TE_GUNSHOT"))
@@ -176,6 +181,7 @@ static void CL_SpawnTEntGunshot (vec3_t pos, int count)
 
 static void CL_SpawnTEntExplosion (vec3_t pos)
 {
+	R_FluidFX_OnExplosion (pos, 128.0f, 0);
 	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_EXPLOSION"))
 		R_ParticleExplosion (pos);
 	RT_Distortion_SpawnShockwave (pos, 210.0f, 0.54f, 1.85f);
@@ -184,6 +190,7 @@ static void CL_SpawnTEntExplosion (vec3_t pos)
 
 static void CL_SpawnTEntTarExplosion (vec3_t pos)
 {
+	R_FluidFX_OnExplosion (pos, 144.0f, 1);
 	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_TAREXPLOSION"))
 		R_BlobExplosion (pos);
 	RT_Distortion_SpawnShockwave (pos, 238.0f, 0.62f, 1.85f);
@@ -194,6 +201,7 @@ static void CL_SpawnTEntColorExplosion (vec3_t pos, int colorStart, int colorLen
 {
 	dlight_t *dl;
 
+	R_FluidFX_OnExplosion (pos, 128.0f, 0);
 	if (CVAR_TO_BOOL (new_particles) ||
 	    PScript_RunParticleEffectTypeString (pos, NULL, 1, va ("TE_EXPLOSION2_%i_%i", colorStart, colorLength)))
 		R_ParticleExplosion2 (pos, colorStart, colorLength);
@@ -240,6 +248,7 @@ void CL_ParseTEnt (void)
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
+		R_FluidFX_OnProjectileImpact (pos, 0.45f, 1.10f);
 		CL_HandleWizSpikeImpact (pos);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_WIZSPIKE"))
 			R_RunParticleEffect (pos, vec3_origin, 20, 30);
@@ -250,6 +259,7 @@ void CL_ParseTEnt (void)
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
+		R_FluidFX_OnProjectileImpact (pos, 0.45f, 1.15f);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_KNIGHTSPIKE"))
 			R_RunParticleEffect (pos, vec3_origin, 226, 20);
 		S_StartSound (-1, 0, cl_sfx_knighthit, pos, 1, 1);
@@ -312,6 +322,7 @@ void CL_ParseTEnt (void)
 		pos[0] = MSG_ReadCoord (cl.protocolflags);
 		pos[1] = MSG_ReadCoord (cl.protocolflags);
 		pos[2] = MSG_ReadCoord (cl.protocolflags);
+		R_FluidFX_OnLavaSplash (pos);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_LAVASPLASH"))
 			R_LavaSplash (pos);
 		RT_Distortion_SpawnShockwave (pos, 182.0f, 0.55f, 1.00f);

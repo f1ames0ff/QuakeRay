@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_light_volume_local.h"
 #include "rt_distortions.h"
 #include "rt_weapon_fx.h"
+#include "r_fluid_fx.h"
 #include <float.h>
 
 // johnfitz -- new cvars
@@ -237,6 +238,7 @@ void R_Init (void)
 	R_InitParticles ();
 	R_SmokeInit ();
 	RT_WeaponFX_Init ();
+	R_FluidFX_Init ();
 
 	Sky_Init (); // johnfitz
 	Fog_Init (); // johnfitz
@@ -457,6 +459,7 @@ void R_NewMap (void)
 	RT_ParseElights ();
 	RT_BuildStyledLightIndex ();
 	RT_ParseTeleports();
+	R_FluidFX_OnMapLoad ();
 
 // !!!SHIPPING HACK!!!
 	if (strcmp (cl.worldmodel->name, "maps/e4m6.bsp") == 0)

@@ -234,6 +234,20 @@ extern "C" QrResult QRCONV QR_QuakeSpawnParticleBurst(
     return qrSpawnParticleBurst(instance, &converted);
 }
 
+extern "C" QrResult QRCONV QR_QuakeSpawnLiquidSplash(
+    QrInstance instance, const QrLiquidSplashInfo *splashInfo)
+{
+    if (splashInfo == nullptr)
+    {
+        return qrSpawnLiquidSplash(instance, splashInfo);
+    }
+
+    QrLiquidSplashInfo converted = *splashInfo;
+    QuakePointToMeters(converted.origin);
+    QuakePointToMeters(converted.velocity);
+    return qrSpawnLiquidSplash(instance, &converted);
+}
+
 extern "C" QrResult QRCONV QR_QuakeUploadParticleEmitters(
     QrInstance instance, uint32_t count, const QrParticleEmitterInfo *emitters)
 {
@@ -280,6 +294,42 @@ extern "C" QrResult QRCONV QR_QuakeSetVectorFieldVolumes(
     }
 
     return qrSetVectorFieldVolumes(instance, capped, converted.data());
+}
+
+extern "C" QrResult QRCONV QR_QuakeSetMediumVolumes(
+    QrInstance instance, uint32_t count, const QrMediumVolume *volumes)
+{
+    if (volumes == nullptr || count == 0)
+    {
+        return qrSetMediumVolumes(instance, count, volumes);
+    }
+
+    const uint32_t maxVolumes = static_cast<uint32_t>(QR_MAX_MEDIUM_VOLUMES);
+    const uint32_t capped = (count < maxVolumes) ? count : maxVolumes;
+    std::vector<QrMediumVolume> &converted = ThreadScratch<QrMediumVolume>();
+    converted.assign(volumes, volumes + capped);
+
+    for (QrMediumVolume &volume : converted)
+    {
+        for (int row = 0; row < 3; row++)
+        {
+            for (int col = 0; col < 4; col++)
+            {
+                volume.worldFromLocal.matrix[row][col] *= QR_QUAKE_UNIT_IN_METERS;
+            }
+        }
+        QuakePointToMeters(volume.flowVelocity);
+        if (volume.turbulenceStrength > 0.0f)
+        {
+            volume.turbulenceStrength *= QR_QUAKE_UNIT_IN_METERS;
+        }
+        if (volume.turbulenceFrequency > 0.0f)
+        {
+            volume.turbulenceFrequency *= kQuakeUnitsPerMeter;
+        }
+    }
+
+    return qrSetMediumVolumes(instance, capped, converted.data());
 }
 
 extern "C" QrResult QRCONV QR_QuakeUploadDecal(QrInstance instance, const QrDecalUploadInfo *uploadInfo)
