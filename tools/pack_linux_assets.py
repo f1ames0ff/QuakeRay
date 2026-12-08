@@ -67,6 +67,15 @@ def unpack_quake_pak(pak_path: Path, dest_dir: Path) -> None:
             out_path.write_bytes(stream.read(length))
 
 
+def _stage_hrtf_dataset(repo: Path, build_dir: Path) -> None:
+    hrtf_src = repo / "renderer/Assets/audio/quakeray-neutral.mhr"
+    if not hrtf_src.is_file():
+        return
+    hrtf_dir = build_dir / "hrtf"
+    hrtf_dir.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(hrtf_src, hrtf_dir / "quakeray-neutral.mhr")
+
+
 def pack_engine_assets(repo: Path, build_dir: Path, *, require_shaders: bool = False) -> bool:
     repo = repo.resolve()
     build_dir = build_dir.resolve()
@@ -86,6 +95,8 @@ def pack_engine_assets(repo: Path, build_dir: Path, *, require_shaders: bool = F
     materials_src = repo / "renderer/Source/materials.yaml"
     if materials_src.is_file():
         shutil.copy2(materials_src, game_dir / "qray.materials.yaml")
+
+    _stage_hrtf_dataset(repo, build_dir)
 
     shader_dir = repo / "renderer/Build"
     spv_files = sorted(shader_dir.glob("*.spv")) if shader_dir.is_dir() else []

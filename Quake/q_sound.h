@@ -68,9 +68,10 @@ typedef struct
 	int    looping;  /* where to loop, -1 = no looping		*/
 	int    entnum;   /* to allow overriding a specific sound		*/
 	int    entchannel;
-	vec3_t origin;     /* origin of sound effect			*/
-	vec_t  dist_mult;  /* distance multiplier (attenuation/clipK)	*/
-	int    master_vol; /* 0-255 master volume				*/
+	vec3_t   origin;     /* origin of sound effect			*/
+	vec_t    dist_mult;  /* distance multiplier (attenuation/clipK)	*/
+	int      master_vol; /* 0-255 master volume				*/
+	qboolean is_ui;
 } channel_t;
 
 #define WAV_FORMAT_PCM 1
@@ -152,6 +153,11 @@ extern cvar_t snd_mixspeed;
 extern cvar_t sfxvolume;
 extern cvar_t loadas8bit;
 extern cvar_t s_openal_hrtf;
+extern cvar_t s_openal_hrtf_profile;
+extern cvar_t s_efx;
+extern cvar_t s_efx_reverb_gain;
+extern cvar_t s_efx_occlusion;
+extern cvar_t s_efx_underwater;
 
 #define MAX_RAW_SAMPLES 8192
 extern portable_samplepair_t s_rawsamples[MAX_RAW_SAMPLES];
@@ -159,7 +165,22 @@ extern portable_samplepair_t s_rawsamples[MAX_RAW_SAMPLES];
 extern cvar_t bgmvolume;
 
 void        S_LocalSound (const char *name);
+void        S_SetSpatialSoundMode (int mode);
 sfxcache_t *S_LoadSound (sfx_t *s);
+
+static inline int S_SamplesToOutputTicks (int samples, int rate)
+{
+	if (samples <= 0 || rate <= 0 || snd_output.speed <= 0)
+		return 0;
+	return (int)(((int64_t)samples * snd_output.speed + rate - 1) / rate);
+}
+
+static inline int S_OutputTicksToSamples (int ticks, int rate)
+{
+	if (ticks <= 0 || rate <= 0 || snd_output.speed <= 0)
+		return 0;
+	return (int)(((int64_t)ticks * rate) / snd_output.speed);
+}
 
 wavinfo_t GetWavinfo (const char *name, byte *wav, int wavlength);
 

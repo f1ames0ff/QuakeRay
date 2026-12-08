@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "bgmusic.h"
 #include "snd_openal.h"
 #include "snd_eq.h"
+#include "snd_acoustics.h"
 
 static void S_Play (void);
 static void S_PlayVol (void);
@@ -70,7 +71,10 @@ static qboolean sound_ready = false;
 static void S_BackendStart (void);
 static void S_BackendShutdown (void);
 static void S_OpenALChanged (cvar_t *var);
+static void S_OpenALProfileChanged (cvar_t *var);
 static void S_MixSpeedChanged (cvar_t *var);
+
+static qboolean snd_suppress_restart = false;
 
 SDL_mutex *snd_mutex;
 
@@ -88,7 +92,12 @@ static cvar_t ambient_fade = {"ambient_fade", "100", CVAR_NONE};
 static cvar_t snd_show = {"snd_show", "0", CVAR_NONE};
 
 cvar_t s_openal_hrtf = {"s_openal_hrtf", "2", CVAR_ARCHIVE};
+cvar_t s_openal_hrtf_profile = {"s_openal_hrtf_profile", "neutral", CVAR_ARCHIVE};
 cvar_t s_openal_max_sources = {"s_openal_max_sources", "256", CVAR_ARCHIVE};
+cvar_t s_efx = {"s_efx", "1", CVAR_ARCHIVE};
+cvar_t s_efx_reverb_gain = {"s_efx_reverb_gain", "0.35", CVAR_ARCHIVE};
+cvar_t s_efx_occlusion = {"s_efx_occlusion", "1", CVAR_ARCHIVE};
+cvar_t s_efx_underwater = {"s_efx_underwater", "1", CVAR_ARCHIVE};
 
 static void S_SoundInfo_f (void)
 {
@@ -99,6 +108,29 @@ static void S_SoundInfo_f (void)
 	}
 
 	Con_Printf ("OpenAL Soft: %d bit, %s, %d Hz\n", snd_output.samplebits, (snd_output.channels == 2) ? "stereo" : "mono", snd_output.speed);
+	Con_Printf ("HRTF: %s (profile \"%s\", dataset \"%s\"), resampler: %s\n",
+	            SNDAL_HrtfEnabled () ? "enabled" : "disabled",
+	            s_openal_hrtf_profile.string,
+	            SNDAL_HrtfDatasetName (),
+	            SNDAL_ResamplerName ());
+	{
+		QrAudioEfxStatus st;
+
+		SNDAL_EfxStatus (&st);
+		if (!st.available)
+		{
+			Con_Printf ("EFX acoustics: unavailable\n");
+		}
+		else
+		{
+			static const char *const mode_names[] = {"off", "subtle", "normal"};
+			int                      m = CLAMP (0, st.mode, 2);
+
+			Con_Printf ("EFX acoustics: %s (wet %.2f, decay %.2fs, room %.1fm, sky %.0f%%%s)\n",
+			            mode_names[m], st.wet_gain, st.decay_time, st.room_size_m,
+			            st.sky_fraction * 100.0f, st.underwater ? ", underwater" : "");
+		}
+	}
 	Con_Printf ("%5d total_channels\n", total_channels);
 }
 
@@ -114,8 +146,6 @@ static void S_BackendShutdown (void)
 
 static void S_RestartBackend (void)
 {
-	int oldspeed;
-
 	if (!snd_initialized)
 		return;
 	if (!sound_ready)
@@ -124,7 +154,6 @@ static void S_RestartBackend (void)
 		return;
 	}
 
-	oldspeed = snd_output.speed;
 	Con_Printf ("Restarting sound backend\n");
 	if (sound_started)
 		S_StopAllSounds (true);
@@ -139,8 +168,6 @@ static void S_RestartBackend (void)
 		if (snd_blocked)
 			SNDAL_BlockSound ();
 		Con_Printf ("Audio: %d bit, %s, %d Hz\n", snd_output.samplebits, (snd_output.channels == 2) ? "stereo" : "mono", snd_output.speed);
-		if (snd_output.speed != oldspeed)
-			S_ClearAll ();
 	}
 	else
 	{
@@ -167,6 +194,35 @@ static void S_OpenALChanged (cvar_t *var)
 		Cvar_SetValueQuick (var, (float)(int)value);
 		return;
 	}
+	if (!snd_suppress_restart)
+		S_RestartBackend ();
+}
+
+static void S_OpenALProfileChanged (cvar_t *var)
+{
+	(void)var;
+	if (!snd_suppress_restart)
+		S_RestartBackend ();
+}
+
+void S_SetSpatialSoundMode (int mode)
+{
+	snd_suppress_restart = true;
+	if (mode <= 0)
+	{
+		Cvar_SetValueQuick (&s_openal_hrtf, 0.0f);
+	}
+	else if (mode == 1)
+	{
+		Cvar_SetQuick (&s_openal_hrtf_profile, "neutral");
+		Cvar_SetValueQuick (&s_openal_hrtf, 1.0f);
+	}
+	else
+	{
+		Cvar_SetQuick (&s_openal_hrtf_profile, "kemar");
+		Cvar_SetValueQuick (&s_openal_hrtf, 1.0f);
+	}
+	snd_suppress_restart = false;
 	S_RestartBackend ();
 }
 
@@ -184,6 +240,39 @@ static void S_MixSpeedChanged (cvar_t *var)
 		return;
 	}
 	S_RestartBackend ();
+}
+
+static void S_EfxModeChanged (cvar_t *var)
+{
+	if (!isfinite (var->value))
+	{
+		Cvar_SetValueQuick (var, 1.0f);
+		return;
+	}
+	if (var->value < 0.0f || var->value > 2.0f || var->value != (int)var->value)
+		Cvar_SetValueQuick (var, (float)(int)CLAMP (0.0f, var->value, 2.0f));
+}
+
+static void S_EfxToggleChanged (cvar_t *var)
+{
+	if (!isfinite (var->value))
+	{
+		Cvar_SetValueQuick (var, 1.0f);
+		return;
+	}
+	if (var->value < 0.0f || var->value > 1.0f || var->value != (int)var->value)
+		Cvar_SetValueQuick (var, (var->value != 0.0f) ? 1.0f : 0.0f);
+}
+
+static void S_EfxGainChanged (cvar_t *var)
+{
+	if (!isfinite (var->value))
+	{
+		Cvar_SetValueQuick (var, 0.35f);
+		return;
+	}
+	if (var->value < 0.0f || var->value > 1.0f)
+		Cvar_SetValueQuick (var, CLAMP (0.0f, var->value, 1.0f));
 }
 
 /*
@@ -230,7 +319,12 @@ void S_Init (void)
 	Cvar_RegisterVariable (&ambient_fade);
 	Cvar_RegisterVariable (&snd_show);
 	Cvar_RegisterVariable (&s_openal_hrtf);
+	Cvar_RegisterVariable (&s_openal_hrtf_profile);
 	Cvar_RegisterVariable (&s_openal_max_sources);
+	Cvar_RegisterVariable (&s_efx);
+	Cvar_RegisterVariable (&s_efx_reverb_gain);
+	Cvar_RegisterVariable (&s_efx_occlusion);
+	Cvar_RegisterVariable (&s_efx_underwater);
 	Cvar_RegisterVariable (&snd_mixspeed);
 
 	SNDEQ_Init ();
@@ -253,10 +347,19 @@ void S_Init (void)
 	}
 
 	Cvar_SetCallback (&s_openal_hrtf, S_OpenALChanged);
+	Cvar_SetCallback (&s_openal_hrtf_profile, S_OpenALProfileChanged);
 	Cvar_SetCallback (&s_openal_max_sources, S_OpenALChanged);
+	Cvar_SetCallback (&s_efx, S_EfxModeChanged);
+	Cvar_SetCallback (&s_efx_reverb_gain, S_EfxGainChanged);
+	Cvar_SetCallback (&s_efx_occlusion, S_EfxToggleChanged);
+	Cvar_SetCallback (&s_efx_underwater, S_EfxToggleChanged);
 	Cvar_SetCallback (&snd_mixspeed, S_MixSpeedChanged);
 	S_OpenALChanged (&s_openal_hrtf);
 	S_OpenALChanged (&s_openal_max_sources);
+	S_EfxModeChanged (&s_efx);
+	S_EfxGainChanged (&s_efx_reverb_gain);
+	S_EfxToggleChanged (&s_efx_occlusion);
+	S_EfxToggleChanged (&s_efx_underwater);
 	S_MixSpeedChanged (&snd_mixspeed);
 
 	known_sfx = (sfx_t *)Mem_Alloc (MAX_SFX * sizeof (sfx_t));
@@ -427,7 +530,7 @@ spatializes a channel
 void SND_Spatialize (channel_t *ch)
 {
 	vec_t  dot;
-	vec_t  dist;
+	vec_t  dist, atten;
 	vec_t  lscale, rscale, scale;
 	vec3_t source_vec;
 
@@ -448,13 +551,18 @@ void SND_Spatialize (channel_t *ch)
 	lscale = 1.0 - dot;
 
 	// add in distance effect
-	scale = (1.0 - dist) * rscale;
+	atten = SNDAC_DistanceAttenuation (dist);
+	scale = atten * rscale;
 	ch->rightvol = (int)(ch->master_vol * scale);
+	if (ch->rightvol == 0 && ch->master_vol > 0 && scale > 0.0f)
+		ch->rightvol = 1;
 	if (ch->rightvol < 0)
 		ch->rightvol = 0;
 
-	scale = (1.0 - dist) * lscale;
+	scale = atten * lscale;
 	ch->leftvol = (int)(ch->master_vol * scale);
+	if (ch->leftvol == 0 && ch->master_vol > 0 && scale > 0.0f)
+		ch->leftvol = 1;
 	if (ch->leftvol < 0)
 		ch->leftvol = 0;
 }
@@ -463,12 +571,34 @@ void SND_Spatialize (channel_t *ch)
 // Start a sound effect
 // =======================================================================
 
-void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float fvol, float attenuation)
+static void S_ApplySameFrameSoundOffset (channel_t *target_chan, const sfx_t *sfx, const sfxcache_t *sc)
 {
-	channel_t  *target_chan, *check;
+	channel_t *check = &snd_channels[NUM_AMBIENTS];
+	int        ch_idx;
+
+	for (ch_idx = NUM_AMBIENTS; ch_idx < NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS; ch_idx++, check++)
+	{
+		int skip;
+
+		if (check == target_chan || check->sfx != sfx || check->pos)
+			continue;
+		/* LordHavoc: fixed skip calculations */
+		skip = (int)(0.1 * sc->speed);
+		if (skip > sc->length)
+			skip = sc->length;
+		if (skip > 0)
+			skip = rand () % skip;
+		target_chan->pos += skip;
+		target_chan->end = paintedtime + S_SamplesToOutputTicks (sc->length - target_chan->pos, sc->speed);
+		break;
+	}
+}
+
+static void S_StartSoundEx (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float fvol, float attenuation, qboolean is_ui)
+{
+	channel_t  *target_chan;
+	channel_t   zero_chan = {0};
 	sfxcache_t *sc;
-	int         ch_idx;
-	int         skip;
 
 	SDL_LockMutex (snd_mutex);
 	if (!sound_started || !sfx || nosound.value)
@@ -480,12 +610,15 @@ void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float 
 		goto unlock_mutex;
 
 	// spatialize
-	memset (target_chan, 0, sizeof (*target_chan));
+	*target_chan = zero_chan;
 	VectorCopy (origin, target_chan->origin);
+	if (!is_ui && entnum != cl.viewentity && attenuation > 0.0f && sfx)
+		attenuation *= SNDAC_AttenuationScale (SNDAC_ClassifySound (sfx->name));
 	target_chan->dist_mult = attenuation / sound_nominal_clip_dist;
 	target_chan->master_vol = (int)(fvol * 255);
 	target_chan->entnum = entnum;
 	target_chan->entchannel = entchannel;
+	target_chan->is_ui = is_ui;
 	SND_Spatialize (target_chan);
 
 	if (!target_chan->leftvol && !target_chan->rightvol)
@@ -500,34 +633,22 @@ void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float 
 	}
 
 	target_chan->sfx = sfx;
-	target_chan->pos = 0.0;
-	target_chan->end = paintedtime + sc->length;
+	target_chan->pos = 0;
+	target_chan->end = paintedtime + S_SamplesToOutputTicks (sc->length, sc->speed);
 
 	// if an identical sound has also been started this frame, offset the pos
 	// a bit to keep it from just making the first one louder
-	check = &snd_channels[NUM_AMBIENTS];
-	for (ch_idx = NUM_AMBIENTS; ch_idx < NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS; ch_idx++, check++)
-	{
-		if (check == target_chan)
-			continue;
-		if (check->sfx == sfx && !check->pos)
-		{
-			/* LordHavoc: fixed skip calculations */
-			skip = 0.1 * snd_output.speed;
-			if (skip > sc->length)
-				skip = sc->length;
-			if (skip > 0)
-				skip = rand () % skip;
-			target_chan->pos += skip;
-			target_chan->end -= skip;
-			break;
-		}
-	}
+	S_ApplySameFrameSoundOffset (target_chan, sfx, sc);
 
 	SNDAL_StartChannel (target_chan);
 
 unlock_mutex:
 	SDL_UnlockMutex (snd_mutex);
+}
+
+void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float fvol, float attenuation)
+{
+	S_StartSoundEx (entnum, entchannel, sfx, origin, fvol, attenuation, false);
 }
 
 void S_StopSound (int entnum, int entchannel)
@@ -653,7 +774,7 @@ void S_StaticSound (sfx_t *sfx, vec3_t origin, float vol, float attenuation)
 	VectorCopy (origin, ss->origin);
 	ss->master_vol = (int)vol;
 	ss->dist_mult = (attenuation / 64) / sound_nominal_clip_dist;
-	ss->end = paintedtime + sc->length;
+	ss->end = paintedtime + S_SamplesToOutputTicks (sc->length, sc->speed);
 
 	SND_Spatialize (ss);
 
@@ -737,12 +858,77 @@ int S_RawSamplesCursor (void)
 	return SNDAL_RawPosition ();
 }
 
+static int S_DecodeRawSample (const byte *data, int idx, int chan, int channels, int width)
+{
+	int sample_idx = idx * channels + chan;
+
+	if (width == 2)
+		return (int)((const short *)data)[sample_idx];
+	return (((int)data[sample_idx]) - 128) * 256;
+}
+
+static void S_PushRawPair (int left, int right)
+{
+	int dst = s_rawend & (MAX_RAW_SAMPLES - 1);
+
+	s_rawend++;
+	s_rawsamples[dst].left = left;
+	s_rawsamples[dst].right = right;
+}
+
+static void S_RawSamplesDirect (int samples, int width, int channels, const byte *data, int intVolume)
+{
+	int i;
+
+	for (i = 0; i < samples; i++)
+	{
+		int l = S_DecodeRawSample (data, i, 0, channels, width) * intVolume;
+		int r = (channels == 2) ? (S_DecodeRawSample (data, i, 1, channels, width) * intVolume) : l;
+
+		S_PushRawPair (l, r);
+	}
+}
+
+static void S_RawSamplesResample (int samples, int rate, int width, int channels, const byte *data, int intVolume)
+{
+	double step = (double)rate / snd_output.speed;
+	int    i;
+
+	for (i = 0;; i++)
+	{
+		double pos = i * step;
+		int    idx = (int)pos;
+		int    next;
+		double frac;
+		double s0;
+		double s1;
+		int    l;
+		int    r;
+
+		if (idx >= samples)
+			break;
+		next = (idx + 1 < samples) ? (idx + 1) : idx;
+		frac = pos - idx;
+		s0 = S_DecodeRawSample (data, idx, 0, channels, width);
+		s1 = S_DecodeRawSample (data, next, 0, channels, width);
+		l = (int)((s0 + (s1 - s0) * frac) * intVolume);
+		if (channels == 2)
+		{
+			s0 = S_DecodeRawSample (data, idx, 1, channels, width);
+			s1 = S_DecodeRawSample (data, next, 1, channels, width);
+			r = (int)((s0 + (s1 - s0) * frac) * intVolume);
+		}
+		else
+		{
+			r = l;
+		}
+		S_PushRawPair (l, r);
+	}
+}
+
 void S_RawSamples (int samples, int rate, int width, int channels, byte *data, float volume)
 {
-	int   i;
-	int   src, dst;
-	float scale;
-	int   intVolume;
+	int intVolume;
 
 	if (!snd_output.ready || snd_output.speed <= 0 || samples <= 0 || rate <= 0 || !data || !isfinite (volume) ||
 	    (channels != 1 && channels != 2) || (width != 1 && width != 2))
@@ -751,70 +937,12 @@ void S_RawSamples (int samples, int rate, int width, int channels, byte *data, f
 	if (s_rawend < S_RawSamplesCursor ())
 		s_rawend = S_RawSamplesCursor ();
 
-	scale = (float)rate / snd_output.speed;
 	volume = CLAMP (0.0f, volume, 1.0f);
 	intVolume = (int)(256 * volume);
-
-	if (channels == 2 && width == 2)
-	{
-		for (i = 0;; i++)
-		{
-			src = i * scale;
-			if (src >= samples)
-				break;
-			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
-			s_rawend++;
-			s_rawsamples[dst].left = ((short *)data)[src * 2] * intVolume;
-			s_rawsamples[dst].right = ((short *)data)[src * 2 + 1] * intVolume;
-		}
-	}
-	else if (channels == 1 && width == 2)
-	{
-		for (i = 0;; i++)
-		{
-			src = i * scale;
-			if (src >= samples)
-				break;
-			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
-			s_rawend++;
-			s_rawsamples[dst].left = ((short *)data)[src] * intVolume;
-			s_rawsamples[dst].right = ((short *)data)[src] * intVolume;
-		}
-	}
-	else if (channels == 2 && width == 1)
-	{
-		intVolume *= 256;
-
-		for (i = 0;; i++)
-		{
-			src = i * scale;
-			if (src >= samples)
-				break;
-			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
-			s_rawend++;
-			//	s_rawsamples [dst].left = ((signed char *) data)[src * 2] * intVolume;
-			//	s_rawsamples [dst].right = ((signed char *) data)[src * 2 + 1] * intVolume;
-			s_rawsamples[dst].left = (((byte *)data)[src * 2] - 128) * intVolume;
-			s_rawsamples[dst].right = (((byte *)data)[src * 2 + 1] - 128) * intVolume;
-		}
-	}
-	else if (channels == 1 && width == 1)
-	{
-		intVolume *= 256;
-
-		for (i = 0;; i++)
-		{
-			src = i * scale;
-			if (src >= samples)
-				break;
-			dst = s_rawend & (MAX_RAW_SAMPLES - 1);
-			s_rawend++;
-			//	s_rawsamples [dst].left = ((signed char *) data)[src] * intVolume;
-			//	s_rawsamples [dst].right = ((signed char *) data)[src] * intVolume;
-			s_rawsamples[dst].left = (((byte *)data)[src] - 128) * intVolume;
-			s_rawsamples[dst].right = (((byte *)data)[src] - 128) * intVolume;
-		}
-	}
+	if (rate == snd_output.speed)
+		S_RawSamplesDirect (samples, width, channels, data, intVolume);
+	else
+		S_RawSamplesResample (samples, rate, width, channels, data, intVolume);
 }
 
 /*
@@ -1037,7 +1165,7 @@ void S_LocalSound (const char *name)
 		Con_Printf ("S_LocalSound: can't cache %s\n", name);
 		goto unlock_mutex;
 	}
-	S_StartSound (cl.viewentity, -1, sfx, vec3_origin, 1, 1);
+	S_StartSoundEx (cl.viewentity, -1, sfx, vec3_origin, 1, 1, true);
 
 unlock_mutex:
 	SDL_UnlockMutex (snd_mutex);

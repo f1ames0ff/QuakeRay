@@ -2093,6 +2093,7 @@ enum
 	SOUND_OPT_MUSICVOL,
 	SOUND_OPT_MUSICEXT,
 	SOUND_OPT_SPATIAL,
+	SOUND_OPT_ACOUSTICS,
 	SOUND_OPT_FREQUENCY,
 	SOUND_OPT_EQUALIZER,
 	SOUND_OPTIONS_ITEMS
@@ -2108,6 +2109,69 @@ static void M_Menu_SoundOptions_f (void)
 	key_dest = key_menu;
 	m_state = m_sound;
 	m_entersound = true;
+}
+
+static int M_SpatialSoundMode (void)
+{
+	if (!SNDAL_HrtfEnabled ())
+		return 0;
+	if (!q_strcasecmp (s_openal_hrtf_profile.string, "kemar"))
+		return 2;
+	return 1;
+}
+
+static const char *M_SpatialSoundLabel (void)
+{
+	if (!SNDAL_HrtfEnabled ())
+		return "off";
+	if (!q_strcasecmp (s_openal_hrtf_profile.string, "kemar"))
+		return "kemar";
+	if (!s_openal_hrtf_profile.string[0] || !q_strcasecmp (s_openal_hrtf_profile.string, "neutral"))
+		return "neutral";
+	return SNDAL_HrtfDatasetName ();
+}
+
+static const char *M_AcousticsLabel (void)
+{
+	int mode;
+
+	if (!SNDAL_EfxAvailable ())
+		return "unavailable";
+	mode = CLAMP (0, (int)s_efx.value, 2);
+	if (mode == 0)
+		return "off";
+	if (mode == 2)
+		return "normal";
+	return "subtle";
+}
+
+static void M_StepAcousticsOption (int dir)
+{
+	int mode;
+
+	if (!SNDAL_EfxAvailable ())
+		return;
+	mode = CLAMP (0, (int)s_efx.value, 2);
+	mode = (mode + 3 + (dir >= 0 ? 1 : -1)) % 3;
+	Cvar_SetValueQuick (&s_efx, (float)mode);
+}
+
+static void M_StepFrequencyOption (int dir)
+{
+	int i;
+	int index = 0;
+	int count = (int)countof (sound_frequencies);
+
+	for (i = 0; i < count; i++)
+	{
+		if (sound_frequencies[i] == (int)snd_mixspeed.value)
+		{
+			index = i;
+			break;
+		}
+	}
+	index = (index + (dir >= 0 ? 1 : count - 1)) % count;
+	Cvar_SetValueQuick (&snd_mixspeed, (float)sound_frequencies[index]);
 }
 
 static void M_SoundOptions_AdjustSliders (int dir, qboolean mouse)
@@ -2137,27 +2201,18 @@ static void M_SoundOptions_AdjustSliders (int dir, qboolean mouse)
 		Cvar_SetValueQuick (&bgm_extmusic, (float)(((int)bgm_extmusic.value + 2 + dir) % 2));
 		break;
 	case SOUND_OPT_SPATIAL:
-		if ((int)s_openal_hrtf.value == 2)
-			Cvar_SetValueQuick (&s_openal_hrtf, SNDAL_HrtfEnabled () ? 0.0f : 1.0f);
-		else
-			Cvar_SetValueQuick (&s_openal_hrtf, s_openal_hrtf.value ? 0.0f : 1.0f);
-		break;
-	case SOUND_OPT_FREQUENCY:
 	{
-		int i, index = 0;
+		int mode = (M_SpatialSoundMode () + 3 + (dir >= 0 ? 1 : -1)) % 3;
 
-		for (i = 0; i < (int)countof (sound_frequencies); i++)
-		{
-			if (sound_frequencies[i] == (int)snd_mixspeed.value)
-			{
-				index = i;
-				break;
-			}
-		}
-		index = (index + (dir >= 0 ? 1 : (int)countof (sound_frequencies) - 1)) % (int)countof (sound_frequencies);
-		Cvar_SetValueQuick (&snd_mixspeed, (float)sound_frequencies[index]);
+		S_SetSpatialSoundMode (mode);
 		break;
 	}
+	case SOUND_OPT_ACOUSTICS:
+		M_StepAcousticsOption (dir);
+		break;
+	case SOUND_OPT_FREQUENCY:
+		M_StepFrequencyOption (dir);
+		break;
 	}
 }
 
@@ -2229,7 +2284,10 @@ static void M_SoundOptions_Draw (cb_context_t *cbx)
 	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * SOUND_OPT_MUSICEXT, bgm_extmusic.value);
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * SOUND_OPT_SPATIAL, "Spatial sound");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * SOUND_OPT_SPATIAL, SNDAL_HrtfEnabled () ? "on" : "off");
+	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * SOUND_OPT_SPATIAL, M_SpatialSoundLabel ());
+
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * SOUND_OPT_ACOUSTICS, "Room acoustics");
+	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * SOUND_OPT_ACOUSTICS, M_AcousticsLabel ());
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * SOUND_OPT_FREQUENCY, "Sound frequency");
 	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * SOUND_OPT_FREQUENCY, va ("%.1f kHz", snd_mixspeed.value / 1000.0));

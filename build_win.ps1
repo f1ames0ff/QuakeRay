@@ -230,6 +230,13 @@ if (Test-Path $stalePak) { Remove-Item $stalePak -Force }
 # the standalone editor can modify them.
 Copy-Item (Join-Path $srcRoot "materials.yaml") (Join-Path $gameDir "qray.materials.yaml") -Force
 
+$hrtfSrc = Join-Path $PSScriptRoot "renderer\Assets\audio\quakeray-neutral.mhr"
+if (Test-Path $hrtfSrc) {
+    $hrtfDir = Join-Path $BuildDir "hrtf"
+    if (-not (Test-Path $hrtfDir)) { New-Item -ItemType Directory -Path $hrtfDir -Force | Out-Null }
+    Copy-Item $hrtfSrc (Join-Path $hrtfDir "quakeray-neutral.mhr") -Force
+}
+
 $stage = Join-Path $BuildDir "qray_stage"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 $stage = (New-Item -ItemType Directory -Path $stage -Force).FullName
