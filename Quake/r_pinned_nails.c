@@ -69,6 +69,8 @@ typedef struct
 	uint32_t        i2;
 	float           rollRadians;
 	float           embedFrac;
+	float           decalSizeUnits;
+	uint32_t        decalRot90;
 	uint32_t        spawnSerial;
 	int             superSpike;
 	qboolean        active;
@@ -365,7 +367,8 @@ static void TransformLocalPoint (const QrTransform *mat, const float localPt[3],
 	}
 }
 
-static int EvalMonsterNailWorldPoseRO (const pinned_monster_nail_t *nail, float outPos[3], float outDir[3])
+static int EvalMonsterNailFrameRO (const pinned_monster_nail_t *nail, float outPos[3], float outDir[3],
+                                   float outNormal[3], float outTangent[3])
 {
 	if (nail->entnum <= 0 || nail->entnum >= cl.num_entities || cl.entities == NULL)
 		return 0;
@@ -403,8 +406,14 @@ static int EvalMonsterNailWorldPoseRO (const pinned_monster_nail_t *nail, float 
 		TransformLocalPoint (&entityTransform, localPt, triWorld[v]);
 	}
 
-	PinnedNail_EvalTriangleHit (triWorld[0], triWorld[1], triWorld[2], nail->bary, nail->localDir, outPos, outDir);
+	PinnedNail_EvalTriangleFrame (triWorld[0], triWorld[1], triWorld[2], nail->bary, nail->localDir,
+	                              nail->decalRot90, outPos, outDir, outNormal, outTangent);
 	return 1;
+}
+
+static int EvalMonsterNailWorldPoseRO (const pinned_monster_nail_t *nail, float outPos[3], float outDir[3])
+{
+	return EvalMonsterNailFrameRO (nail, outPos, outDir, NULL, NULL);
 }
 
 static void BrushEntityToWorldPose (const entity_t *ent, const pinned_wall_nail_t *nail,
@@ -917,6 +926,7 @@ void R_PinnedNails_TryMonsterImpact (const float org[3], const float dir[3], int
 	const uint32_t         slotIdx = AllocateMonsterNailSlot (best.entnum);
 	pinned_monster_nail_t *slot = &s_monsterNails[slotIdx];
 	const uint32_t         rnd = NextPinnedRand ();
+	const float            decalFrac = (float)((rnd >> 18u) & 255u) / 255.0f;
 
 	*slot = (pinned_monster_nail_t){0};
 	slot->entnum = best.entnum;
@@ -929,6 +939,8 @@ void R_PinnedNails_TryMonsterImpact (const float org[3], const float dir[3], int
 	VecCopy3 (best.hit.hitPos, slot->lastWorldPos);
 	slot->rollRadians = ((float)(rnd & 1023u) / 1024.0f) * kPinnedTwoPi;
 	slot->embedFrac = 0.45f + 0.13f * ((float)((rnd >> 10u) & 255u) / 255.0f);
+	slot->decalSizeUnits = (superSpike ? 6.2f : 5.0f) + (superSpike ? 1.4f : 1.2f) * decalFrac;
+	slot->decalRot90 = (rnd >> 26u) & 3u;
 	slot->spawnTime = cl.time;
 	slot->spawnSerial = NextPinnedSerial ();
 	slot->superSpike = superSpike ? 1 : 0;
@@ -1066,6 +1078,37 @@ static void UploadWallNailAt (uint32_t idx)
 	UploadSinglePinnedSpike (nail->superSpike, &pose, nail->spawnSerial, idx);
 }
 
+static void UploadDynamicBloodNailDecal (const float centerPos[3], const float worldNormal[3],
+                                         const float worldTangent[3], float sizeUnits, float depthUnits, float opacity)
+{
+	const QrMaterial mat = R_GpuParticles_GetBloodNailDecalMaterial ();
+	if (mat == QR_NO_MATERIAL)
+		return;
+
+	const float effSize = (sizeUnits > 0.0f) ? sizeUnits : 5.4f;
+	const float effDepth = (depthUnits > 0.0f) ? depthUnits : 2.6f;
+	const float xyScale = effSize * QR_QUAKE_UNIT_IN_METERS;
+	const float zScale = effDepth * QR_QUAKE_UNIT_IN_METERS;
+	vec3_t      rv;
+
+	CrossProduct (worldNormal, worldTangent, rv);
+
+	QrDecalUploadInfo upload = {0};
+	for (int r = 0; r < 3; r++)
+	{
+		upload.transform.matrix[r][0] = worldTangent[r] * xyScale;
+		upload.transform.matrix[r][1] = rv[r] * xyScale;
+		upload.transform.matrix[r][2] = worldNormal[r] * zScale;
+		upload.transform.matrix[r][3] = centerPos[r];
+	}
+	upload.material = mat;
+	upload.opacity = opacity;
+	upload.emissiveHeat = 0.0f;
+	upload.flags = QR_DECAL_UPLOAD_DYNAMIC_ONLY_BIT;
+	QrResult res = qrUploadDecal (vulkan_globals.instance, &upload);
+	QR_CHECK (res);
+}
+
 static void UploadMonsterNailAt (uint32_t idx)
 {
 	const pinned_monster_nail_t *nail = &s_monsterNails[idx];
@@ -1077,13 +1120,16 @@ static void UploadMonsterNailAt (uint32_t idx)
 		return;
 
 	pinned_spike_pose_t pose = {0};
-	if (!EvalMonsterNailWorldPoseRO (nail, pose.hitPos, pose.forwardDir))
+	vec3_t              triNormal, triTangent, center;
+	if (!EvalMonsterNailFrameRO (nail, pose.hitPos, pose.forwardDir, triNormal, triTangent))
 		return;
 
 	pose.rollRadians = nail->rollRadians;
 	pose.embedFrac = nail->embedFrac;
 	pose.lengthScale = lenScale;
 	UploadSinglePinnedSpike (nail->superSpike, &pose, nail->spawnSerial, MAX_WALL_PINNED_NAILS + idx);
+	VecMA3 (pose.hitPos, -0.15f, triNormal, center);
+	UploadDynamicBloodNailDecal (center, triNormal, triTangent, nail->decalSizeUnits, 2.6f, lenScale);
 }
 
 void R_PinnedNails_Upload (void)

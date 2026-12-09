@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.74.0
+
+### Added
+- **Moving-brush local-space surface stains** — GPU particle impacts now stamp blood, acid, and molten stains into per-object local coordinates on doors, lifts, and movable brush entities via [`QuakeRaySDK 0.72.0`](https://github.com/f1ames0ff/QuakeRaySDK) (`QR_API_VERSION 1.10.0000`) so stains travel accurately with the brush.
+- **Exact air-free BSP map liquid medium extractor** — added a pure C BSP half-space polyhedron clipper (`r_map_media`) that builds tight air-free medium boxes from `cl.worldmodel` (ignoring inflated `qbsp` leaf bounds and teleporter-only volumes) so blood and surface stains behave consistently around water and slime pools (including `E3M1`).
+- **Dynamic-only blood nail decals on monsters** — embedded nails stamp dynamic-only red blood entry decals aligned to the impacted triangle surface without bleeding onto walls behind the target.
+
+### Changed & Fixed
+- **Liquid blood optics & decal-floor pass-through guard** — tuned GPU blood velocity/radius/absorption response in air and underwater, enabled screen-space blood splats on both classic and liquid modes, and prevented `PASS_THROUGH` medium volumes beneath solid decal-receiving floors from suppressing surface stains.
+
 ## v0.73.0
 
 ### Added

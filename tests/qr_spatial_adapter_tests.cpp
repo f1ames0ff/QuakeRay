@@ -122,6 +122,10 @@ QrResult QRCONV qrSetVectorFieldVolumes(QrInstance, uint32_t, const QrVectorFiel
     return QR_SUCCESS;
 }
 
+QrResult QRCONV qrStampSurfaceStain(QrInstance, const QrSurfaceStainInfo *)
+{
+    return QR_SUCCESS;
+}
 QrResult QRCONV qrSetMediumVolumes(QrInstance, uint32_t, const QrMediumVolume *)
 {
     return QR_SUCCESS;

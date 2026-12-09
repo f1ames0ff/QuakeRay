@@ -460,6 +460,7 @@ void R_NewMap (void)
 	RT_BuildStyledLightIndex ();
 	RT_ParseTeleports();
 	R_FluidFX_OnMapLoad ();
+	R_GpuParticles_UploadMapMedia ();
 
 // !!!SHIPPING HACK!!!
 	if (strcmp (cl.worldmodel->name, "maps/e4m6.bsp") == 0)

@@ -36,6 +36,7 @@ QrResult QRCONV QR_QuakeUploadRasterizedGeometry(QrInstance instance,
 QrResult QRCONV QR_QuakeUploadParticles(QrInstance instance, const QrParticleUploadInfo *uploadInfo);
 QrResult QRCONV QR_QuakeSpawnParticleBurst(QrInstance instance, const QrParticleBurstInfo *burstInfo);
 QrResult QRCONV QR_QuakeSpawnLiquidSplash(QrInstance instance, const QrLiquidSplashInfo *splashInfo);
+QrResult QRCONV QR_QuakeStampSurfaceStain(QrInstance instance, const QrSurfaceStainInfo *stainInfo);
 QrResult QRCONV QR_QuakeUploadParticleEmitters(QrInstance instance, uint32_t count,
                                                const QrParticleEmitterInfo *emitters);
 QrResult QRCONV QR_QuakeSetVectorFieldVolumes(QrInstance instance, uint32_t count,
@@ -74,6 +75,7 @@ QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFrameInfo *dr
 #define qrUploadParticles QR_QuakeUploadParticles
 #define qrSpawnParticleBurst QR_QuakeSpawnParticleBurst
 #define qrSpawnLiquidSplash QR_QuakeSpawnLiquidSplash
+#define qrStampSurfaceStain QR_QuakeStampSurfaceStain
 #define qrUploadParticleEmitters QR_QuakeUploadParticleEmitters
 #define qrSetVectorFieldVolumes QR_QuakeSetVectorFieldVolumes
 #define qrSetMediumVolumes QR_QuakeSetMediumVolumes

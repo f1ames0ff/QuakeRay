@@ -18,6 +18,8 @@
 #ifndef R_GPU_PART_H
 #define R_GPU_PART_H
 
+#include <qray/qray.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -31,8 +33,10 @@ static inline int R_GpuParticles_IsBloodColor (int color, int count)
 
 int  R_GpuParticles_Enabled (void);
 int  R_GpuParticles_BloodMode (void);
-void R_GpuParticles_InitImpactDecals (void);
-void R_GpuParticles_UploadDecals (void);
+void       R_GpuParticles_InitImpactDecals (void);
+QrMaterial R_GpuParticles_GetBloodNailDecalMaterial (void);
+void       R_GpuParticles_UploadDecals (void);
+void R_GpuParticles_UploadMapMedia (void);
 void R_GpuParticles_Clear (void);
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count, int allow_screen_blood);
 void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int heavy);
