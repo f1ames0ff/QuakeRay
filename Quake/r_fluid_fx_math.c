@@ -19,7 +19,6 @@
 
 #include <float.h>
 #include <math.h>
-#include <string.h>
 
 static int IsLiquidMediumKind (int32_t kind)
 {
@@ -196,7 +195,7 @@ static uint32_t EmitMediumVolumes (const fluid_leaf_box_t *boxes, size_t count,
 	{
 		const fluid_leaf_box_t *b = &boxes[i];
 		QrMediumVolume         *v = &out_vols[i];
-		memset (v, 0, sizeof (*v));
+		*v = (QrMediumVolume){0};
 
 		const float hx = fmaxf (1.0f, 0.5f * (b->maxs[0] - b->mins[0]));
 		const float hy = fmaxf (1.0f, 0.5f * (b->maxs[1] - b->mins[1]));
@@ -466,7 +465,7 @@ void R_FluidFX_EvaluateEntityCrossing (fluid_entity_state_t *st,
                                        fluid_entity_action_t *out_action)
 {
 	if (out_action != NULL)
-		memset (out_action, 0, sizeof (*out_action));
+		*out_action = (fluid_entity_action_t){0};
 	if (st == NULL || sample == NULL || out_action == NULL)
 		return;
 
@@ -513,7 +512,8 @@ void R_FluidFX_ResetBudget (fluid_splash_budget_t *budget, int reset_dedup)
 	if (reset_dedup)
 	{
 		budget->dedup_cursor = 0u;
-		memset (budget->dedup, 0, sizeof (budget->dedup));
+		for (uint32_t i = 0u; i < R_FLUID_FX_DEDUP_SLOTS; i++)
+			budget->dedup[i] = (fluid_splash_dedup_entry_t){0};
 	}
 }
 

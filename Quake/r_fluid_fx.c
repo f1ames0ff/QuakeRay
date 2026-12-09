@@ -82,7 +82,8 @@ static float ClampUnit (float v, float lo, float hi)
 
 static void ResetEntityAndAxeState (int clear_volumes)
 {
-	memset (s_entity_states, 0, sizeof (s_entity_states));
+	for (size_t i = 0u; i < MAX_EDICTS; i++)
+		s_entity_states[i] = (fluid_entity_state_t){0};
 	R_FluidFX_ResetBudget (&s_splash_budget, 1);
 	s_prev_axe_model = NULL;
 	s_prev_axe_frame = -1;
@@ -104,7 +105,7 @@ static void ResolveLinearLiquidTint (int32_t medium, QrBool32 *out_use_custom, Q
 	else
 	{
 		*out_use_custom = QR_FALSE;
-		memset (out_color, 0, sizeof (*out_color));
+		*out_color = (QrFloat3D){0};
 		return;
 	}
 
@@ -137,8 +138,7 @@ static void SubmitLiquidSplash (int32_t medium, const float hit_pos[3], const fl
 		hit_pos[2] + 2.0f * normal[2],
 	};
 
-	QrLiquidSplashInfo splash;
-	memset (&splash, 0, sizeof (splash));
+	QrLiquidSplashInfo splash = {0};
 	splash.medium = (QrParticleMediumKind)medium;
 	splash.origin.data[0] = hit_pos[0];
 	splash.origin.data[1] = hit_pos[1];
@@ -386,8 +386,7 @@ void R_FluidFX_TrackEntity (int entnum, const entity_t *ent)
 	if (ShouldSkipEntityTracking (entnum, ent))
 		return;
 
-	fluid_entity_sample_t sample;
-	memset (&sample, 0, sizeof (sample));
+	fluid_entity_sample_t sample = {0};
 	ComputeEntitySampleBounds (entnum, ent, sample.feet, sample.center, sample.top,
 	                           &sample.radius_xy, &sample.height);
 
