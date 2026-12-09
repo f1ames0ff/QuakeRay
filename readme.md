@@ -4,7 +4,7 @@
 
 **QuakeRay** brings **full real-time path tracing** to the classic 1996 *Quake* on **Windows and Linux** — keeping every rocket jump, secret wall, mod, and feel of the original game intact while replacing baked 1990s lighting with physically simulated light, shadows, atmosphere, water, and reflections powered by Vulkan hardware ray tracing and [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK).
 
-[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.75.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
+[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.76.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
 
 ---
 
@@ -51,8 +51,8 @@ QuakeRay builds on QuakeSpasm and vkQuake compatibility while automatically disc
 ### 8. Standalone Visual Editor (`quakerayeditor`)
 Want to restyle an episode, paint glowing moss, tweak water roughness, or relight a favorite arena? You can do it live without ever opening Hammer/TrenchBroom or recompiling a `.bsp` map:
 - Paint **PBR materials** (roughness, metalness, emission, glass, water, mirror, light projectors, Relief POM depth) and **feathered SSS masks** with a live circular brush directly on surfaces, or synthesize **4x upscaled PBR texture sets** locally on GPU via the integrated Vulkan AI pipeline (`quakeray_ai_worker`).
-- Place, move, aim, and **marquee multi-select** custom point/spot lights with 3D gizmos, batch-edit groups of lights, and switch **cosmic sky / planet presets** alongside the **24-hour sky ephemeris**.
-- Visual authoring lives exclusively in the **standalone `quakerayeditor`** app on Windows and Linux (no longer embedded inside the game binary); it exports `qray.materials.yaml` and `qray.lights.yaml` sidecar files loaded automatically by QuakeRay at runtime.
+- Place, move, aim, and **marquee multi-select** custom point/spot lights with unified 3D translate/rotate gizmos, batch-edit groups of lights, author monster **Physics** dismemberment cut planes with live capped mesh slicing preview, and switch **cosmic sky / planet presets** alongside the **24-hour sky ephemeris**.
+- Visual authoring lives exclusively in the **standalone `quakerayeditor`** app on Windows and Linux (no longer embedded inside the game binary); it exports `qray.materials.yaml`, `qray.lights.yaml`, and `qray.dismember.yaml` sidecar files loaded automatically by QuakeRay at runtime.
 
 ### 9. 3D Binaural HRTF Audio & Geometry-Aware Room Acoustics
 Powered by **OpenAL Soft** through [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK)'s reusable `qray::audio` module, QuakeRay pairs full 3D spatialization with live room acoustics derived from the level's actual geometry:
