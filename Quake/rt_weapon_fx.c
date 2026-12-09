@@ -54,15 +54,46 @@ typedef struct
 } rt_wfx_spec_t;
 
 static const rt_wfx_spec_t rt_wfx_specs[RT_WFX_COUNT] = {
-	[RT_WFX_NONE]             = {0.0f,   0.20f,  1.0f,  0.0f,  false},
-	[RT_WFX_SHOTGUN]          = {0.095f, 0.075f, 0.38f, 1.0f,  false},
-	[RT_WFX_SUPER_SHOTGUN]    = {0.055f, 0.075f, 0.38f, 1.1f,  false},
-	[RT_WFX_NAILGUN]          = {0.017f, 0.075f, 0.38f, 0.95f, true},
-	[RT_WFX_SUPER_NAILGUN]    = {0.015f, 0.075f, 0.38f, 1.05f, true},
-	[RT_WFX_GRENADE_LAUNCHER] = {0.11f,  0.080f, 0.40f, 0.90f, false},
-	[RT_WFX_ROCKET_LAUNCHER]  = {0.11f,  0.080f, 0.40f, 0.95f, false},
-	[RT_WFX_LIGHTNING]        = {0.024f, 0.10f,  0.55f, 0.45f, true},
+	[RT_WFX_NONE]             = {0.0f,    0.20f,  1.0f,  0.0f,  false},
+	[RT_WFX_SHOTGUN]          = {0.050f,  0.055f, 0.18f, 1.0f,  false},
+	[RT_WFX_SUPER_SHOTGUN]    = {0.0300f, 0.055f, 0.18f, 1.1f,  false},
+	[RT_WFX_NAILGUN]          = {0.017f,  0.075f, 0.38f, 0.95f, true},
+	[RT_WFX_SUPER_NAILGUN]    = {0.0050f, 0.050f, 0.25f, 1.05f, true},
+	[RT_WFX_GRENADE_LAUNCHER] = {0.11f,   0.080f, 0.40f, 0.90f, false},
+	[RT_WFX_ROCKET_LAUNCHER]  = {0.11f,   0.080f, 0.40f, 0.95f, false},
+	[RT_WFX_LIGHTNING]        = {0.024f,  0.10f,  0.55f, 0.45f, true},
 };
+
+typedef struct
+{
+	float threshold;
+	float front_frac;
+	float a_tip;
+	float r_peak;
+	float g_peak;
+	float b_peak;
+	float haze_radius;
+	float haze_height;
+	float haze_strength;
+} rt_wfx_glow_style_t;
+
+#define RT_WFX_GLOW_ALPHA_MIN 0.48f
+
+static const rt_wfx_glow_style_t rt_wfx_glow_styles[RT_WFX_COUNT] = {
+	[RT_WFX_SHOTGUN]       = {0.35f, 0.25f, 0.96f, 0.064f, 0.0058f, 0.0007f, 6.5f,  13.0f, 0.55f},
+	[RT_WFX_SUPER_SHOTGUN] = {0.35f, 0.24f, 0.94f, 0.066f, 0.0062f, 0.0007f, 7.5f,  13.5f, 0.58f},
+	[RT_WFX_SUPER_NAILGUN] = {0.35f, 0.17f, 0.90f, 0.072f, 0.0076f, 0.0008f, 9.5f,  15.0f, 0.62f},
+	[RT_WFX_LIGHTNING]     = {0.25f, 0.22f, 1.00f, 0.085f, 0.0076f, 0.0009f, 10.5f, 17.0f, 0.90f},
+};
+
+static const rt_wfx_glow_style_t *RT_WeaponFX_GetGlowStyle (int kind)
+{
+	if (kind <= RT_WFX_NONE || kind >= RT_WFX_COUNT)
+		return NULL;
+
+	const rt_wfx_glow_style_t *style = &rt_wfx_glow_styles[kind];
+	return (style->front_frac > 0.0f) ? style : NULL;
+}
 
 #define RT_WFX_MAX_MUZZLES 3
 
@@ -71,7 +102,12 @@ typedef struct
 	const qmodel_t *model;
 	float           min_x;
 	float           max_x;
+	float           tip_min_y;
+	float           tip_max_y;
+	float           tip_min_z;
+	float           tip_max_z;
 	float           muzzle_local[RT_WFX_MAX_MUZZLES][3];
+	float           haze_local[3];
 	int             muzzle_count;
 	qboolean        valid;
 } rt_wfx_geom_cache_t;
@@ -88,6 +124,7 @@ static double              rt_wfx_next_smoke_time;
 static rt_wfx_geom_cache_t rt_wfx_geom_cache;
 static const qmodel_t     *rt_wfx_muzzle_model;
 static vec3_t              rt_wfx_muzzle_world[RT_WFX_MAX_MUZZLES];
+static vec3_t              rt_wfx_haze_world;
 static int                 rt_wfx_muzzle_count;
 static int                 rt_wfx_muzzle_cursor;
 static qboolean            rt_wfx_muzzle_valid;
@@ -161,26 +198,33 @@ typedef struct
 	float  tip_cutoff;
 	float  min_y;
 	float  max_y;
+	float  min_z;
 	float  max_z;
+	float  haze_max_z;
 	int    tip_count;
 	int    center_count;
 } rt_wfx_tip_stats_t;
 
-static void RT_WeaponFX_FindXBounds (const QrVertex *pose0, int num_verts, float *out_min_x, float *out_max_x)
+static void RT_WeaponFX_FindXBounds (const aliashdr_t *hdr, const QrVertex *pose0, int num_verts,
+                                     float *out_min_x, float *out_max_x)
 {
-	float min_x = FLT_MAX;
+	float all_min_x = FLT_MAX;
+	float pos_min_x = FLT_MAX;
 	float max_x = -FLT_MAX;
 
 	for (int i = 0; i < num_verts; i++)
 	{
 		const float x = pose0[i].position[0];
-		if (x < min_x)
-			min_x = x;
+		const float model_x = x * hdr->scale[0] + hdr->scale_origin[0];
+		if (x < all_min_x)
+			all_min_x = x;
+		if (model_x >= 0.0f && x < pos_min_x)
+			pos_min_x = x;
 		if (x > max_x)
 			max_x = x;
 	}
 
-	*out_min_x = min_x;
+	*out_min_x = (pos_min_x < FLT_MAX && (max_x - pos_min_x) > 1e-3f) ? pos_min_x : all_min_x;
 	*out_max_x = max_x;
 }
 
@@ -207,10 +251,11 @@ static int RT_WeaponFX_CountCenterTips (const QrVertex *pose0,
 	return center_count;
 }
 
-static qboolean RT_WeaponFX_FindTipStats (const QrVertex *pose0, int num_verts, rt_wfx_tip_stats_t *out)
+static qboolean RT_WeaponFX_FindTipStats (const aliashdr_t *hdr, const QrVertex *pose0, int num_verts,
+                                          rt_wfx_tip_stats_t *out)
 {
 	*out = (rt_wfx_tip_stats_t){0};
-	RT_WeaponFX_FindXBounds (pose0, num_verts, &out->min_x, &out->max_x);
+	RT_WeaponFX_FindXBounds (hdr, pose0, num_verts, &out->min_x, &out->max_x);
 
 	const float span_x = out->max_x - out->min_x;
 	if (!(span_x > 1e-4f))
@@ -219,13 +264,20 @@ static qboolean RT_WeaponFX_FindTipStats (const QrVertex *pose0, int num_verts, 
 	}
 
 	out->tip_cutoff = out->max_x - 0.04f * span_x;
+	const float haze_cutoff = out->max_x - 0.06f * span_x;
 	out->min_y = FLT_MAX;
 	out->max_y = -FLT_MAX;
+	out->min_z = FLT_MAX;
 	out->max_z = -FLT_MAX;
+	out->haze_max_z = -FLT_MAX;
 
 	for (int i = 0; i < num_verts; i++)
 	{
 		const float *pos = pose0[i].position;
+		if (pos[0] >= haze_cutoff)
+		{
+			out->haze_max_z = q_max (out->haze_max_z, pos[2]);
+		}
 		if (pos[0] >= out->tip_cutoff)
 		{
 			out->sum_all[0] += (double)pos[0];
@@ -233,6 +285,7 @@ static qboolean RT_WeaponFX_FindTipStats (const QrVertex *pose0, int num_verts, 
 			out->sum_all[2] += (double)pos[2];
 			out->min_y = q_min (out->min_y, pos[1]);
 			out->max_y = q_max (out->max_y, pos[1]);
+			out->min_z = q_min (out->min_z, pos[2]);
 			out->max_z = q_max (out->max_z, pos[2]);
 			out->tip_count++;
 		}
@@ -241,6 +294,11 @@ static qboolean RT_WeaponFX_FindTipStats (const QrVertex *pose0, int num_verts, 
 	if (out->tip_count <= 0)
 	{
 		return false;
+	}
+
+	if (!(out->haze_max_z > -FLT_MAX))
+	{
+		out->haze_max_z = out->max_z;
 	}
 
 	const float span_y = out->max_y - out->min_y;
@@ -377,11 +435,18 @@ static const rt_wfx_geom_cache_t *RT_WeaponFX_EnsureGeomCache (const qmodel_t *m
 
 	const QrVertex    *pose0 = model->rtvertices;
 	rt_wfx_tip_stats_t stats;
-	if (!RT_WeaponFX_FindTipStats (pose0, hdr->numverts_vbo, &stats))
+	if (!RT_WeaponFX_FindTipStats (hdr, pose0, hdr->numverts_vbo, &stats))
 		return &rt_wfx_geom_cache;
 
 	rt_wfx_geom_cache.min_x = stats.min_x;
 	rt_wfx_geom_cache.max_x = stats.max_x;
+	rt_wfx_geom_cache.tip_min_y = stats.min_y;
+	rt_wfx_geom_cache.tip_max_y = stats.max_y;
+	rt_wfx_geom_cache.tip_min_z = stats.min_z;
+	rt_wfx_geom_cache.tip_max_z = stats.max_z;
+	rt_wfx_geom_cache.haze_local[0] = stats.max_x - 0.06f * (stats.max_x - stats.min_x);
+	rt_wfx_geom_cache.haze_local[1] = 0.5f * (stats.min_y + stats.max_y);
+	rt_wfx_geom_cache.haze_local[2] = stats.haze_max_z;
 	RT_WeaponFX_PopulateMuzzles (pose0, hdr->numverts_vbo, RT_WeaponFX_ClassifyModelName (model->name),
 	                             &stats, &rt_wfx_geom_cache);
 	rt_wfx_geom_cache.valid = true;
@@ -440,6 +505,9 @@ void RT_WeaponFX_Clear (void)
 		rt_wfx_muzzle_world[m][1] = 0.0f;
 		rt_wfx_muzzle_world[m][2] = 0.0f;
 	}
+	rt_wfx_haze_world[0] = 0.0f;
+	rt_wfx_haze_world[1] = 0.0f;
+	rt_wfx_haze_world[2] = 0.0f;
 	rt_wfx_muzzle_count = 0;
 	rt_wfx_muzzle_cursor = 0;
 	rt_wfx_muzzle_valid = false;
@@ -484,12 +552,46 @@ static void RT_WeaponFX_AccumulateFireHeat (int active_kind, int cur_ammo, int c
 	}
 }
 
+static qboolean RT_WeaponFX_ContentsIsLiquid (int contents)
+{
+	return contents == CONTENTS_WATER || contents == CONTENTS_SLIME || contents == CONTENTS_LAVA;
+}
+
+static qboolean RT_WeaponFX_PointInLiquid (const vec3_t pos)
+{
+	if (cl.worldmodel == NULL || cl.worldmodel->nodes == NULL)
+		return false;
+
+	const mleaf_t *leaf = Mod_PointInLeaf ((float *)pos, cl.worldmodel);
+	return leaf != NULL && RT_WeaponFX_ContentsIsLiquid (leaf->contents);
+}
+
+static qboolean RT_WeaponFX_IsSubmerged (void)
+{
+	if (cl.inwater)
+		return true;
+	if (r_viewleaf != NULL && RT_WeaponFX_ContentsIsLiquid (r_viewleaf->contents))
+		return true;
+	if (r_vieworg_valid && RT_WeaponFX_PointInLiquid (r_origin))
+		return true;
+	if (rt_wfx_muzzle_valid && rt_wfx_muzzle_count > 0)
+	{
+		for (int m = 0; m < rt_wfx_muzzle_count; m++)
+		{
+			if (RT_WeaponFX_PointInLiquid (rt_wfx_muzzle_world[m]))
+				return true;
+		}
+	}
+	return false;
+}
+
 static void RT_WeaponFX_CoolAllWeapons (double dt)
 {
-	const float water_cool = cl.inwater ? 6.0f : 1.0f;
+	const qboolean submerged = RT_WeaponFX_IsSubmerged ();
+	const float    water_cool = submerged ? 6.0f : 1.0f;
 	for (int k = 1; k < RT_WFX_COUNT; k++)
 	{
-		if (rt_wfx_heat[k] > 0.0f && (rt_wfx_clock - rt_wfx_last_fire_time[k]) > 0.20)
+		if (rt_wfx_heat[k] > 0.0f && (submerged || (rt_wfx_clock - rt_wfx_last_fire_time[k]) > 0.20))
 		{
 			rt_wfx_heat[k] = q_max (0.0f, rt_wfx_heat[k] - rt_wfx_specs[k].cool_rate * water_cool * (float)dt);
 		}
@@ -498,7 +600,7 @@ static void RT_WeaponFX_CoolAllWeapons (double dt)
 
 static qboolean RT_WeaponFX_CanEmitBarrelSmoke (int active_kind)
 {
-	if (active_kind == RT_WFX_NONE || !CVAR_TO_BOOL (r_smoke) || cl.inwater || chase_active.value != 0.0f ||
+	if (active_kind == RT_WFX_NONE || !CVAR_TO_BOOL (r_smoke) || RT_WeaponFX_IsSubmerged () || chase_active.value != 0.0f ||
 	    PhotoCam_Active () || Observer_Active () || r_drawviewmodel.value == 0.0f ||
 	    !rt_wfx_muzzle_valid || rt_wfx_muzzle_count <= 0 || rt_wfx_muzzle_model != cl.viewent.model)
 	{
@@ -534,6 +636,8 @@ static void RT_WeaponFX_SpawnSmokeWisp (int active_kind)
 	org[0] = muzzle_pos[0] + RT_WeaponFX_RandRange (-0.28f, 0.28f) * vm_scale * jitter_scale;
 	org[1] = muzzle_pos[1] + RT_WeaponFX_RandRange (-0.28f, 0.28f) * vm_scale * jitter_scale;
 	org[2] = muzzle_pos[2] + 0.55f * vm_scale;
+	if (RT_WeaponFX_PointInLiquid (org))
+		return;
 
 	vel[0] = cl.velocity[0] * 0.30f + RT_WeaponFX_RandRange (-1.5f, 1.5f) * vm_scale * jitter_scale;
 	vel[1] = cl.velocity[1] * 0.30f + RT_WeaponFX_RandRange (-1.5f, 1.5f) * vm_scale * jitter_scale;
@@ -599,6 +703,17 @@ void RT_WeaponFX_Update (void)
 	}
 }
 
+static void RT_WeaponFX_TransformPoint (const QrTransform *transform, const float local[3], vec3_t out_world)
+{
+	const float lx = local[0];
+	const float ly = local[1];
+	const float lz = local[2];
+
+	out_world[0] = transform->matrix[0][0] * lx + transform->matrix[0][1] * ly + transform->matrix[0][2] * lz + transform->matrix[0][3];
+	out_world[1] = transform->matrix[1][0] * lx + transform->matrix[1][1] * ly + transform->matrix[1][2] * lz + transform->matrix[1][3];
+	out_world[2] = transform->matrix[2][0] * lx + transform->matrix[2][1] * ly + transform->matrix[2][2] * lz + transform->matrix[2][3];
+}
+
 void RT_WeaponFX_CaptureViewmodelMuzzle (const qmodel_t *model, const aliashdr_t *hdr, const QrTransform *transform)
 {
 	if (!model || !hdr || !transform)
@@ -618,28 +733,38 @@ void RT_WeaponFX_CaptureViewmodelMuzzle (const qmodel_t *model, const aliashdr_t
 
 	for (int m = 0; m < cache->muzzle_count; m++)
 	{
-		const float lx = cache->muzzle_local[m][0];
-		const float ly = cache->muzzle_local[m][1];
-		const float lz = cache->muzzle_local[m][2];
-
-		rt_wfx_muzzle_world[m][0] = transform->matrix[0][0] * lx + transform->matrix[0][1] * ly + transform->matrix[0][2] * lz + transform->matrix[0][3];
-		rt_wfx_muzzle_world[m][1] = transform->matrix[1][0] * lx + transform->matrix[1][1] * ly + transform->matrix[1][2] * lz + transform->matrix[1][3];
-		rt_wfx_muzzle_world[m][2] = transform->matrix[2][0] * lx + transform->matrix[2][1] * ly + transform->matrix[2][2] * lz + transform->matrix[2][3];
+		RT_WeaponFX_TransformPoint (transform, cache->muzzle_local[m], rt_wfx_muzzle_world[m]);
 	}
+	RT_WeaponFX_TransformPoint (transform, cache->haze_local, rt_wfx_haze_world);
 	rt_wfx_muzzle_count = cache->muzzle_count;
 	rt_wfx_muzzle_model = model;
 	rt_wfx_muzzle_valid = true;
 }
 
-static qboolean RT_WeaponFX_ValidateHeatInputs (const qmodel_t *model, const aliashdr_t *hdr,
-                                                const QrVertex *poseVerts, int numVerts, int firstVert)
+static float RT_WeaponFX_ComputeGlow (int kind)
+{
+	const rt_wfx_glow_style_t *style = RT_WeaponFX_GetGlowStyle (kind);
+	if (style == NULL || style->threshold >= 1.0f)
+		return 0.0f;
+
+	const float heat = rt_wfx_heat[kind];
+	if (heat <= style->threshold)
+		return 0.0f;
+
+	const float g = CLAMP (0.0f, (heat - style->threshold) / (1.0f - style->threshold), 1.0f);
+	return g * g * (3.0f - 2.0f * g);
+}
+
+static int RT_WeaponFX_ValidateHeatInputs (const qmodel_t *model, const aliashdr_t *hdr,
+                                           const QrVertex *poseVerts, int numVerts, int firstVert)
 {
 	if (!CVAR_TO_BOOL (rt_weapon_heat) || !model || !hdr || !poseVerts || numVerts <= 0 || firstVert < 0 ||
 	    !model->rtvertices || firstVert + numVerts > hdr->numverts_vbo)
 	{
-		return false;
+		return RT_WFX_NONE;
 	}
-	return RT_WeaponFX_ClassifyModelName (model->name) == RT_WFX_LIGHTNING;
+	const int kind = RT_WeaponFX_ClassifyModelName (model->name);
+	return RT_WeaponFX_GetGlowStyle (kind) != NULL ? kind : RT_WFX_NONE;
 }
 
 static QrVertex *RT_WeaponFX_AcquireScratch (int numVerts)
@@ -657,6 +782,24 @@ static QrVertex *RT_WeaponFX_AcquireScratch (int numVerts)
 	return heated_scratch;
 }
 
+static qboolean RT_WeaponFX_InBarrelCrossSection (const rt_wfx_geom_cache_t *cache, const float pos[3])
+{
+	const float span_y = cache->tip_max_y - cache->tip_min_y;
+	if (span_y > 1e-4f &&
+	    (pos[1] < cache->tip_min_y - 0.15f * span_y || pos[1] > cache->tip_max_y + 0.15f * span_y))
+	{
+		return false;
+	}
+
+	const float span_z = cache->tip_max_z - cache->tip_min_z;
+	if (span_z > 1e-4f && pos[2] < cache->tip_min_z - 0.15f * span_z)
+	{
+		return false;
+	}
+
+	return true;
+}
+
 qboolean RT_WeaponFX_BuildHeatedVertices (const qmodel_t *model, const aliashdr_t *hdr, const QrVertex *poseVerts,
                                           int numVerts, int firstVert, const QrVertex **outVerts)
 {
@@ -664,11 +807,13 @@ qboolean RT_WeaponFX_BuildHeatedVertices (const qmodel_t *model, const aliashdr_
 		return false;
 	*outVerts = NULL;
 
-	if (!RT_WeaponFX_ValidateHeatInputs (model, hdr, poseVerts, numVerts, firstVert))
+	const int kind = RT_WeaponFX_ValidateHeatInputs (model, hdr, poseVerts, numVerts, firstVert);
+	const rt_wfx_glow_style_t *style = RT_WeaponFX_GetGlowStyle (kind);
+	if (style == NULL)
 		return false;
 
-	const float heat = rt_wfx_heat[RT_WFX_LIGHTNING];
-	if (heat <= 0.25f)
+	const float tip_glow = RT_WeaponFX_ComputeGlow (kind);
+	if (tip_glow <= 1e-4f)
 		return false;
 
 	const rt_wfx_geom_cache_t *cache = RT_WeaponFX_EnsureGeomCache (model, hdr);
@@ -676,38 +821,86 @@ qboolean RT_WeaponFX_BuildHeatedVertices (const qmodel_t *model, const aliashdr_
 		return false;
 
 	const float span_x = cache->max_x - cache->min_x;
-	const float front_zone = 0.15f * span_x;
+	const float front_zone = style->front_frac * span_x;
 	if (!(front_zone > 1e-4f))
 		return false;
 
-	const float front_start = cache->max_x - front_zone;
-	const float g = CLAMP (0.0f, (heat - 0.25f) / 0.75f, 1.0f);
-	const float tip_glow = g * g * (3.0f - 2.0f * g);
-	if (tip_glow <= 1e-4f)
-		return false;
+	const float    front_start = cache->max_x - front_zone;
+	const float    r_lin = style->r_peak * tip_glow;
+	const float    g_lin = style->g_peak * tip_glow * tip_glow;
+	const float    b_lin = style->b_peak * tip_glow * tip_glow;
+	const uint8_t  r = (uint8_t)CLAMP (0, (int)(255.0f * sqrtf (CLAMP (0.0f, r_lin, 1.0f)) + 0.5f), 255);
+	const uint8_t  gg = (uint8_t)CLAMP (0, (int)(255.0f * sqrtf (CLAMP (0.0f, g_lin, 1.0f)) + 0.5f), 255);
+	const uint8_t  b = (uint8_t)CLAMP (0, (int)(255.0f * sqrtf (CLAMP (0.0f, b_lin, 1.0f)) + 0.5f), 255);
+	const uint32_t cold_color = RT_PackColorToUint32 (r, gg, b, 0u);
+	const float    a_tip_now = RT_WFX_GLOW_ALPHA_MIN + (style->a_tip - RT_WFX_GLOW_ALPHA_MIN) * (0.65f + 0.35f * tip_glow);
 
 	QrVertex       *heated_scratch = RT_WeaponFX_AcquireScratch (numVerts);
 	const QrVertex *pose0_verts = model->rtvertices + firstVert;
 	for (int i = 0; i < numVerts; i++)
 	{
 		heated_scratch[i] = poseVerts[i];
-		const float t = CLAMP (0.0f, (pose0_verts[i].position[0] - front_start) / front_zone, 1.0f);
-		const float heat_v = t * tip_glow;
-
-		if (heat_v <= 1e-3f)
+		const float *p0 = pose0_verts[i].position;
+		const float  t = CLAMP (0.0f, (p0[0] - front_start) / front_zone, 1.0f);
+		if (t <= 1e-4f || !RT_WeaponFX_InBarrelCrossSection (cache, p0))
 		{
-			heated_scratch[i].packedColor = 0u;
+			heated_scratch[i].packedColor = cold_color;
 		}
 		else
 		{
-			const uint8_t r = (uint8_t)CLAMP (0, (int)(255.0f * (0.62f + 0.24f * heat_v)), 255);
-			const uint8_t gg = (uint8_t)CLAMP (0, (int)(255.0f * (0.12f + 0.28f * heat_v * heat_v)), 255);
-			const uint8_t b = (uint8_t)CLAMP (0, (int)(255.0f * (0.04f + 0.08f * heat_v * heat_v)), 255);
-			const uint8_t a = (uint8_t)CLAMP (0, (int)(255.0f * (0.85f * heat_v)), 255);
+			const float   a_mask = RT_WFX_GLOW_ALPHA_MIN + (a_tip_now - RT_WFX_GLOW_ALPHA_MIN) * t;
+			const uint8_t a = (uint8_t)CLAMP (0, (int)(255.0f * a_mask + 0.5f), 255);
 			heated_scratch[i].packedColor = RT_PackColorToUint32 (r, gg, b, a);
 		}
 	}
 
 	*outVerts = heated_scratch;
+	return true;
+}
+
+static qboolean RT_WeaponFX_CanShowHeatHaze (void)
+{
+	if (cls.state != ca_connected || cls.signon != SIGNONS || cl.intermission || cl.stats[STAT_HEALTH] <= 0)
+		return false;
+
+	if (!CVAR_TO_BOOL (rt_weapon_heat) || chase_active.value != 0.0f || r_drawviewmodel.value == 0.0f ||
+	    PhotoCam_Active () || Observer_Active ())
+	{
+		return false;
+	}
+
+	if (RT_WeaponFX_IsSubmerged () || !rt_wfx_muzzle_valid || rt_wfx_muzzle_count <= 0 ||
+	    rt_wfx_muzzle_model != cl.viewent.model)
+	{
+		return false;
+	}
+
+	return true;
+}
+
+qboolean RT_WeaponFX_GetHeatHaze (vec3_t outOrigin, float *outRadius, float *outHeight, float *outStrength)
+{
+	if (!outOrigin || !outRadius || !outHeight || !outStrength)
+		return false;
+
+	if (!RT_WeaponFX_CanShowHeatHaze ())
+		return false;
+
+	const int                  kind = RT_WeaponFX_ResolveActiveKind ();
+	const rt_wfx_glow_style_t *style = RT_WeaponFX_GetGlowStyle (kind);
+	const float                tip_glow = RT_WeaponFX_ComputeGlow (kind);
+	if (style == NULL || tip_glow <= 1e-4f)
+		return false;
+
+	vec3_t center;
+	VectorCopy (rt_wfx_haze_world, center);
+	if (RT_WeaponFX_PointInLiquid (center))
+		return false;
+
+	const float vm_scale = CVAR_TO_FLOAT (rt_viewm_scale) > 0.0f ? CVAR_TO_FLOAT (rt_viewm_scale) : 1.0f;
+	VectorCopy (center, outOrigin);
+	*outRadius = style->haze_radius * vm_scale;
+	*outHeight = style->haze_height * vm_scale;
+	*outStrength = style->haze_strength * tip_glow;
 	return true;
 }

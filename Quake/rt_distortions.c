@@ -16,6 +16,7 @@
 //
 
 #include "rt_distortions.h"
+#include "rt_weapon_fx.h"
 #include "photocam.h"
 #include "observer.h"
 
@@ -700,6 +701,39 @@ static void RT_Distortion_SortHazeCandidates (rt_haze_candidate_t *candidates, i
 	}
 }
 
+static void RT_Distortion_EmitWeaponHeatHaze (QrDistortionPrimitive *out, uint32_t *out_count)
+{
+	if (!out || !out_count || *out_count >= QR_MAX_DISTORTION_PRIMITIVES)
+	{
+		return;
+	}
+
+	vec3_t origin;
+	float  radius = 0.0f;
+	float  height = 0.0f;
+	float  strength = 0.0f;
+	if (!RT_WeaponFX_GetHeatHaze (origin, &radius, &height, &strength))
+	{
+		return;
+	}
+
+	QrDistortionPrimitive p = {0};
+	p.type = QR_DISTORTION_TYPE_HEAT_HAZE;
+	p.position.data[0] = origin[0];
+	p.position.data[1] = origin[1];
+	p.position.data[2] = origin[2];
+	p.radius = radius;
+	p.height = height;
+	p.strength = strength;
+	p.frequency = 14.0f;
+	p.speed = 0.32f;
+	p.dispersion = 0.06f;
+	p.fade = 1.0f;
+	p.seed = 17.3f;
+
+	out[(*out_count)++] = p;
+}
+
 void RT_Distortion_UploadFrame (void)
 {
 	if (vulkan_globals.instance == NULL)
@@ -724,6 +758,7 @@ void RT_Distortion_UploadFrame (void)
 
 	RT_Distortion_EmitTimedEvents (primitives, &count, now);
 	RT_Distortion_EmitRocketWakes (primitives, &count, now);
+	RT_Distortion_EmitWeaponHeatHaze (primitives, &count);
 
 	rt_haze_candidate_t candidates[MAX_HAZE_CANDIDATES];
 	int                 cand_count = 0;
