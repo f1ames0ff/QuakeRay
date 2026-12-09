@@ -1038,6 +1038,79 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 		R_GpuParticles_LightningImpact (org, NULL);
 }
 
+void R_GpuParticles_SpawnBloodStream (const float org[3], const float wallNormal[3], int count)
+{
+	static const float kFallbackDown[3] = {0.0f, 0.0f, -1.0f};
+	static const float kFallbackN[3] = {1.0f, 0.0f, 0.0f};
+
+	if (org == NULL || count <= 0)
+		return;
+
+	const int bloodMode = R_GpuParticles_BloodMode ();
+	if (bloodMode <= 0)
+	{
+		vec3_t orgCopy = {org[0], org[1], org[2]};
+		vec3_t downDir = {0.0f, 0.0f, -40.0f};
+		R_RunParticleEffect (orgCopy, downDir, 73, CLAMP (1, count, 32));
+		return;
+	}
+
+	vec3_t normN, mainDir, trickleDir;
+	if (wallNormal != NULL)
+		SafeNormalize3 (wallNormal, normN, kFallbackN);
+	else
+		CopyVec3 (kFallbackN, normN);
+
+	mainDir[0] = normN[0] * 0.22f;
+	mainDir[1] = normN[1] * 0.22f;
+	mainDir[2] = normN[2] * 0.22f - 0.96f;
+	SafeNormalize3 (mainDir, mainDir, kFallbackDown);
+
+	trickleDir[0] = -normN[0] * 0.22f;
+	trickleDir[1] = -normN[1] * 0.22f;
+	trickleDir[2] = -normN[2] * 0.22f - 0.96f;
+	SafeNormalize3 (trickleDir, trickleDir, kFallbackDown);
+
+	const uint32_t                cluster = ResolveBurstCluster (org);
+	const int                     inLiquid = PointInLiquid (org);
+	const qboolean                instantKill = (bloodMode == 1);
+	const qboolean                classicRest = (bloodMode == 3);
+	const int                     styleIdx = (bloodMode == 2) ? 1 : (instantKill ? 2 : 0);
+	const QrGpuParticleRenderMode mode =
+		(bloodMode == 2) ? QR_GPU_PARTICLE_RENDER_LIQUID : QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
+	const QrGpuParticleFlags      flags =
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | (classicRest ? QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT : 0u);
+
+	QrParticleBurstInfo stream = MakeBaseBurst (org, mainDir, cluster, mode, flags);
+	stream.coneHalfAngleRadians = 0.30f;
+	stream.count = (uint32_t)CLAMP (1, count, 32);
+	stream.originJitterRadius = 1.1f;
+	stream.speedMin = 12.0f;
+	stream.speedMax = 38.0f;
+	stream.sizeStartMin = 0.62f;
+	stream.sizeStartMax = 1.02f;
+	stream.lifetimeMin = instantKill ? 1.4f : 11.0f;
+	stream.lifetimeMax = instantKill ? 2.4f : 19.0f;
+	stream.gravityScale = 1.35f;
+	stream.drag = 0.65f;
+	ApplyBloodStyle (&stream, &kBloodPrimaryStyles[styleIdx]);
+	ApplyBloodMediumResponse (&stream, inLiquid);
+	stream.stain.kind = QR_SURFACE_STAIN_BLOOD;
+	if (!inLiquid)
+		ApplyBloodStain (&stream, (bloodMode == 2) ? 5.2f : 4.6f, (bloodMode == 2) ? 0.64f : 0.56f,
+		                 (bloodMode == 2) ? 0.92f : 0.88f);
+	EmitBurstSafe (&stream);
+
+	QrParticleBurstInfo trickle = stream;
+	SetFloat3 (&trickle.direction, trickleDir[0], trickleDir[1], trickleDir[2]);
+	trickle.coneHalfAngleRadians = 0.18f;
+	trickle.count = (uint32_t)q_max (1, CLAMP (1, count, 32) / 3);
+	trickle.originJitterRadius = 0.8f;
+	trickle.speedMin = 8.0f;
+	trickle.speedMax = 24.0f;
+	EmitBurstSafe (&trickle);
+}
+
 typedef struct
 {
 	const float       *start;

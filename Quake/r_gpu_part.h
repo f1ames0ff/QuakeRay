@@ -39,6 +39,7 @@ void       R_GpuParticles_UploadDecals (void);
 void R_GpuParticles_UploadMapMedia (void);
 void R_GpuParticles_Clear (void);
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count, int allow_screen_blood);
+void R_GpuParticles_SpawnBloodStream (const float org[3], const float wallNormal[3], int count);
 void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int heavy);
 void R_ParticleGunshot (const float org[3], int count);
 void R_GpuParticles_TrackSpikeEntity (int entnum, const float curOrg[3], const float prevServerOrg[3],

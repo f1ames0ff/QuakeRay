@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_distortions.h"
 #include "rt_weapon_fx.h"
 #include "r_fluid_fx.h"
+#include "qr_physics.h"
 #include <float.h>
 
 // johnfitz -- new cvars
@@ -437,6 +438,7 @@ void R_NewMap (void)
 
 	GL_BuildLightmaps ();
 	GL_BuildBModelVertexBuffer ();
+	QR_Physics_OnNewMap ();
 	RT_WorldCensus ();
 	RT_UploadSkyVisibility ();
 	RT_StaticMovableClear ();

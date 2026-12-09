@@ -282,6 +282,47 @@ endif()
 add_subdirectory(third_party/nvrhi)
 
 # ============================================================================
+# Jolt Physics — vendored rigid-body & ragdoll physics engine (MIT)
+# ============================================================================
+set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
+set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
+set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
+set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
+set(DOUBLE_PRECISION OFF CACHE BOOL "" FORCE)
+set(GENERATE_DEBUG_SYMBOLS OFF CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
+set(CROSS_PLATFORM_DETERMINISTIC OFF CACHE BOOL "" FORCE)
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
+set(CPP_EXCEPTIONS_ENABLED ON CACHE BOOL "" FORCE)
+set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "" FORCE)
+set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+set(USE_AVX OFF CACHE BOOL "" FORCE)
+set(USE_AVX2 OFF CACHE BOOL "" FORCE)
+set(USE_LZCNT OFF CACHE BOOL "" FORCE)
+set(USE_TZCNT OFF CACHE BOOL "" FORCE)
+set(USE_F16C OFF CACHE BOOL "" FORCE)
+set(USE_FMADD OFF CACHE BOOL "" FORCE)
+if(QR_ENABLE_SANITIZERS AND NOT MSVC)
+    set(DISABLE_CUSTOM_ALLOCATOR ON CACHE BOOL "" FORCE)
+else()
+    set(DISABLE_CUSTOM_ALLOCATOR OFF CACHE BOOL "" FORCE)
+endif()
+
+add_subdirectory(third_party/JoltPhysics/Build)
+if(MSVC)
+    target_compile_options(Jolt PRIVATE /W0 /WX-)
+else()
+    target_compile_options(Jolt PRIVATE -w)
+endif()
+
+# ============================================================================
 # qray renderer — vendored
 # ============================================================================
 # The renderer source lives in the renderer/ subdirectory and is built as a
@@ -341,6 +382,29 @@ else()
 endif()
 
 target_link_libraries(imgui PUBLIC SDL2::SDL2)
+
+# ============================================================================
+# Offline procedural SSDR rig baker (MDL / MD3 -> .qrig)
+# ============================================================================
+add_executable(qrig_baker
+    tools/qrig_baker.cpp
+    Quake/qr_monster_rules.c
+)
+target_compile_features(qrig_baker PRIVATE cxx_std_20)
+target_include_directories(qrig_baker PRIVATE
+    ${CMAKE_SOURCE_DIR}/Quake
+    ${CMAKE_SOURCE_DIR}/renderer/Include
+)
+target_compile_definitions(qrig_baker PRIVATE QR_STATIC)
+if(MSVC)
+    target_compile_options(qrig_baker PRIVATE /W4 /EHsc)
+else()
+    target_compile_options(qrig_baker PRIVATE -Wall -Wextra)
+endif()
+target_link_libraries(qrig_baker PRIVATE qray::dismember libyaml)
+if(NOT WIN32)
+    target_link_libraries(qrig_baker PRIVATE m)
+endif()
 
 # ============================================================================
 # Source files
@@ -418,6 +482,8 @@ set(CORE_SOURCES
     Quake/rt_pkz.c
     Quake/rt_stats_gui.c
     Quake/qr_gpu_context.cpp
+    Quake/qr_monster_rules.c
+    Quake/qr_physics_host.c
     Quake/qr_resources.c
     Quake/qr_spatial_adapter.cpp
     Quake/qr_gui.cpp
@@ -587,6 +653,7 @@ target_link_libraries(quakeray PRIVATE renderer)
 target_link_libraries(quakeray PRIVATE qray::audio)
 target_link_libraries(quakeray PRIVATE libyaml)
 target_link_libraries(quakeray PRIVATE imgui)
+target_link_libraries(quakeray PRIVATE qray::physics)
 target_link_libraries(quakeray PRIVATE OpenAL::OpenAL)
 
 option(BUILD_AUDIO_TESTS "Build sound regression tests" OFF)
@@ -856,6 +923,77 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME fluid_fx_tests COMMAND fluid_fx_tests)
     set_tests_properties(fluid_fx_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(physics_world_tests
+        tests/physics_world_tests.cpp
+        Quake/qr_monster_rules.c
+    )
+    target_compile_features(physics_world_tests PRIVATE cxx_std_20)
+    target_include_directories(physics_world_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(physics_world_tests PRIVATE QR_STATIC)
+    target_link_libraries(physics_world_tests PRIVATE qray::physics libyaml)
+    if(NOT WIN32)
+        target_link_libraries(physics_world_tests PRIVATE m pthread)
+    endif()
+    add_test(NAME physics_world_tests COMMAND physics_world_tests)
+    set_tests_properties(physics_world_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(rig_loader_tests
+        tests/rig_loader_tests.cpp
+        Quake/qr_monster_rules.c
+    )
+    target_compile_features(rig_loader_tests PRIVATE cxx_std_20)
+    target_include_directories(rig_loader_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rig_loader_tests PRIVATE QR_STATIC QR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(rig_loader_tests PRIVATE qray::dismember libyaml)
+    if(NOT WIN32)
+        target_link_libraries(rig_loader_tests PRIVATE m)
+    endif()
+    add_test(NAME rig_loader_tests COMMAND rig_loader_tests)
+    set_tests_properties(rig_loader_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(ragdoll_runtime_tests
+        tests/ragdoll_runtime_tests.cpp
+        Quake/qr_monster_rules.c
+    )
+    target_compile_features(ragdoll_runtime_tests PRIVATE cxx_std_20)
+    target_include_directories(ragdoll_runtime_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(ragdoll_runtime_tests PRIVATE QR_STATIC)
+    target_link_libraries(ragdoll_runtime_tests PRIVATE qray::physics libyaml)
+    if(NOT WIN32)
+        target_link_libraries(ragdoll_runtime_tests PRIVATE m pthread)
+    endif()
+    add_test(NAME ragdoll_runtime_tests COMMAND ragdoll_runtime_tests)
+    set_tests_properties(ragdoll_runtime_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(dismemberment_tests
+        tests/dismemberment_tests.cpp
+        Quake/qr_monster_rules.c
+    )
+    target_compile_features(dismemberment_tests PRIVATE cxx_std_20)
+    target_include_directories(dismemberment_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(dismemberment_tests PRIVATE
+        QR_STATIC
+        QR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    target_link_libraries(dismemberment_tests PRIVATE qray::physics libyaml)
+    if(NOT WIN32)
+        target_link_libraries(dismemberment_tests PRIVATE m pthread)
+    endif()
+    add_test(NAME dismemberment_tests COMMAND dismemberment_tests)
+    set_tests_properties(dismemberment_tests PROPERTIES TIMEOUT 30)
 endif()
 
 # ============================================================================

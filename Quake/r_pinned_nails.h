@@ -33,8 +33,13 @@ typedef struct
 } pinned_wall_impact_t;
 
 void R_PinnedNails_Clear (void);
+void R_PinnedNails_OnModelsReloaded (void);
 void R_PinnedNails_UpdateClient (void);
 int  R_PinnedNails_TryStickWall (const pinned_wall_impact_t *impact);
+void R_PinnedNails_SuppressNextMonsterImpact (const float org[3], int superSpike);
+void R_PinnedNails_PinDirectRagdollImpact (int entnum, const float hitPos[3], const float inDir[3], int superSpike);
+void R_PinnedNails_AddPermanentWallPin (int entnum, const float wallPos[3], const float anchorPos[3],
+                                        const float wallNormal[3], const float inDir[3], float partRadiusQu);
 void R_PinnedNails_TryMonsterImpact (const float org[3], const float dir[3], int color, int count);
 void R_PinnedNails_Upload (void);
 

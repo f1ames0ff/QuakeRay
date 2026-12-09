@@ -216,7 +216,7 @@ if (-not (Test-Path $gameDir)) { New-Item -ItemType Directory -Path $gameDir -Fo
 
 # The engine assets live in one qray.pkz; loose copies left by earlier builds
 # would shadow it and are removed first.
-foreach ($stale in @("materials", "textures", "progs", "mdl_skins", "shaders", "gfx")) {
+foreach ($stale in @("materials", "textures", "progs", "mdl_skins", "shaders", "gfx", "rigs")) {
     $stalePath = Join-Path $gameDir $stale
     if (Test-Path $stalePath) { Remove-Item $stalePath -Recurse -Force }
 }
@@ -281,6 +281,12 @@ foreach ($f in @("textures/BlueNoise_LDR_RGBA_128.png", "textures/WaterNormal_n.
 $stageGfx = Join-Path $stage "gfx"
 New-Item -ItemType Directory -Path $stageGfx -Force | Out-Null
 Get-ChildItem -Path $assetRoot -File | Copy-Item -Destination $stageGfx -Force
+$rigsSrc = Join-Path $assetRoot "rigs"
+if (Test-Path $rigsSrc) {
+    $stageRigs = Join-Path $stage "rigs"
+    New-Item -ItemType Directory -Path $stageRigs -Force | Out-Null
+    Get-ChildItem -Path $rigsSrc -Filter "*.qrig" -File | Copy-Item -Destination $stageRigs -Force
+}
 Copy-Item (Join-Path $PSScriptRoot "third_party\imgui\fonts\Roboto-Regular.ttf") (Join-Path $stageGfx "Roboto-Regular.ttf") -Force
 
 # The engine's own UI pack: its menu artwork reaches the game through qray.pkz.

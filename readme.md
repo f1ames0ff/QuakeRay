@@ -4,7 +4,7 @@
 
 **QuakeRay** brings **full real-time path tracing** to the classic 1996 *Quake* on **Windows and Linux** — keeping every rocket jump, secret wall, mod, and feel of the original game intact while replacing baked 1990s lighting with physically simulated light, shadows, atmosphere, water, and reflections powered by Vulkan hardware ray tracing and [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK).
 
-[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.74.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
+[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.75.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
 
 ---
 
@@ -64,6 +64,11 @@ Powered by **OpenAL Soft** through [`QuakeRaySDK`](https://github.com/f1ames0ff/
 - **Native HDR & film-grade color**: Wide-gamut tone mapping (**AgX**, **ACES**, **Reinhard**, and **Q2RTX** profiles), native HDR display output, brightness-scaled physical bloom, subtle near depth-of-field, 3D volumetric smoke, smooth weapon barrel heat glow with viewmodel-scale heat haze (and underwater smoke suppression), and automatic exposure.
 - **Classic or ultra-sharp textures**: Pick classic crisp **Nearest** pixel art all the way up to **16x Anisotropic** texture filtering right in Video Options.
 - **Built-in performance HUD & benchmarks**: Frame-time breakdown, GPU/CPU telemetry, and custom Quake cursor support.
+
+### 11. Jolt Ragdoll Physics, Procedural Dismemberment & Wall-Pinning
+- **Articulated Jolt Physics ragdolls**: Defeated enemies transition cleanly from animated rigs into jointed ragdolls colliding against world brushwork, movable brush entities, and other debris (`Options → Physics`), backed by [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK)'s reusable `qray::dismember` and `qray::physics` libraries.
+- **Full-weapon procedural dismemberment**: Lethal hits and shots on already-fallen corpses across shotgun, super shotgun, nailgun, super nailgun, grenade, rocket, and lightning weapons slice capped limb/torso segments driven by `qray.dismember.yaml`, `qray.physics.yaml`, 73 prebaked `.qrig` skeletons, and the offline `qrig_baker` tool.
+- **Supernailgun wall-pinning & corpse nails**: Fatal Supernailgun hits within 45° of nearby walls pin the struck ragdoll limb permanently in place with a 1–3s bleeding stream, while nails stay embedded in corpses (with matching red blood entry marks) and eject when that limb is later severed.
 
 > **Note:** QuakeRay is actively evolving. While core campaigns, mission packs, and major mods like Arcane Dimensions are well tested, some experimental custom mods or exotic map tricks may still show visual quirks.
 

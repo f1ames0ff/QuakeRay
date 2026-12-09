@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "bgmusic.h"
 #include "tasks.h"
 #include "rt_weapon_fx.h"
+#include "qr_physics.h"
 #include <setjmp.h>
 
 /*
@@ -689,6 +690,7 @@ void Host_ClearMemory (void)
 	}
 
 	Con_DPrintf ("Clearing memory\n");
+	QR_Physics_ClearRagdolls ();
 	Mod_ClearAll ();
 	Sky_ClearAll ();
 	if (!isDedicated)
@@ -1201,6 +1203,7 @@ void Host_Init (void)
 		Sys_PrintSystemInfo ();
 		Sbar_Init ();
 		CL_Init ();
+		QR_Physics_Init ();
 	}
 
 #ifdef PSET_SCRIPT
@@ -1255,6 +1258,8 @@ void Host_Shutdown (void)
 	// drain any in-flight render task before tearing down ImGui/GPU state
 	if (!isDedicated && cls.state != ca_dedicated)
 		GL_SynchronizeEndRenderingTask ();
+
+	QR_Physics_Shutdown ();
 
 	Host_WriteConfiguration ();
 

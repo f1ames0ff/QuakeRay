@@ -226,6 +226,8 @@ extern cvar_t rt_vignette;
 extern cvar_t rt_filmgrain;
 extern cvar_t rt_filmgrain_size;
 extern cvar_t gibs_damage_vector;
+extern cvar_t rt_ragdoll;
+extern cvar_t rt_dismember;
 extern cvar_t new_particles;
 extern cvar_t new_blood;
 extern cvar_t rt_local_exposure;
@@ -2431,6 +2433,109 @@ static void M_GameplayOptions_Draw (cb_context_t *cbx)
 
 
 //=============================================================================
+/* PHYSICS OPTIONS MENU */
+
+enum
+{
+	PHYSICS_OPT_RAGDOLL,
+	PHYSICS_OPT_NEW_GIBS,
+	PHYSICS_OPTIONS_ITEMS
+};
+
+static int physics_options_cursor = 0;
+
+static void M_Menu_PhysicsOptions_f (void)
+{
+	M_MenuChanged ();
+	IN_DeactivateForMenu ();
+	key_dest = key_menu;
+	m_state = m_physics;
+}
+
+static void M_PhysicsOptions_Step (int dir)
+{
+	(void)dir;
+	S_LocalSound ("misc/menu3.wav");
+
+	switch (physics_options_cursor)
+	{
+	case PHYSICS_OPT_RAGDOLL:
+		Cvar_SetValueQuick (&rt_ragdoll, CVAR_TO_BOOL (rt_ragdoll) ? 0.0f : 1.0f);
+		break;
+	case PHYSICS_OPT_NEW_GIBS:
+		Cvar_SetValueQuick (&rt_dismember, CVAR_TO_BOOL (rt_dismember) ? 0.0f : 1.0f);
+		break;
+	default:
+		break;
+	}
+}
+
+static void M_PhysicsOptions_Key (int k)
+{
+	switch (k)
+	{
+	case K_MOUSE2:
+	case K_ESCAPE:
+	case K_BBUTTON:
+		M_Menu_Options_f ();
+		break;
+
+	case K_MOUSE1:
+	case K_ENTER:
+	case K_KP_ENTER:
+	case K_ABUTTON:
+		m_entersound = true;
+		M_PhysicsOptions_Step (1);
+		return;
+
+	case K_LEFTARROW:
+		M_PhysicsOptions_Step (-1);
+		break;
+
+	case K_RIGHTARROW:
+		M_PhysicsOptions_Step (1);
+		break;
+
+	case K_UPARROW:
+		S_LocalSound ("misc/menu1.wav");
+		physics_options_cursor--;
+		if (physics_options_cursor < 0)
+			physics_options_cursor = PHYSICS_OPTIONS_ITEMS - 1;
+		break;
+
+	case K_DOWNARROW:
+		S_LocalSound ("misc/menu1.wav");
+		physics_options_cursor++;
+		if (physics_options_cursor >= PHYSICS_OPTIONS_ITEMS)
+			physics_options_cursor = 0;
+		break;
+
+	default:
+		break;
+	}
+}
+
+static void M_PhysicsOptions_Draw (cb_context_t *cbx)
+{
+	qpic_t	 *p;
+	const int top = MENU_TOP;
+
+	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
+	p = Draw_CachePic ("gfx/p_option.lmp");
+	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
+
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * PHYSICS_OPT_RAGDOLL, "Ragdoll");
+	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * PHYSICS_OPT_RAGDOLL, CVAR_TO_BOOL (rt_ragdoll));
+
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * PHYSICS_OPT_NEW_GIBS, "New gibs system");
+	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * PHYSICS_OPT_NEW_GIBS, CVAR_TO_BOOL (rt_dismember));
+
+	M_Mouse_UpdateListCursor (&physics_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, PHYSICS_OPTIONS_ITEMS, 0);
+	Draw_Character (cbx, MENU_CURSOR_X, top + physics_options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
+}
+
+
+//=============================================================================
 /* QUALITY LADDERS */
 
 static const char *M_GetQualityName (const cvar_t *var)
@@ -3230,6 +3335,7 @@ enum
 	OPT_GRAPHICS,
 	OPT_EFFECTS,
 	OPT_GAMEPLAY,
+	OPT_PHYSICS,
 	OPT_LIGHTING,
 	OPT_SOUND,
 	OPT_BENCHMARK,
@@ -3264,6 +3370,7 @@ static void M_Options_Draw (cb_context_t *cbx)
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_GRAPHICS, "Graphics");
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_EFFECTS, "Effects");
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_GAMEPLAY, "Gameplay");
+	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_PHYSICS, "Physics");
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_LIGHTING, "Lighting");
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_SOUND, "Sound");
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_BENCHMARK, "Benchmark");
@@ -3275,6 +3382,55 @@ static void M_Options_Draw (cb_context_t *cbx)
 	if (options_cursor == OPT_PADDING)
 		options_cursor = OPT_SOUND;
 	Draw_Character (cbx, MENU_CURSOR_X, top + options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
+}
+
+static void M_Options_ActivateSelected (void)
+{
+	switch (options_cursor)
+	{
+	case OPT_GAME:
+		M_Menu_GameOptions_f ();
+		break;
+	case OPT_CONTROLS:
+		M_Menu_Keys_f ();
+		break;
+	case OPT_DEFAULTS:
+		if (SCR_ModalMessage (
+				"This will reset all controls\n"
+				"and stored cvars. Continue? (y/n)\n",
+				15.0f))
+		{
+			Cbuf_AddText ("resetcfg\n");
+			Cbuf_AddText ("exec default.cfg\n");
+		}
+		break;
+	case OPT_VIDEO:
+		M_Menu_Video_f ();
+		break;
+	case OPT_GRAPHICS:
+		M_Menu_GraphicsOptions_f ();
+		break;
+	case OPT_EFFECTS:
+		M_Menu_EffectsOptions_f ();
+		break;
+	case OPT_GAMEPLAY:
+		M_Menu_GameplayOptions_f ();
+		break;
+	case OPT_PHYSICS:
+		M_Menu_PhysicsOptions_f ();
+		break;
+	case OPT_LIGHTING:
+		M_Menu_LightingOptions_f ();
+		break;
+	case OPT_BENCHMARK:
+		M_Menu_Benchmark_f ();
+		break;
+	case OPT_SOUND:
+		M_Menu_SoundOptions_f ();
+		break;
+	default:
+		break;
+	}
 }
 
 void M_Options_Key (int k)
@@ -3293,46 +3449,7 @@ void M_Options_Key (int k)
 	case K_ABUTTON:
 		m_entersound = true;
 		m_mouse_x_pixels = -1;
-		switch (options_cursor)
-		{
-		case OPT_GAME:
-			M_Menu_GameOptions_f ();
-			break;
-		case OPT_CONTROLS:
-			M_Menu_Keys_f ();
-			break;
-		case OPT_DEFAULTS:
-			if (SCR_ModalMessage (
-					"This will reset all controls\n"
-					"and stored cvars. Continue? (y/n)\n",
-					15.0f))
-			{
-				Cbuf_AddText ("resetcfg\n");
-				Cbuf_AddText ("exec default.cfg\n");
-			}
-			break;
-		case OPT_VIDEO:
-			M_Menu_Video_f ();
-			break;
-		case OPT_GRAPHICS:
-			M_Menu_GraphicsOptions_f ();
-			break;
-		case OPT_EFFECTS:
-			M_Menu_EffectsOptions_f ();
-			break;
-		case OPT_GAMEPLAY:
-			M_Menu_GameplayOptions_f ();
-			break;
-		case OPT_LIGHTING:
-			M_Menu_LightingOptions_f ();
-			break;
-		case OPT_BENCHMARK:
-		M_Menu_Benchmark_f ();
-		break;
-	case OPT_SOUND:
-			M_Menu_SoundOptions_f ();
-			break;
-		}
+		M_Options_ActivateSelected ();
 		return;
 
 	case K_UPARROW:
@@ -5754,6 +5871,7 @@ void M_Init (void)
 	Cmd_AddCommand ("menu_options", M_Menu_Options_f);
 	Cmd_AddCommand ("menu_effects", M_Menu_EffectsOptions_f);
 	Cmd_AddCommand ("menu_gameplay", M_Menu_GameplayOptions_f);
+	Cmd_AddCommand ("menu_physics", M_Menu_PhysicsOptions_f);
 	Cmd_AddCommand ("menu_keys", M_Menu_Keys_f);
 	Cmd_AddCommand ("menu_video", M_Menu_Video_f);
 	Cmd_AddCommand ("help", M_Menu_Help_f);
@@ -6112,6 +6230,42 @@ qboolean M_ConsoleBackgroundIsOpaque (void)
 	                                con_forcedup, 1.0f - M_MenuPreviewFraction ());
 }
 
+static qboolean M_Draw_OptionsState (cb_context_t *cbx)
+{
+	switch (m_state)
+	{
+	case m_game:
+		M_GameOptions_Draw (cbx);
+		return true;
+	case m_keys:
+		M_Keys_Draw (cbx);
+		return true;
+	case m_video:
+		M_Video_Draw (cbx);
+		return true;
+	case m_graphics:
+		M_GraphicsOptions_Draw (cbx);
+		return true;
+	case m_effects:
+		M_EffectsOptions_Draw (cbx);
+		return true;
+	case m_gameplay:
+		M_GameplayOptions_Draw (cbx);
+		return true;
+	case m_physics:
+		M_PhysicsOptions_Draw (cbx);
+		return true;
+	case m_lighting:
+		M_LightingOptions_Draw (cbx);
+		return true;
+	case m_sound:
+		M_SoundOptions_Draw (cbx);
+		return true;
+	default:
+		return false;
+	}
+}
+
 void M_Draw (cb_context_t *cbx)
 {
 	m_mouse_hover_state = m_none;
@@ -6178,37 +6332,8 @@ void M_Draw (cb_context_t *cbx)
 		break;
 
 
-	case m_game:
-		M_GameOptions_Draw (cbx);
-		break;
-
-	case m_keys:
-		M_Keys_Draw (cbx);
-		break;
-
-	case m_video:
-		M_Video_Draw (cbx);
-		break;
-
-	case m_graphics:
-		M_GraphicsOptions_Draw (cbx);
-		break;
-
-	case m_effects:
-		M_EffectsOptions_Draw (cbx);
-		break;
-
-	case m_gameplay:
-		M_GameplayOptions_Draw (cbx);
-		break;
-
-	case m_lighting:
-		M_LightingOptions_Draw (cbx);
-		break;
-
-
-	case m_sound:
-		M_SoundOptions_Draw (cbx);
+	default:
+		(void)M_Draw_OptionsState (cbx);
 		break;
 
 	case m_help:
@@ -6289,6 +6414,42 @@ static qboolean M_IsMouseKey (int key)
 	}
 }
 
+static qboolean M_Keydown_OptionsState (int key)
+{
+	switch (m_state)
+	{
+	case m_game:
+		M_GameOptions_Key (key);
+		return true;
+	case m_keys:
+		M_Keys_Key (key);
+		return true;
+	case m_video:
+		M_Video_Key (key);
+		return true;
+	case m_graphics:
+		M_GraphicsOptions_Key (key);
+		return true;
+	case m_effects:
+		M_EffectsOptions_Key (key);
+		return true;
+	case m_gameplay:
+		M_GameplayOptions_Key (key);
+		return true;
+	case m_physics:
+		M_PhysicsOptions_Key (key);
+		return true;
+	case m_lighting:
+		M_LightingOptions_Key (key);
+		return true;
+	case m_sound:
+		M_SoundOptions_Key (key);
+		return true;
+	default:
+		return false;
+	}
+}
+
 void M_Keydown (int key, qboolean repeat)
 {
 	// mouse buttons can still be bound in the keys menu
@@ -6363,10 +6524,9 @@ void M_Keydown (int key, qboolean repeat)
 		return;
 
 
-	case m_game:
-		M_GameOptions_Key (key);
+	default:
+		(void)M_Keydown_OptionsState (key);
 		return;
-
 
 	case m_benchmark:
 		M_Benchmark_Key (key);
@@ -6387,34 +6547,6 @@ void M_Keydown (int key, qboolean repeat)
 	case m_skill:
 		M_Skill_Key (key);
 		break;
-
-	case m_keys:
-		M_Keys_Key (key);
-		return;
-
-	case m_video:
-		M_Video_Key (key);
-		return;
-
-	case m_graphics:
-		M_GraphicsOptions_Key (key);
-		return;
-
-	case m_effects:
-		M_EffectsOptions_Key (key);
-		return;
-
-	case m_gameplay:
-		M_GameplayOptions_Key (key);
-		return;
-
-	case m_lighting:
-		M_LightingOptions_Key (key);
-		return;
-
-	case m_sound:
-		M_SoundOptions_Key (key);
-		return;
 
 	case m_help:
 		M_Help_Key (key);

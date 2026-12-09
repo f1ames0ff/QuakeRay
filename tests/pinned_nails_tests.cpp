@@ -309,13 +309,52 @@ void TestBrushDecalFrameOrthonormality ()
     Check(Near3(orthTan, expectedTan), "rotated brush decal tangent rotates +90 deg in yaw with brush");
 }
 
-void TestTriangleFrameForBloodDecals ()
+void TestSeveredRagdollNullVertsGuard ()
 {
+    pinned_ragdoll_ref_t ref = {};
+    ref.i0 = 0u;
+    ref.i1 = 1u;
+    ref.i2 = 2u;
+    ref.bary[0] = 0.25f;
+    ref.bary[1] = 0.50f;
+    ref.bary[2] = 0.25f;
+    ref.localDir[2] = 1.0f;
+
+    QrTransform xf = {};
+    xf.matrix[0][0] = 1.0f;
+    xf.matrix[1][1] = 1.0f;
+    xf.matrix[2][2] = 1.0f;
+    xf.matrix[0][3] = 100.0f;
+
+    float pos[3] = {};
+    float dir[3] = {};
+    Check(PinnedNail_EvalRagdollPose(&ref, 3u, nullptr, &xf, pos, dir) == 0,
+          "severed ragdoll null vertices safely rejected");
+
+    QrVertex tri[3] = {};
+    tri[1].position[0] = 4.0f;
+    tri[2].position[1] = 4.0f;
+    pinned_ragdoll_ref_t badRef = ref;
+    badRef.i2 = 5u;
+    Check(PinnedNail_EvalRagdollPose(&badRef, 3u, tri, &xf, pos, dir) == 0,
+          "out-of-range ragdoll vertex index safely rejected");
+
+    Check(PinnedNail_EvalRagdollPose(&ref, 3u, tri, &xf, pos, dir) == 1,
+          "valid ragdoll vertices evaluate pinned nail pose");
+    const float expectedPos[3] = {102.0f, 1.0f, 0.0f};
+    const float expectedDir[3] = {0.0f, 0.0f, 1.0f};
+    Check(Near3(pos, expectedPos) && Near3(dir, expectedDir),
+          "pinned nail position and direction follow ragdoll transform");
+}
+
+void TestTriangleFrameAndRagdollFrameForBloodDecals ()
+{
+    // Both winding orders must produce an outward surface normal opposing the incoming ray direction.
     const float v0[3] = {0.0f, -6.0f, 0.0f};
     const float v1[3] = {0.0f,  6.0f, 0.0f};
     const float v2[3] = {0.0f,  0.0f, 10.0f};
     const float bary[3] = {0.3f, 0.4f, 0.3f};
-    const float incomingDir[3] = {0.8f, 0.0f, 0.6f};
+    const float incomingDir[3] = {0.8f, 0.0f, 0.6f}; // traveling +X, should give normal pointing toward -X
 
     float localDirFwd[3] = {};
     float localDirRev[3] = {};
@@ -336,6 +375,45 @@ void TestTriangleFrameForBloodDecals ()
         Check(std::fabs(dotNT) < 1e-4f && Near(tanLen, 1.0f, 1e-4f),
               "triangle decal tangent stays unit-length and orthogonal to surface normal");
     }
+
+    // Rigid transform invariance on PinnedNail_EvalRagdollFrame (normal + tangent rotate consistently)
+    QrTransform ragXf = {};
+    ragXf.matrix[0][0] = 0.0f;
+    ragXf.matrix[0][1] = -1.0f; // +90 deg yaw: (-1,0,0) -> (0,-1,0)
+    ragXf.matrix[1][0] = 1.0f;
+    ragXf.matrix[1][1] = 0.0f;
+    ragXf.matrix[2][2] = 1.0f;
+    ragXf.matrix[0][3] = 48.0f;
+    ragXf.matrix[1][3] = -16.0f;
+
+    QrVertex verts[3] = {};
+    for (int i = 0; i < 3; i++)
+    {
+        const float *src = (i == 0) ? v0 : ((i == 1) ? v1 : v2);
+        verts[i].position[0] = src[0];
+        verts[i].position[1] = src[1];
+        verts[i].position[2] = src[2];
+    }
+
+    pinned_ragdoll_ref_t ref = {};
+    ref.i0 = 0u;
+    ref.i1 = 1u;
+    ref.i2 = 2u;
+    ref.bary[0] = bary[0];
+    ref.bary[1] = bary[1];
+    ref.bary[2] = bary[2];
+    ref.localDir[0] = localDirFwd[0];
+    ref.localDir[1] = localDirFwd[1];
+    ref.localDir[2] = localDirFwd[2];
+
+    float rPos[3] = {}, rDir[3] = {}, rNrm[3] = {}, rTan[3] = {};
+    Check(PinnedNail_EvalRagdollFrame(&ref, 3u, verts, &ragXf, 1u, rPos, rDir, rNrm, rTan) == 1,
+          "PinnedNail_EvalRagdollFrame evaluates world frame on transformed ragdoll vertices");
+    Check(rNrm[1] < -0.99f && std::fabs(rNrm[0]) < 1e-4f,
+          "ragdoll decal normal rotates with ragdoll transform");
+    Check(PinnedNail_EvalRagdollFrame(&ref, 3u, nullptr, &ragXf, 0u, rPos, rDir, rNrm, rTan) == 0 &&
+              PinnedNail_EvalRagdollFrame(&ref, 2u, verts, &ragXf, 0u, rPos, rDir, rNrm, rTan) == 0,
+          "PinnedNail_EvalRagdollFrame rejects null or out-of-range vertex buffers");
 }
 
 } // namespace
@@ -348,7 +426,8 @@ int main ()
     TestBuildSpikeTransformEmbedding();
     TestBrushLocalRoundTripAndDoorTrack();
     TestBrushDecalFrameOrthonormality();
-    TestTriangleFrameForBloodDecals();
+    TestSeveredRagdollNullVertsGuard();
+    TestTriangleFrameAndRagdollFrameForBloodDecals();
 
     if (g_failures != 0)
     {

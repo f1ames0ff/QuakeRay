@@ -409,8 +409,9 @@ Does not change the entities velocity at all
 trace_t SV_PushEntity (edict_t *ent, vec3_t push)
 {
 	trace_t trace;
-	vec3_t  end;
+	vec3_t  start, end;
 
+	VectorCopy (ent->v.origin, start);
 	VectorAdd (ent->v.origin, push, end);
 
 	if (ent->v.movetype == MOVETYPE_FLYMISSILE)
@@ -420,6 +421,9 @@ trace_t SV_PushEntity (edict_t *ent, vec3_t push)
 		trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, end, MOVE_NOMONSTERS, ent);
 	else
 		trace = SV_Move (ent->v.origin, ent->v.mins, ent->v.maxs, end, MOVE_NORMAL, ent);
+
+	if (SV_Gibs_TryProjectileRagdollHit (ent, start, &trace))
+		return trace;
 
 	VectorCopy (trace.endpos, ent->v.origin);
 	SV_LinkEdict (ent, true);
