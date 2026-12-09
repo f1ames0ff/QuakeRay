@@ -670,6 +670,16 @@ static void ApplyBloodStyle (QrParticleBurstInfo *burst, const blood_style_t *st
 	SetFloat4 (&burst->colorEnd, style->colorEnd[0], style->colorEnd[1], style->colorEnd[2], style->colorEnd[3]);
 }
 
+static void ApplyBloodMediumResponse (QrParticleBurstInfo *burst)
+{
+	burst->mediumResponse.buoyancy = 1.95f;
+	burst->mediumResponse.dragScale = 2.0f;
+	burst->mediumResponse.quenchRate = 2.2f;
+	burst->mediumResponse.hazardDecayRate = 4.5f;
+	burst->mediumResponse.entrySpeedRetention = 0.14f;
+	burst->mediumResponse.turbulenceScale = 0.55f;
+}
+
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count, int allow_screen_blood)
 {
 	static const blood_style_t kPrimaryStyles[2] = {
@@ -718,6 +728,7 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 	QrGpuParticleFlags            flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT |
 	                                      QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT |
 	                                      QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_FLOAT_ON_SURFACE_BIT |
 	                                      QR_GPU_PARTICLE_FLAG_NO_FLOOR_REST_IN_LIQUID_BIT;
 	if (allow_screen_blood && CVAR_TO_BOOL (rt_blooddrops) && !RT_ScreenLiquids_IsAcidSuppressingBlood ())
 		flags |= QR_GPU_PARTICLE_FLAG_SCREEN_BLOOD_BIT;
@@ -734,6 +745,7 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 	primary.lifetimeMax = 24.0f;
 	primary.gravityScale = 1.45f;
 	primary.drag = 1.05f;
+	ApplyBloodMediumResponse (&primary);
 	ApplyBloodStyle (&primary, &kPrimaryStyles[styleIdx]);
 	EmitBurstSafe (&primary);
 
@@ -788,6 +800,7 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 	QrGpuParticleFlags            flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT |
 	                                      QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT |
 	                                      QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_FLOAT_ON_SURFACE_BIT |
 	                                      QR_GPU_PARTICLE_FLAG_NO_FLOOR_REST_IN_LIQUID_BIT;
 	const qboolean                from_player_body = RT_IsPlayerSelfBloodOrigin (start);
 	if (CVAR_TO_BOOL (rt_blooddrops) && !RT_ScreenLiquids_IsAcidSuppressingBlood () &&
@@ -813,6 +826,7 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 		burst.lifetimeMax = 22.5f;
 		burst.gravityScale = 1.45f;
 		burst.drag = 0.95f;
+		ApplyBloodMediumResponse (&burst);
 		ApplyBloodStyle (&burst, &kGibStyles[styleIdx]);
 		EmitBurstSafe (&burst);
 	}
