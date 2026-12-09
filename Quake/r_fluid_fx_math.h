@@ -98,12 +98,21 @@ void R_FluidFX_ProbeSurfaceNormal (fluid_medium_sampler_fn sampler, void *user_d
                                    const float hit_pos[3], const float air_dir_hint[3],
                                    float out_normal[3]);
 
+typedef struct
+{
+	float   feet[3];
+	float   center[3];
+	float   top[3];
+	int32_t feet_kind;
+	int32_t top_kind;
+	int32_t top_above_kind;
+	float   radius_xy;
+	float   height;
+	double  time_now;
+} fluid_entity_sample_t;
+
 void R_FluidFX_EvaluateEntityCrossing (fluid_entity_state_t *st,
-                                       const float cur_feet[3], const float cur_center[3],
-                                       const float cur_top[3],
-                                       int32_t feet_kind, int32_t top_kind,
-                                       int32_t top_above_kind,
-                                       float radius_xy, float height, double time_now,
+                                       const fluid_entity_sample_t *sample,
                                        fluid_entity_action_t *out_action);
 
 void R_FluidFX_ResetBudget (fluid_splash_budget_t *budget, int reset_dedup);

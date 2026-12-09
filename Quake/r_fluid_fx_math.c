@@ -116,12 +116,8 @@ static int CanTightMerge (const fluid_leaf_box_t *a, const fluid_leaf_box_t *b)
 	return vu <= sum * 1.15f + 1.0f;
 }
 
-uint32_t R_FluidFX_MergeLeafBoxes (fluid_leaf_box_t *boxes, size_t count,
-                                   QrMediumVolume *out_vols, uint32_t max_vols)
+static size_t FilterValidLiquidBoxes (fluid_leaf_box_t *boxes, size_t count)
 {
-	if (boxes == NULL || count == 0u || out_vols == NULL || max_vols == 0u)
-		return 0u;
-
 	size_t n = 0u;
 	for (size_t i = 0u; i < count; i++)
 	{
@@ -135,9 +131,11 @@ uint32_t R_FluidFX_MergeLeafBoxes (fluid_leaf_box_t *boxes, size_t count,
 		}
 		boxes[n++] = boxes[i];
 	}
-	if (n == 0u)
-		return 0u;
+	return n;
+}
 
+static size_t RunTightMergePass (fluid_leaf_box_t *boxes, size_t n)
+{
 	int changed = 1;
 	while (changed)
 	{
@@ -159,42 +157,41 @@ uint32_t R_FluidFX_MergeLeafBoxes (fluid_leaf_box_t *boxes, size_t count,
 			}
 		}
 	}
+	return n;
+}
 
-	while (n > (size_t)max_vols)
+static int FindBestCoarseMergePair (const fluid_leaf_box_t *boxes, size_t n,
+                                    size_t *out_i, size_t *out_j)
+{
+	float best_cost = FLT_MAX;
+	int   found = 0;
+
+	for (size_t i = 0u; i < n; i++)
 	{
-		size_t best_i = 0u;
-		size_t best_j = 0u;
-		float  best_cost = FLT_MAX;
-		int    found = 0;
-
-		for (size_t i = 0u; i < n; i++)
+		const float vi = BoxVolume (&boxes[i]);
+		for (size_t j = i + 1u; j < n; j++)
 		{
-			const float vi = BoxVolume (&boxes[i]);
-			for (size_t j = i + 1u; j < n; j++)
+			if (boxes[i].kind != boxes[j].kind)
+				continue;
+			const fluid_leaf_box_t u = UnionBox (&boxes[i], &boxes[j]);
+			const float            vj = BoxVolume (&boxes[j]);
+			const float            cost = BoxVolume (&u) - fmaxf (vi, vj);
+			if (!found || cost < best_cost)
 			{
-				if (boxes[i].kind != boxes[j].kind)
-					continue;
-				const fluid_leaf_box_t u = UnionBox (&boxes[i], &boxes[j]);
-				const float            vj = BoxVolume (&boxes[j]);
-				const float            cost = BoxVolume (&u) - fmaxf (vi, vj);
-				if (!found || cost < best_cost)
-				{
-					found = 1;
-					best_cost = cost;
-					best_i = i;
-					best_j = j;
-				}
+				found = 1;
+				best_cost = cost;
+				*out_i = i;
+				*out_j = j;
 			}
 		}
-
-		if (!found)
-			break;
-
-		boxes[best_i] = UnionBox (&boxes[best_i], &boxes[best_j]);
-		boxes[best_j] = boxes[--n];
 	}
+	return found;
+}
 
-	const uint32_t out_count = (n < (size_t)max_vols) ? (uint32_t)n : max_vols;
+static uint32_t EmitMediumVolumes (const fluid_leaf_box_t *boxes, size_t count,
+                                   QrMediumVolume *out_vols, uint32_t max_vols)
+{
+	const uint32_t out_count = (count < (size_t)max_vols) ? (uint32_t)count : max_vols;
 	for (uint32_t i = 0u; i < out_count; i++)
 	{
 		const fluid_leaf_box_t *b = &boxes[i];
@@ -231,6 +228,30 @@ uint32_t R_FluidFX_MergeLeafBoxes (fluid_leaf_box_t *boxes, size_t count,
 		}
 	}
 	return out_count;
+}
+
+uint32_t R_FluidFX_MergeLeafBoxes (fluid_leaf_box_t *boxes, size_t count,
+                                   QrMediumVolume *out_vols, uint32_t max_vols)
+{
+	if (boxes == NULL || count == 0u || out_vols == NULL || max_vols == 0u)
+		return 0u;
+
+	size_t n = FilterValidLiquidBoxes (boxes, count);
+	if (n == 0u)
+		return 0u;
+
+	n = RunTightMergePass (boxes, n);
+	while (n > (size_t)max_vols)
+	{
+		size_t best_i = 0u;
+		size_t best_j = 0u;
+		if (!FindBestCoarseMergePair (boxes, n, &best_i, &best_j))
+			break;
+		boxes[best_i] = UnionBox (&boxes[best_i], &boxes[best_j]);
+		boxes[best_j] = boxes[--n];
+	}
+
+	return EmitMediumVolumes (boxes, n, out_vols, max_vols);
 }
 
 int R_FluidFX_BinarySearchCrossing (fluid_medium_sampler_fn sampler, void *user_data,
@@ -362,71 +383,34 @@ void R_FluidFX_ProbeSurfaceNormal (fluid_medium_sampler_fn sampler, void *user_d
 	Copy3 (kUp, out_normal);
 }
 
-void R_FluidFX_EvaluateEntityCrossing (fluid_entity_state_t *st,
-                                       const float cur_feet[3], const float cur_center[3],
-                                       const float cur_top[3],
-                                       int32_t feet_kind, int32_t top_kind,
-                                       int32_t top_above_kind,
-                                       float radius_xy, float height, double time_now,
-                                       fluid_entity_action_t *out_action)
+static void StoreEntitySampleState (fluid_entity_state_t *st,
+                                    const fluid_entity_sample_t *s,
+                                    int reset_wake)
 {
-	if (out_action != NULL)
-		memset (out_action, 0, sizeof (*out_action));
-	if (st == NULL || cur_feet == NULL || cur_center == NULL || cur_top == NULL || out_action == NULL)
-		return;
+	Copy3 (s->feet, st->prev_feet);
+	Copy3 (s->center, st->prev_center);
+	Copy3 (s->top, st->prev_top);
+	st->prev_feet_kind = s->feet_kind;
+	st->prev_top_kind = s->top_kind;
+	st->last_update_time = s->time_now;
+	if (reset_wake)
+		st->last_wake_time = s->time_now - 1.0;
+	st->valid = 1u;
+}
 
-	if (!st->valid || time_now < st->last_update_time || (time_now - st->last_update_time) > 0.25)
-	{
-		Copy3 (cur_feet, st->prev_feet);
-		Copy3 (cur_center, st->prev_center);
-		Copy3 (cur_top, st->prev_top);
-		st->prev_feet_kind = feet_kind;
-		st->prev_top_kind = top_kind;
-		st->last_update_time = time_now;
-		st->last_wake_time = time_now - 1.0;
-		st->valid = 1u;
-		return;
-	}
-
-	const double dt_d = time_now - st->last_update_time;
-	if (dt_d <= 1e-5)
-		return;
-
-	const float disp_sq = DistSq3 (cur_center, st->prev_center);
-	if (disp_sq > (256.0f * 256.0f))
-	{
-		Copy3 (cur_feet, st->prev_feet);
-		Copy3 (cur_center, st->prev_center);
-		Copy3 (cur_top, st->prev_top);
-		st->prev_feet_kind = feet_kind;
-		st->prev_top_kind = top_kind;
-		st->last_update_time = time_now;
-		return;
-	}
-
-	const float dt = (float)dt_d;
-	const float vel[3] = {
-		(cur_center[0] - st->prev_center[0]) / dt,
-		(cur_center[1] - st->prev_center[1]) / dt,
-		(cur_center[2] - st->prev_center[2]) / dt,
-	};
-	const float speed = sqrtf (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
-	const float horiz_speed = hypotf (vel[0], vel[1]);
-
-	const float s_rad = ClampF (radius_xy / 20.0f, 0.25f, 3.0f);
-	const float s_h = ClampF (height / 56.0f, 0.35f, 2.0f);
-	const float base_scale = ClampF (s_rad * powf (s_h, 0.25f), 0.25f, 3.0f);
-
+static void FillEntityBoundaryAction (const fluid_entity_state_t *st,
+                                      const fluid_entity_sample_t *s,
+                                      const float vel[3], float speed, float base_scale,
+                                      fluid_entity_action_t *out_action)
+{
 	const int prev_feet_liq = IsLiquidMediumKind (st->prev_feet_kind);
-	const int cur_feet_liq = IsLiquidMediumKind (feet_kind);
-	const int cur_top_liq = IsLiquidMediumKind (top_kind);
-	const int above_top_liq = IsLiquidMediumKind (top_above_kind);
+	const int cur_feet_liq = IsLiquidMediumKind (s->feet_kind);
 
 	if (!prev_feet_liq && cur_feet_liq)
 	{
 		out_action->kind = FLUID_ACTION_ENTRY;
 		Copy3 (st->prev_feet, out_action->seg_start);
-		Copy3 (cur_feet, out_action->seg_end);
+		Copy3 (s->feet, out_action->seg_end);
 		Copy3 (vel, out_action->velocity);
 		out_action->size_scale = base_scale;
 		out_action->impact_energy = ClampF (speed / 240.0f, 0.40f, 2.50f);
@@ -436,41 +420,89 @@ void R_FluidFX_EvaluateEntityCrossing (fluid_entity_state_t *st,
 	{
 		out_action->kind = FLUID_ACTION_EXIT;
 		Copy3 (st->prev_feet, out_action->seg_start);
-		Copy3 (cur_feet, out_action->seg_end);
+		Copy3 (s->feet, out_action->seg_end);
 		Copy3 (vel, out_action->velocity);
 		out_action->size_scale = ClampF (base_scale * 0.65f, 0.22f, 2.20f);
 		out_action->impact_energy = ClampF (speed / 280.0f, 0.35f, 1.80f);
 		out_action->flags = QR_LIQUID_SPLASH_DISABLE_BUBBLES_BIT;
 	}
-	else if (cur_feet_liq && (!cur_top_liq || !above_top_liq))
+}
+
+static void TryFillEntityWakeAction (fluid_entity_state_t *st,
+                                     const fluid_entity_sample_t *s,
+                                     const float vel[3], float base_scale,
+                                     fluid_entity_action_t *out_action)
+{
+	const int cur_feet_liq = IsLiquidMediumKind (s->feet_kind);
+	const int cur_top_liq = IsLiquidMediumKind (s->top_kind);
+	const int above_top_liq = IsLiquidMediumKind (s->top_above_kind);
+	if (!cur_feet_liq || (cur_top_liq && above_top_liq))
+		return;
+
+	const float horiz_speed = hypotf (vel[0], vel[1]);
+	const float min_wake_speed = cur_top_liq ? 45.0f : 35.0f;
+	if (horiz_speed <= min_wake_speed)
+		return;
+
+	const double cadence = ClampD (0.30 - (double)horiz_speed * 0.00045, 0.14, 0.28);
+	if ((s->time_now - st->last_wake_time) < cadence)
+		return;
+
+	st->last_wake_time = s->time_now;
+	out_action->kind = FLUID_ACTION_WAKE;
+	out_action->seg_start[0] = s->top[0];
+	out_action->seg_start[1] = s->top[1];
+	out_action->seg_start[2] = s->top[2] + (cur_top_liq ? 12.0f : 2.0f);
+	Copy3 (s->feet, out_action->seg_end);
+	Copy3 (vel, out_action->velocity);
+	out_action->size_scale = ClampF (base_scale * 0.55f, 0.20f, 1.80f);
+	out_action->impact_energy = ClampF (horiz_speed / 300.0f, 0.40f, 1.35f);
+	out_action->flags = QR_LIQUID_SPLASH_DISABLE_STAIN_BIT |
+	                    (cur_top_liq ? QR_LIQUID_SPLASH_DISABLE_MIST_BIT : 0u);
+}
+
+void R_FluidFX_EvaluateEntityCrossing (fluid_entity_state_t *st,
+                                       const fluid_entity_sample_t *sample,
+                                       fluid_entity_action_t *out_action)
+{
+	if (out_action != NULL)
+		memset (out_action, 0, sizeof (*out_action));
+	if (st == NULL || sample == NULL || out_action == NULL)
+		return;
+
+	if (!st->valid || sample->time_now < st->last_update_time ||
+	    (sample->time_now - st->last_update_time) > 0.25)
 	{
-		const float min_wake_speed = cur_top_liq ? 45.0f : 35.0f;
-		if (horiz_speed > min_wake_speed)
-		{
-			const double cadence = ClampD (0.30 - (double)horiz_speed * 0.00045, 0.14, 0.28);
-			if ((time_now - st->last_wake_time) >= cadence)
-			{
-				st->last_wake_time = time_now;
-				out_action->kind = FLUID_ACTION_WAKE;
-				out_action->seg_start[0] = cur_top[0];
-				out_action->seg_start[1] = cur_top[1];
-				out_action->seg_start[2] = cur_top[2] + (cur_top_liq ? 12.0f : 2.0f);
-				Copy3 (cur_feet, out_action->seg_end);
-				Copy3 (vel, out_action->velocity);
-				out_action->size_scale = ClampF (base_scale * 0.55f, 0.20f, 1.80f);
-				out_action->impact_energy = ClampF (horiz_speed / 300.0f, 0.40f, 1.35f);
-				out_action->flags = QR_LIQUID_SPLASH_DISABLE_STAIN_BIT |
-				                    (cur_top_liq ? QR_LIQUID_SPLASH_DISABLE_MIST_BIT : 0u);
-			}
-		}
+		StoreEntitySampleState (st, sample, 1);
+		return;
 	}
 
-	Copy3 (cur_feet, st->prev_feet);
-	Copy3 (cur_center, st->prev_center);
-	Copy3 (cur_top, st->prev_top);
-	st->prev_feet_kind = feet_kind;
-	st->prev_top_kind = top_kind;
-	st->last_update_time = time_now;
+	const double dt_d = sample->time_now - st->last_update_time;
+	if (dt_d <= 1e-5)
+		return;
+
+	if (DistSq3 (sample->center, st->prev_center) > (256.0f * 256.0f))
+	{
+		StoreEntitySampleState (st, sample, 0);
+		return;
+	}
+
+	const float dt = (float)dt_d;
+	const float vel[3] = {
+		(sample->center[0] - st->prev_center[0]) / dt,
+		(sample->center[1] - st->prev_center[1]) / dt,
+		(sample->center[2] - st->prev_center[2]) / dt,
+	};
+	const float speed = sqrtf (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]);
+	const float s_rad = ClampF (sample->radius_xy / 20.0f, 0.25f, 3.0f);
+	const float s_h = ClampF (sample->height / 56.0f, 0.35f, 2.0f);
+	const float base_scale = ClampF (s_rad * powf (s_h, 0.25f), 0.25f, 3.0f);
+
+	FillEntityBoundaryAction (st, sample, vel, speed, base_scale, out_action);
+	if (out_action->kind == FLUID_ACTION_NONE)
+		TryFillEntityWakeAction (st, sample, vel, base_scale, out_action);
+
+	StoreEntitySampleState (st, sample, 0);
 }
 
 void R_FluidFX_ResetBudget (fluid_splash_budget_t *budget, int reset_dedup)

@@ -350,18 +350,46 @@ static void ComputeEntitySampleBounds (int entnum, const entity_t *ent,
 	*out_height = height;
 }
 
-void R_FluidFX_TrackEntity (int entnum, const entity_t *ent)
+static int ShouldSkipEntityTracking (int entnum, const entity_t *ent)
 {
 	if (!FluidFX_Enabled () || cl.paused || PhotoCam_Frozen () || Observer_Frozen ())
-		return;
+		return 1;
 	if (entnum <= 0 || entnum >= MAX_EDICTS || ent == NULL || ent->model == NULL)
-		return;
+		return 1;
 	if (ent->model->type == mod_brush &&
 	    ent->origin[0] == 0.0f && ent->origin[1] == 0.0f && ent->origin[2] == 0.0f)
+		return 1;
+	return 0;
+}
+
+static void TryFastProjectileSurfaceTrace (const entity_t *ent,
+                                           const float prev_center[3],
+                                           const float center[3],
+                                           float rad_xy,
+                                           double prev_time)
+{
+	if (ent->model->type != mod_alias || cl.time <= prev_time || (cl.time - prev_time) > 0.25)
 		return;
 
-	float feet[3], center[3], top[3], rad_xy = 12.0f, height = 32.0f;
-	ComputeEntitySampleBounds (entnum, ent, feet, center, top, &rad_xy, &height);
+	vec3_t delta;
+	VectorSubtract (center, prev_center, delta);
+	const float dist = VectorLength (delta);
+	if (dist > 16.0f && dist <= 256.0f)
+	{
+		const float scale = ClampUnit (rad_xy / 20.0f, 0.25f, 1.2f);
+		R_FluidFX_OnHitscanTrace (prev_center, center, scale, 1.15f);
+	}
+}
+
+void R_FluidFX_TrackEntity (int entnum, const entity_t *ent)
+{
+	if (ShouldSkipEntityTracking (entnum, ent))
+		return;
+
+	fluid_entity_sample_t sample;
+	memset (&sample, 0, sizeof (sample));
+	ComputeEntitySampleBounds (entnum, ent, sample.feet, sample.center, sample.top,
+	                           &sample.radius_xy, &sample.height);
 
 	fluid_entity_state_t *st = &s_entity_states[entnum];
 	float                 prev_center[3];
@@ -370,14 +398,14 @@ void R_FluidFX_TrackEntity (int entnum, const entity_t *ent)
 	const int32_t prev_feet_kind = st->prev_feet_kind;
 	const double  prev_time = st->last_update_time;
 
-	const int32_t feet_kind = SampleWorldMediumKind (feet, NULL);
-	const int32_t top_kind = SampleWorldMediumKind (top, NULL);
-	float         above_top[3] = {top[0], top[1], top[2] + 10.0f};
-	const int32_t top_above_kind = SampleWorldMediumKind (above_top, NULL);
+	sample.feet_kind = SampleWorldMediumKind (sample.feet, NULL);
+	sample.top_kind = SampleWorldMediumKind (sample.top, NULL);
+	float above_top[3] = {sample.top[0], sample.top[1], sample.top[2] + 10.0f};
+	sample.top_above_kind = SampleWorldMediumKind (above_top, NULL);
+	sample.time_now = cl.time;
 
 	fluid_entity_action_t action;
-	R_FluidFX_EvaluateEntityCrossing (st, feet, center, top, feet_kind, top_kind,
-	                                  top_above_kind, rad_xy, height, cl.time, &action);
+	R_FluidFX_EvaluateEntityCrossing (st, &sample, &action);
 
 	if (action.kind != FLUID_ACTION_NONE)
 	{
@@ -391,25 +419,23 @@ void R_FluidFX_TrackEntity (int entnum, const entity_t *ent)
 		return;
 	}
 
-	if (was_valid && prev_feet_kind == QR_PARTICLE_MEDIUM_AIR && feet_kind == QR_PARTICLE_MEDIUM_AIR &&
-	    ent->model->type == mod_alias && cl.time > prev_time && (cl.time - prev_time) <= 0.25)
+	if (was_valid && prev_feet_kind == QR_PARTICLE_MEDIUM_AIR &&
+	    sample.feet_kind == QR_PARTICLE_MEDIUM_AIR)
 	{
-		vec3_t delta;
-		VectorSubtract (center, prev_center, delta);
-		const float dist = VectorLength (delta);
-		if (dist > 16.0f && dist <= 256.0f)
-		{
-			const float scale = ClampUnit (rad_xy / 20.0f, 0.25f, 1.2f);
-			R_FluidFX_OnHitscanTrace (prev_center, center, scale, 1.15f);
-		}
+		TryFastProjectileSurfaceTrace (ent, prev_center, sample.center, sample.radius_xy, prev_time);
 	}
+}
+
+static int CanCheckAxeSplash (void)
+{
+	return FluidFX_Enabled () && cls.state == ca_connected && cls.signon == SIGNONS &&
+	       !cl.intermission && cl.stats[STAT_HEALTH] > 0 && !cl.paused &&
+	       !PhotoCam_Frozen () && !Observer_Frozen ();
 }
 
 void R_FluidFX_CheckAxeSplash (void)
 {
-	if (!FluidFX_Enabled () || cls.state != ca_connected || cls.signon != SIGNONS ||
-	    cl.intermission || cl.stats[STAT_HEALTH] <= 0 || cl.paused ||
-	    PhotoCam_Frozen () || Observer_Frozen ())
+	if (!CanCheckAxeSplash ())
 	{
 		s_prev_axe_model = NULL;
 		s_prev_axe_frame = -1;

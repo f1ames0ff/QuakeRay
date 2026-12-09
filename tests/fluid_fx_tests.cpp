@@ -148,74 +148,67 @@ void TestBinarySearchCrossingAndNormal()
           "Vertical waterfall normal must point into dry +X air side");
 }
 
+fluid_entity_sample_t MakeEntitySample(float x, float feetZ, int32_t feetKind, int32_t topKind, double timeNow)
+{
+    fluid_entity_sample_t s = {};
+    s.feet[0] = x;
+    s.feet[2] = feetZ;
+    s.center[0] = x;
+    s.center[2] = feetZ + 24.0f;
+    s.top[0] = x;
+    s.top[2] = feetZ + 48.0f;
+    s.feet_kind = feetKind;
+    s.top_kind = topKind;
+    s.top_above_kind = QR_PARTICLE_MEDIUM_AIR;
+    s.radius_xy = 16.0f;
+    s.height = 48.0f;
+    s.time_now = timeNow;
+    return s;
+}
+
 void TestEntityCrossingTeleportAndWakeCadence()
 {
     fluid_entity_state_t st = {};
     fluid_entity_action_t act = {};
 
-    const float f0[3] = { 0.0f, 0.0f, 120.0f };
-    const float c0[3] = { 0.0f, 0.0f, 144.0f };
-    const float t0[3] = { 0.0f, 0.0f, 168.0f };
-    R_FluidFX_EvaluateEntityCrossing(&st, f0, c0, t0,
-                                     QR_PARTICLE_MEDIUM_AIR, QR_PARTICLE_MEDIUM_AIR,
-                                     QR_PARTICLE_MEDIUM_AIR, 16.0f, 48.0f, 1.00, &act);
+    const fluid_entity_sample_t s0 = MakeEntitySample(0.0f, 120.0f, QR_PARTICLE_MEDIUM_AIR, QR_PARTICLE_MEDIUM_AIR, 1.00);
+    R_FluidFX_EvaluateEntityCrossing(&st, &s0, &act);
     CHECK(act.kind == FLUID_ACTION_NONE && st.valid == 1u,
           "First frame must initialize state without spurious splash");
 
     // Plunge into water at next step (dt = 0.05s).
-    const float f1[3] = { 4.0f, 0.0f, 92.0f };
-    const float c1[3] = { 4.0f, 0.0f, 116.0f };
-    const float t1[3] = { 4.0f, 0.0f, 140.0f };
-    R_FluidFX_EvaluateEntityCrossing(&st, f1, c1, t1,
-                                     QR_PARTICLE_MEDIUM_WATER, QR_PARTICLE_MEDIUM_AIR,
-                                     QR_PARTICLE_MEDIUM_AIR, 16.0f, 48.0f, 1.05, &act);
+    const fluid_entity_sample_t s1 = MakeEntitySample(4.0f, 92.0f, QR_PARTICLE_MEDIUM_WATER, QR_PARTICLE_MEDIUM_AIR, 1.05);
+    R_FluidFX_EvaluateEntityCrossing(&st, &s1, &act);
     CHECK(act.kind == FLUID_ACTION_ENTRY && act.impact_energy >= 0.40f && act.size_scale > 0.5f,
           "Air->Liquid transition must emit entry splash");
 
     // Immediate frame while wading fast: first wake triggers cleanly.
-    const float f2[3] = { 24.0f, 0.0f, 92.0f };
-    const float c2[3] = { 24.0f, 0.0f, 116.0f };
-    const float t2[3] = { 24.0f, 0.0f, 140.0f };
-    R_FluidFX_EvaluateEntityCrossing(&st, f2, c2, t2,
-                                     QR_PARTICLE_MEDIUM_WATER, QR_PARTICLE_MEDIUM_AIR,
-                                     QR_PARTICLE_MEDIUM_AIR, 16.0f, 48.0f, 1.10, &act);
+    const fluid_entity_sample_t s2 = MakeEntitySample(24.0f, 92.0f, QR_PARTICLE_MEDIUM_WATER, QR_PARTICLE_MEDIUM_AIR, 1.10);
+    R_FluidFX_EvaluateEntityCrossing(&st, &s2, &act);
     CHECK(act.kind == FLUID_ACTION_WAKE &&
               (act.flags & QR_LIQUID_SPLASH_DISABLE_STAIN_BIT) != 0u,
           "Wading above threshold must emit wake with DISABLE_STAIN_BIT");
 
     // Next step 0.03s later must throttle under wake cadence.
-    const float f3[3] = { 34.0f, 0.0f, 92.0f };
-    const float c3[3] = { 34.0f, 0.0f, 116.0f };
-    const float t3[3] = { 34.0f, 0.0f, 140.0f };
-    R_FluidFX_EvaluateEntityCrossing(&st, f3, c3, t3,
-                                     QR_PARTICLE_MEDIUM_WATER, QR_PARTICLE_MEDIUM_AIR,
-                                     QR_PARTICLE_MEDIUM_AIR, 16.0f, 48.0f, 1.13, &act);
+    const fluid_entity_sample_t s3 = MakeEntitySample(34.0f, 92.0f, QR_PARTICLE_MEDIUM_WATER, QR_PARTICLE_MEDIUM_AIR, 1.13);
+    R_FluidFX_EvaluateEntityCrossing(&st, &s3, &act);
     CHECK(act.kind == FLUID_ACTION_NONE, "Rapid subsequent wading frame must obey cadence throttle");
 
     // Liquid -> Air exit emits EXIT with DISABLE_BUBBLES_BIT.
-    const float f4[3] = { 44.0f, 0.0f, 108.0f };
-    const float c4[3] = { 44.0f, 0.0f, 132.0f };
-    const float t4[3] = { 44.0f, 0.0f, 156.0f };
-    R_FluidFX_EvaluateEntityCrossing(&st, f4, c4, t4,
-                                     QR_PARTICLE_MEDIUM_AIR, QR_PARTICLE_MEDIUM_AIR,
-                                     QR_PARTICLE_MEDIUM_AIR, 16.0f, 48.0f, 1.20, &act);
+    const fluid_entity_sample_t s4 = MakeEntitySample(44.0f, 108.0f, QR_PARTICLE_MEDIUM_AIR, QR_PARTICLE_MEDIUM_AIR, 1.20);
+    R_FluidFX_EvaluateEntityCrossing(&st, &s4, &act);
     CHECK(act.kind == FLUID_ACTION_EXIT &&
               (act.flags & QR_LIQUID_SPLASH_DISABLE_BUBBLES_BIT) != 0u,
           "Liquid->Air transition must emit exit splash with DISABLE_BUBBLES_BIT");
 
     // Teleport (>256u) across water boundary must suppress splash.
-    const float fTel[3] = { 900.0f, 0.0f, 80.0f };
-    const float cTel[3] = { 900.0f, 0.0f, 104.0f };
-    const float tTel[3] = { 900.0f, 0.0f, 128.0f };
-    R_FluidFX_EvaluateEntityCrossing(&st, fTel, cTel, tTel,
-                                     QR_PARTICLE_MEDIUM_WATER, QR_PARTICLE_MEDIUM_AIR,
-                                     QR_PARTICLE_MEDIUM_AIR, 16.0f, 48.0f, 1.25, &act);
+    const fluid_entity_sample_t sTel = MakeEntitySample(900.0f, 80.0f, QR_PARTICLE_MEDIUM_WATER, QR_PARTICLE_MEDIUM_AIR, 1.25);
+    R_FluidFX_EvaluateEntityCrossing(&st, &sTel, &act);
     CHECK(act.kind == FLUID_ACTION_NONE, "Teleport displacement > 256u must suppress splash");
 
     // Savegame/time rewind (time_now < last_update_time) must suppress splash.
-    R_FluidFX_EvaluateEntityCrossing(&st, f0, c0, t0,
-                                     QR_PARTICLE_MEDIUM_AIR, QR_PARTICLE_MEDIUM_AIR,
-                                     QR_PARTICLE_MEDIUM_AIR, 16.0f, 48.0f, 0.50, &act);
+    const fluid_entity_sample_t sBack = MakeEntitySample(0.0f, 120.0f, QR_PARTICLE_MEDIUM_AIR, QR_PARTICLE_MEDIUM_AIR, 0.50);
+    R_FluidFX_EvaluateEntityCrossing(&st, &sBack, &act);
     CHECK(act.kind == FLUID_ACTION_NONE, "Backwards/savegame clock jump must suppress splash");
 }
 

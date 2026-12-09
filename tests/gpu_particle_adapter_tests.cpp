@@ -278,7 +278,7 @@ void TestDecalAdapter ()
           "decal material, opacity and emissiveHeat preserved");
 }
 
-void TestMediumAndSplashAdapter ()
+void TestMediumVolumeAdapter ()
 {
     std::vector<QrMediumVolume> media(2u);
     media[0] = {};
@@ -318,7 +318,10 @@ void TestMediumAndSplashAdapter ()
     Check(Near(g_lastMedia[1].turbulenceStrength, 0.0f) &&
               Near(g_lastMedia[1].turbulenceFrequency, -1.0f),
           "medium <= 0 sentinel values stay invariant");
+}
 
+void TestLiquidSplashAdapter ()
+{
     QrLiquidSplashInfo splash = {};
     splash.medium = QR_PARTICLE_MEDIUM_SLIME;
     splash.origin = {{ 200.0f, -80.0f, 40.0f }};
@@ -357,7 +360,8 @@ int main ()
     TestVectorFieldAdapter();
     TestBloodClassification();
     TestDecalAdapter();
-    TestMediumAndSplashAdapter();
+    TestMediumVolumeAdapter();
+    TestLiquidSplashAdapter();
 
     if (g_failures != 0)
     {
