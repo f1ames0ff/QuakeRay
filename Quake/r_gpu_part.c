@@ -670,6 +670,16 @@ static void ApplyBloodStyle (QrParticleBurstInfo *burst, const blood_style_t *st
 	SetFloat4 (&burst->colorEnd, style->colorEnd[0], style->colorEnd[1], style->colorEnd[2], style->colorEnd[3]);
 }
 
+static void ApplyBloodMediumResponse (QrParticleBurstInfo *burst)
+{
+	burst->mediumResponse.buoyancy = 1.95f;
+	burst->mediumResponse.dragScale = 2.0f;
+	burst->mediumResponse.quenchRate = 2.2f;
+	burst->mediumResponse.hazardDecayRate = 4.5f;
+	burst->mediumResponse.entrySpeedRetention = 0.14f;
+	burst->mediumResponse.turbulenceScale = 0.55f;
+}
+
 void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int color, int count, int allow_screen_blood)
 {
 	static const blood_style_t kPrimaryStyles[2] = {
@@ -715,7 +725,11 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 
 	const int                     styleIdx = (bloodMode == 2) ? 1 : 0;
 	const QrGpuParticleRenderMode mode = styleIdx ? QR_GPU_PARTICLE_RENDER_LIQUID : QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
-	QrGpuParticleFlags            flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
+	QrGpuParticleFlags            flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_FLOAT_ON_SURFACE_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_NO_FLOOR_REST_IN_LIQUID_BIT;
 	if (allow_screen_blood && CVAR_TO_BOOL (rt_blooddrops) && !RT_ScreenLiquids_IsAcidSuppressingBlood ())
 		flags |= QR_GPU_PARTICLE_FLAG_SCREEN_BLOOD_BIT;
 
@@ -731,6 +745,7 @@ void R_GpuParticles_SpawnBlood (const float org[3], const float dir[3], int colo
 	primary.lifetimeMax = 24.0f;
 	primary.gravityScale = 1.45f;
 	primary.drag = 1.05f;
+	ApplyBloodMediumResponse (&primary);
 	ApplyBloodStyle (&primary, &kPrimaryStyles[styleIdx]);
 	EmitBurstSafe (&primary);
 
@@ -782,7 +797,11 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 	const int                     steps = CLAMP (1, (int)(len / (heavy ? 8.0f : 14.0f)), 4);
 	const int                     styleIdx = (bloodMode == 2) ? 1 : 0;
 	const QrGpuParticleRenderMode mode = styleIdx ? QR_GPU_PARTICLE_RENDER_LIQUID : QR_GPU_PARTICLE_RENDER_RETRO_SQUARE;
-	QrGpuParticleFlags            flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT;
+	QrGpuParticleFlags            flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_FLOAT_ON_SURFACE_BIT |
+	                                      QR_GPU_PARTICLE_FLAG_NO_FLOOR_REST_IN_LIQUID_BIT;
 	const qboolean                from_player_body = RT_IsPlayerSelfBloodOrigin (start);
 	if (CVAR_TO_BOOL (rt_blooddrops) && !RT_ScreenLiquids_IsAcidSuppressingBlood () &&
 	    (cl.stats[STAT_HEALTH] > 0 || !from_player_body))
@@ -807,6 +826,7 @@ void R_GpuParticles_SpawnGibTrail (const float start[3], const float end[3], int
 		burst.lifetimeMax = 22.5f;
 		burst.gravityScale = 1.45f;
 		burst.drag = 0.95f;
+		ApplyBloodMediumResponse (&burst);
 		ApplyBloodStyle (&burst, &kGibStyles[styleIdx]);
 		EmitBurstSafe (&burst);
 	}
@@ -1505,7 +1525,8 @@ static void EmitImpactDebrisBurst (const gpu_impact_ctx_t *ctx, uint32_t chipCou
 	QrParticleBurstInfo chips = MakeBaseBurst (
 		ctx->safeOrg, ctx->surfNormal, ctx->cluster, QR_GPU_PARTICLE_RENDER_RETRO_SQUARE,
 		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT |
-			QR_GPU_PARTICLE_FLAG_SAMPLE_SURFACE_COLOR_BIT | QR_GPU_PARTICLE_FLAG_CLASSIC_DISTANCE_SCALE_BIT);
+			QR_GPU_PARTICLE_FLAG_SAMPLE_SURFACE_COLOR_BIT | QR_GPU_PARTICLE_FLAG_CLASSIC_DISTANCE_SCALE_BIT |
+			QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT | QR_GPU_PARTICLE_FLAG_NO_FLOOR_REST_IN_LIQUID_BIT);
 	chips.coneHalfAngleRadians = 0.68f;
 	chips.count = chipCount;
 	chips.originJitterRadius = 1.5f;
@@ -1536,7 +1557,8 @@ static void EmitImpactDebrisBurst (const gpu_impact_ctx_t *ctx, uint32_t chipCou
 	QrParticleBurstInfo sparks = MakeBaseBurst (
 		ctx->safeOrg, sparkDir, ctx->cluster, QR_GPU_PARTICLE_RENDER_SPARK,
 		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_VECTOR_FIELDS_BIT |
-			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
+			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT |
+			QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT | QR_GPU_PARTICLE_FLAG_EXTINGUISH_IN_LIQUID_BIT);
 	sparks.coneHalfAngleRadians = 0.28f;
 	sparks.count = sparkCount;
 	sparks.originJitterRadius = 0.8f;
@@ -1588,7 +1610,8 @@ static void EmitNailParticleBurst (const float safeOrg[3], const float launchDir
 {
 	QrParticleBurstInfo nail = MakeBaseBurst (
 		safeOrg, launchDir, cluster, QR_GPU_PARTICLE_RENDER_NAIL_3D,
-		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT);
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT |
+			QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT);
 	nail.coneHalfAngleRadians = spec->coneHalfAngleRadians;
 	nail.count = 1u;
 	nail.originJitterRadius = spec->originJitterRadius;
@@ -1739,7 +1762,9 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 
 	QrParticleBurstInfo sparks = MakeBaseBurst (
 		safeOrg, surfNormal, cluster, QR_GPU_PARTICLE_RENDER_SPARK,
-		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT |
+			QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT |
+			QR_GPU_PARTICLE_FLAG_EXTINGUISH_IN_LIQUID_BIT);
 	sparks.coneHalfAngleRadians = 0.85f;
 	sparks.count = 28u;
 	sparks.originJitterRadius = 2.5f;
@@ -1762,7 +1787,9 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 
 	QrParticleBurstInfo slag = MakeBaseBurst (
 		safeOrg, surfNormal, cluster, QR_GPU_PARTICLE_RENDER_RETRO_SQUARE,
-		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT);
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT |
+			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT |
+			QR_GPU_PARTICLE_FLAG_EXTINGUISH_IN_LIQUID_BIT | QR_GPU_PARTICLE_FLAG_NO_FLOOR_REST_IN_LIQUID_BIT);
 	slag.coneHalfAngleRadians = 0.95f;
 	slag.count = 4u;
 	slag.originJitterRadius = 2.0f;
@@ -1795,7 +1822,8 @@ static void EmitExplosionLayers (const float safeOrg[3], const float dir[3], flo
 	QrParticleBurstInfo sparks = MakeBaseBurst (
 		safeOrg, dir, cluster, QR_GPU_PARTICLE_RENDER_SPARK,
 		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_VECTOR_FIELDS_BIT |
-			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
+			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT |
+			QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT | QR_GPU_PARTICLE_FLAG_EXTINGUISH_IN_LIQUID_BIT);
 	sparks.coneHalfAngleRadians = cone;
 	sparks.count = 140u;
 	sparks.originJitterRadius = 6.0f;
@@ -1818,7 +1846,9 @@ static void EmitExplosionLayers (const float safeOrg[3], const float dir[3], flo
 
 	QrParticleBurstInfo flash = MakeBaseBurst (
 		safeOrg, dir, cluster, QR_GPU_PARTICLE_RENDER_BILLBOARD,
-		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT);
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT |
+			QR_GPU_PARTICLE_FLAG_ADDITIVE_BLEND_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT |
+			QR_GPU_PARTICLE_FLAG_EXTINGUISH_IN_LIQUID_BIT);
 	flash.coneHalfAngleRadians = cone;
 	flash.count = 28u;
 	flash.originJitterRadius = 10.0f;
@@ -1844,7 +1874,9 @@ static void EmitExplosionCinders (const float safeOrg[3], const float dir[3], fl
 {
 	QrParticleBurstInfo cinders = MakeBaseBurst (
 		safeOrg, dir, ResolveBurstCluster (safeOrg), QR_GPU_PARTICLE_RENDER_RETRO_SQUARE,
-		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT | QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT);
+		QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | QR_GPU_PARTICLE_FLAG_REST_ON_FLOOR_BIT |
+			QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT | QR_GPU_PARTICLE_FLAG_AFFECTED_BY_MEDIA_BIT |
+			QR_GPU_PARTICLE_FLAG_EXTINGUISH_IN_LIQUID_BIT | QR_GPU_PARTICLE_FLAG_NO_FLOOR_REST_IN_LIQUID_BIT);
 
 	cinders.coneHalfAngleRadians = cone;
 	cinders.count = 96u;

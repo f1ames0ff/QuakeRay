@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "gl_heap.h"
 #include "r_pinned_nails.h"
+#include "r_fluid_fx.h"
 
 extern cvar_t r_smoke;
 extern cvar_t r_particles_overflow;
@@ -661,11 +662,15 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 	int         i, j;
 	particle_t *p;
 
-	if (CVAR_TO_BOOL (new_particles) && count == 1024)
+	if (count == 1024)
 	{
-		RT_ExplosionGlowAdd (org);
-		R_GpuParticles_Explosion (org);
-		return;
+		R_FluidFX_OnExplosion (org, 128.0f, 0);
+		if (CVAR_TO_BOOL (new_particles))
+		{
+			RT_ExplosionGlowAdd (org);
+			R_GpuParticles_Explosion (org);
+			return;
+		}
 	}
 	if (R_GpuParticles_IsBloodColor (color, count))
 	{

@@ -30,10 +30,13 @@ int g_checks = 0;
 
 QrParticleBurstInfo g_lastBurst = {};
 uint32_t g_burstCalls = 0u;
+QrLiquidSplashInfo g_lastSplash = {};
+uint32_t g_splashCalls = 0u;
 QrDecalUploadInfo g_lastDecal = {};
 uint32_t g_decalCalls = 0u;
 std::vector<QrParticleEmitterInfo> g_lastEmitters;
 std::vector<QrVectorFieldVolume> g_lastVolumes;
+std::vector<QrMediumVolume> g_lastMedia;
 
 void Check (bool condition, const char *label)
 {
@@ -71,6 +74,16 @@ QrResult QRCONV qrSpawnParticleBurst (QrInstance, const QrParticleBurstInfo *pBu
     return QR_SUCCESS;
 }
 
+QrResult QRCONV qrSpawnLiquidSplash (QrInstance, const QrLiquidSplashInfo *pSplashInfo)
+{
+    g_splashCalls++;
+    if (pSplashInfo != nullptr)
+    {
+        g_lastSplash = *pSplashInfo;
+    }
+    return QR_SUCCESS;
+}
+
 QrResult QRCONV qrUploadParticleEmitters (QrInstance, uint32_t count, const QrParticleEmitterInfo *pEmitters)
 {
     if (pEmitters != nullptr && count > 0u)
@@ -93,6 +106,19 @@ QrResult QRCONV qrSetVectorFieldVolumes (QrInstance, uint32_t count, const QrVec
     else
     {
         g_lastVolumes.clear();
+    }
+    return QR_SUCCESS;
+}
+
+QrResult QRCONV qrSetMediumVolumes (QrInstance, uint32_t count, const QrMediumVolume *pVolumes)
+{
+    if (pVolumes != nullptr && count > 0u)
+    {
+        g_lastMedia.assign(pVolumes, pVolumes + count);
+    }
+    else
+    {
+        g_lastMedia.clear();
     }
     return QR_SUCCESS;
 }
@@ -252,6 +278,80 @@ void TestDecalAdapter ()
           "decal material, opacity and emissiveHeat preserved");
 }
 
+void TestMediumVolumeAdapter ()
+{
+    std::vector<QrMediumVolume> media(2u);
+    media[0] = {};
+    media[0].kind = QR_PARTICLE_MEDIUM_WATER;
+    media[0].priority = 10;
+    media[0].worldFromLocal.matrix[0][0] = 160.0f;
+    media[0].worldFromLocal.matrix[1][1] = 80.0f;
+    media[0].worldFromLocal.matrix[2][2] = 40.0f;
+    media[0].worldFromLocal.matrix[0][3] = 400.0f;
+    media[0].worldFromLocal.matrix[1][3] = -120.0f;
+    media[0].worldFromLocal.matrix[2][3] = -40.0f;
+    media[0].flowVelocity = {{ 80.0f, -40.0f, 0.0f }};
+    media[0].turbulenceStrength = 120.0f;
+    media[0].turbulenceFrequency = 0.05f;
+    media[0].flags = QR_MEDIUM_VOLUME_PASS_THROUGH_SURFACE_BIT;
+
+    media[1] = media[0];
+    media[1].kind = QR_PARTICLE_MEDIUM_LAVA;
+    media[1].turbulenceStrength = 0.0f;
+    media[1].turbulenceFrequency = -1.0f;
+
+    Check(qrSetMediumVolumes(nullptr, static_cast<uint32_t>(media.size()), media.data()) == QR_SUCCESS,
+          "qrSetMediumVolumes succeeds");
+    Check(g_lastMedia.size() == 2u, "medium volumes forwarded");
+    Check(Near(g_lastMedia[0].worldFromLocal.matrix[0][0], 4.0f) &&
+              Near(g_lastMedia[0].worldFromLocal.matrix[1][1], 2.0f) &&
+              Near(g_lastMedia[0].worldFromLocal.matrix[2][2], 1.0f) &&
+              Near(g_lastMedia[0].worldFromLocal.matrix[0][3], 10.0f) &&
+              Near(g_lastMedia[0].worldFromLocal.matrix[1][3], -3.0f) &&
+              Near(g_lastMedia[0].worldFromLocal.matrix[2][3], -1.0f),
+          "medium volume bounds convert to meters");
+    Check(Near(g_lastMedia[0].flowVelocity.data[0], 2.0f) &&
+              Near(g_lastMedia[0].flowVelocity.data[1], -1.0f) &&
+              Near(g_lastMedia[0].turbulenceStrength, 3.0f) &&
+              Near(g_lastMedia[0].turbulenceFrequency, 2.0f),
+          "medium flow/turbulence convert to metric units and 1/m");
+    Check(Near(g_lastMedia[1].turbulenceStrength, 0.0f) &&
+              Near(g_lastMedia[1].turbulenceFrequency, -1.0f),
+          "medium <= 0 sentinel values stay invariant");
+}
+
+void TestLiquidSplashAdapter ()
+{
+    QrLiquidSplashInfo splash = {};
+    splash.medium = QR_PARTICLE_MEDIUM_SLIME;
+    splash.origin = {{ 200.0f, -80.0f, 40.0f }};
+    splash.normal = {{ 0.0f, 0.0f, 1.0f }};
+    splash.velocity = {{ 160.0f, 0.0f, -240.0f }};
+    splash.cluster = 77u;
+    splash.sizeScale = 1.35f;
+    splash.impactEnergy = 1.6f;
+    splash.emissionScale = 2.0f;
+    splash.useCustomColor = QR_TRUE;
+    splash.customColor = {{ 0.25f, 0.45f, 0.05f }};
+    splash.flags = QR_LIQUID_SPLASH_SCREEN_DROPS_BIT;
+
+    g_splashCalls = 0u;
+    Check(qrSpawnLiquidSplash(nullptr, &splash) == QR_SUCCESS, "qrSpawnLiquidSplash succeeds");
+    Check(g_splashCalls == 1u, "qrSpawnLiquidSplash forwards once");
+    Check(Near(g_lastSplash.origin.data[0], 5.0f) &&
+              Near(g_lastSplash.origin.data[1], -2.0f) &&
+              Near(g_lastSplash.origin.data[2], 1.0f),
+          "splash origin converts to meters");
+    Check(Near(g_lastSplash.velocity.data[0], 4.0f) &&
+              Near(g_lastSplash.velocity.data[1], 0.0f) &&
+              Near(g_lastSplash.velocity.data[2], -6.0f),
+          "splash velocity converts to m/s");
+    Check(g_lastSplash.cluster == 77u && Near(g_lastSplash.sizeScale, 1.35f) &&
+              Near(g_lastSplash.impactEnergy, 1.6f) && g_lastSplash.useCustomColor == QR_TRUE &&
+              g_lastSplash.flags == QR_LIQUID_SPLASH_SCREEN_DROPS_BIT,
+          "splash scalar and color fields stay invariant");
+}
+
 } // namespace
 
 int main ()
@@ -260,6 +360,8 @@ int main ()
     TestVectorFieldAdapter();
     TestBloodClassification();
     TestDecalAdapter();
+    TestMediumVolumeAdapter();
+    TestLiquidSplashAdapter();
 
     if (g_failures != 0)
     {

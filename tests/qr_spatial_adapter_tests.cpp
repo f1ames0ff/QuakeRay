@@ -107,12 +107,22 @@ QrResult QRCONV qrSpawnParticleBurst(QrInstance, const QrParticleBurstInfo *)
     return QR_SUCCESS;
 }
 
+QrResult QRCONV qrSpawnLiquidSplash(QrInstance, const QrLiquidSplashInfo *)
+{
+    return QR_SUCCESS;
+}
+
 QrResult QRCONV qrUploadParticleEmitters(QrInstance, uint32_t, const QrParticleEmitterInfo *)
 {
     return QR_SUCCESS;
 }
 
 QrResult QRCONV qrSetVectorFieldVolumes(QrInstance, uint32_t, const QrVectorFieldVolume *)
+{
+    return QR_SUCCESS;
+}
+
+QrResult QRCONV qrSetMediumVolumes(QrInstance, uint32_t, const QrMediumVolume *)
 {
     return QR_SUCCESS;
 }
