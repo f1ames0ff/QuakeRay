@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.76.0
+
+### Added & Changed
+- **Standalone editor dismemberment authoring & shared 3D gizmo (`QuakeRaySDK 0.74.0`)** — updated the `renderer` submodule to `QuakeRaySDK 0.74.0`, adding the **Physics** tab in `quakerayeditor` for visual `.mdl`/`.qrig` dismemberment cut-plane authoring, live capped mesh slicing preview, cut-preset copy/paste, `qray.dismember.yaml` persistence, and a shared 3D translate/rotate gizmo across lights and cut planes.
+
 ## v0.75.0
 
 ### Added
