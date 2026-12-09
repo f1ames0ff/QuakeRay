@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.73.0
+
+### Added
+- **Viewmodel-scale weapon heat haze** — sustained fire on supported weapons emits compact near-barrel thermal refraction primitives through [`QuakeRaySDK 0.71.0`](https://github.com/f1ames0ff/QuakeRaySDK) while masking out the first-person weapon itself so background geometry shimmers cleanly without distorting the gun model.
+
+### Changed
+- **Weapon barrel heat glow & cooling curves** — refined heating/cooling response across shotguns, super nailgun, and lightning gun with a smooth emissive activation ramp in shaders for gradual barrel warm-up instead of abrupt color pop.
+- **Underwater barrel smoke suppression** — viewmodel barrel smoke wisps no longer spawn or linger while submerged in water, slime, or lava.
+
 ## v0.72.0
 
 ### Added

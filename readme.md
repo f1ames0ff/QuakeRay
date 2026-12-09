@@ -4,7 +4,7 @@
 
 **QuakeRay** brings **full real-time path tracing** to the classic 1996 *Quake* on **Windows and Linux** — keeping every rocket jump, secret wall, mod, and feel of the original game intact while replacing baked 1990s lighting with physically simulated light, shadows, atmosphere, water, and reflections powered by Vulkan hardware ray tracing and [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK).
 
-[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.72.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
+[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.73.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
 
 ---
 
@@ -60,7 +60,7 @@ Powered by **OpenAL Soft** through [`QuakeRaySDK`](https://github.com/f1ames0ff/
 - **Wall & Underwater Occlusion + Exponential Distance Attenuation**: Solid-geometry wall occlusion and underwater submersion smoothly filter high frequencies without hollowing out bass, and smooth **exponential distance attenuation** with extended dynamic reach for explosions lets you hear distant thunderous blasts echoing across connected chambers.
 
 ### 10. Cinematography, Crisp Pixel-Art or Filtered Textures & Telemetry
-- **Native HDR & film-grade color**: Wide-gamut tone mapping (**AgX**, **ACES**, **Reinhard**, and **Q2RTX** profiles), native HDR display output, brightness-scaled physical bloom, subtle near depth-of-field, 3D volumetric smoke, and automatic exposure.
+- **Native HDR & film-grade color**: Wide-gamut tone mapping (**AgX**, **ACES**, **Reinhard**, and **Q2RTX** profiles), native HDR display output, brightness-scaled physical bloom, subtle near depth-of-field, 3D volumetric smoke, smooth weapon barrel heat glow with viewmodel-scale heat haze (and underwater smoke suppression), and automatic exposure.
 - **Classic or ultra-sharp textures**: Pick classic crisp **Nearest** pixel art all the way up to **16x Anisotropic** texture filtering right in Video Options.
 - **Built-in performance HUD & benchmarks**: Frame-time breakdown, GPU/CPU telemetry, and custom Quake cursor support.
 
