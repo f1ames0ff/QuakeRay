@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "rt_distortions.h"
 #include "r_fluid_fx.h"
+#include "qr_physics.h"
 
 int      num_temp_entities;
 entity_t cl_temp_entities[MAX_TEMP_ENTITIES];
@@ -82,13 +83,31 @@ void CL_UpdateBeam (qmodel_t *m, const char *trailname, const char *impactname, 
 {
 	beam_t *b;
 	int     i;
+	vec3_t  effective_end;
+
+	VectorCopy (end, effective_end);
+
+	if (impactname != NULL && !strncmp (impactname, "TE_LIGHTNING", 12) && QR_PhysicsCore_HasActiveRagdolls ())
+	{
+		float rag_hit[3] = {0.0f, 0.0f, 0.0f};
+		if (QR_PhysicsCore_SweepRagdolls (start, end, 4.5f, -1, NULL, rag_hit, NULL, NULL))
+		{
+			VectorCopy (rag_hit, effective_end);
+#ifdef PSET_SCRIPT
+			if (CVAR_TO_BOOL (new_particles))
+				R_GpuParticles_LightningImpact (rag_hit, NULL);
+#endif
+			goto update_slot;
+		}
+	}
 
 	R_FluidFX_OnBeam (start, end);
 
 #ifdef PSET_SCRIPT
-	CL_SpawnBeamImpact (impactname, start, end);
+	CL_SpawnBeamImpact (impactname, start, effective_end);
 #endif
 
+update_slot:
 	// override any beam with the same entity
 	for (i = 0, b = cl_beams; i < MAX_BEAMS; i++, b++)
 		if (b->entity == ent)
@@ -97,7 +116,7 @@ void CL_UpdateBeam (qmodel_t *m, const char *trailname, const char *impactname, 
 			b->model = m;
 			b->endtime = cl.time + 0.2;
 			VectorCopy (start, b->start);
-			VectorCopy (end, b->end);
+			VectorCopy (effective_end, b->end);
 			return;
 		}
 
@@ -110,7 +129,7 @@ void CL_UpdateBeam (qmodel_t *m, const char *trailname, const char *impactname, 
 			b->model = m;
 			b->endtime = cl.time + 0.2;
 			VectorCopy (start, b->start);
-			VectorCopy (end, b->end);
+			VectorCopy (effective_end, b->end);
 			return;
 		}
 	}
@@ -185,6 +204,7 @@ static void CL_SpawnTEntExplosion (vec3_t pos)
 	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_EXPLOSION"))
 		R_ParticleExplosion (pos);
 	RT_Distortion_SpawnShockwave (pos, 210.0f, 0.54f, 1.85f);
+	QR_Physics_RecordExplosion (pos, 220.0f);
 	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
 }
 
@@ -194,6 +214,7 @@ static void CL_SpawnTEntTarExplosion (vec3_t pos)
 	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_TAREXPLOSION"))
 		R_BlobExplosion (pos);
 	RT_Distortion_SpawnShockwave (pos, 238.0f, 0.62f, 1.85f);
+	QR_Physics_RecordExplosion (pos, 240.0f);
 	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
 }
 
@@ -206,6 +227,7 @@ static void CL_SpawnTEntColorExplosion (vec3_t pos, int colorStart, int colorLen
 	    PScript_RunParticleEffectTypeString (pos, NULL, 1, va ("TE_EXPLOSION2_%i_%i", colorStart, colorLength)))
 		R_ParticleExplosion2 (pos, colorStart, colorLength);
 	RT_Distortion_SpawnShockwave (pos, 210.0f, 0.54f, 1.85f);
+	QR_Physics_RecordExplosion (pos, 220.0f);
 	dl = CL_AllocDlight (0);
 	VectorCopy (pos, dl->origin);
 	dl->radius = 350;

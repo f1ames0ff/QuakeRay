@@ -18,6 +18,7 @@
 #ifndef R_PINNED_NAILS_MATH_H
 #define R_PINNED_NAILS_MATH_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <qray/qray.h>
 
@@ -83,6 +84,50 @@ void PinnedNail_WorldToBrushLocal (const float entOrigin[3], const float entAngl
 
 void PinnedNail_BrushLocalToWorld (const float entOrigin[3], const float entAngles[3], const float localPos[3],
                                    const float localDir[3], float outWorldPos[3], float outWorldDir[3]);
+
+typedef struct
+{
+	uint32_t i0;
+	uint32_t i1;
+	uint32_t i2;
+	float    bary[3];
+	float    localDir[3];
+} pinned_ragdoll_ref_t;
+
+static inline int PinnedNail_EvalRagdollFrame (const pinned_ragdoll_ref_t *ref, uint32_t numVerts,
+                                                const QrVertex *ragVerts, const QrTransform *ragTransform,
+                                                uint32_t rot90, float outWorldPos[3], float outWorldDir[3],
+                                                float outNormal[3], float outTangent[3])
+{
+	if (ref == NULL || ragVerts == NULL || ragTransform == NULL || numVerts == 0u)
+		return 0;
+
+	const uint32_t triIdx[3] = {ref->i0, ref->i1, ref->i2};
+	float          triWorld[3][3];
+	for (int v = 0; v < 3; v++)
+	{
+		const uint32_t vi = triIdx[v];
+		if (vi >= numVerts)
+			return 0;
+		for (int r = 0; r < 3; r++)
+		{
+			triWorld[v][r] = ragTransform->matrix[r][0] * ragVerts[vi].position[0] +
+			                 ragTransform->matrix[r][1] * ragVerts[vi].position[1] +
+			                 ragTransform->matrix[r][2] * ragVerts[vi].position[2] +
+			                 ragTransform->matrix[r][3];
+		}
+	}
+	PinnedNail_EvalTriangleFrame (triWorld[0], triWorld[1], triWorld[2], ref->bary, ref->localDir, rot90, outWorldPos,
+	                              outWorldDir, outNormal, outTangent);
+	return 1;
+}
+
+static inline int PinnedNail_EvalRagdollPose (const pinned_ragdoll_ref_t *ref, uint32_t numVerts,
+                                              const QrVertex *ragVerts, const QrTransform *ragTransform,
+                                              float outWorldPos[3], float outWorldDir[3])
+{
+	return PinnedNail_EvalRagdollFrame (ref, numVerts, ragVerts, ragTransform, 0u, outWorldPos, outWorldDir, NULL, NULL);
+}
 
 #ifdef __cplusplus
 }

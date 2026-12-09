@@ -40,6 +40,7 @@ enum m_state_e
 	m_graphics,
 	m_effects,
 	m_gameplay,
+	m_physics,
 	m_lighting,
 	m_keys,
 	m_help,

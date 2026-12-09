@@ -19,6 +19,7 @@
 #include "r_pinned_nails.h"
 #include "r_pinned_nails_math.h"
 #include "r_gpu_part.h"
+#include "qr_physics.h"
 
 #include <float.h>
 #include <math.h>
@@ -33,6 +34,7 @@ extern int    SV_HullPointContents (hull_t *hull, int num, vec3_t p);
 
 #define MAX_WALL_PINNED_NAILS    256
 #define MAX_MONSTER_PINNED_NAILS 256
+#define MAX_WALL_PIN_NAILS       QR_MAX_ACTIVE_RAGDOLLS
 #define MAX_NAILS_PER_MONSTER    24
 #define PINNED_NAIL_UNIQUEID_TAG (5ull << 60)
 
@@ -67,6 +69,8 @@ typedef struct
 	uint32_t        i0;
 	uint32_t        i1;
 	uint32_t        i2;
+	uint32_t        severGen;
+	int             severedSurf;
 	float           rollRadians;
 	float           embedFrac;
 	float           decalSizeUnits;
@@ -79,12 +83,31 @@ typedef struct
 	vec3_t          lastWorldPos;
 } pinned_monster_nail_t;
 
+typedef struct
+{
+	qboolean active;
+	int      entnum;
+	uint32_t spawnSerial;
+	float    rollRadians;
+	float    embedFrac;
+	float    decalSizeUnits;
+	float    decalDepthUnits;
+	uint32_t decalRot90;
+	vec3_t   nailHitPos;
+	vec3_t   decalCenterPos;
+	vec3_t   pinDir;
+	vec3_t   decalNormal;
+	vec3_t   decalTangent;
+} pinned_wall_pin_t;
+
 /* Main-thread mutated only; R_PinnedNails_Upload reads strictly as const in R_DrawViewModelTask. */
 static pinned_spike_cache_t  s_spikeCache[2];
 static pinned_wall_nail_t    s_wallNails[MAX_WALL_PINNED_NAILS];
 static pinned_monster_nail_t s_monsterNails[MAX_MONSTER_PINNED_NAILS];
+static pinned_wall_pin_t     s_wallPinNails[MAX_WALL_PIN_NAILS];
 static uint32_t              s_wallCursor = 0u;
 static uint32_t              s_monsterCursor = 0u;
+static uint32_t              s_wallPinCursor = 0u;
 static uint32_t              s_pinnedNailSeq = 1u;
 static uint32_t              s_pinnedNailSerial = 1u;
 static double                s_lastPointBlankTime = -10.0;
@@ -189,15 +212,22 @@ static int ComputeSpikeRawXBounds (const qmodel_t *m, int vertCount, float *outM
 	return (maxX > minX) ? 1 : 0;
 }
 
+static int IsSpikeCacheSlotValid (const pinned_spike_cache_t *cache)
+{
+	return cache != NULL && cache->valid && cache->model != NULL && cache->model->type == mod_alias &&
+	       !cache->model->needload && cache->hdr != NULL && cache->hdr == (const aliashdr_t *)cache->model->extradata &&
+	       cache->model->rtvertices != NULL && cache->model->rtindices != NULL;
+}
+
 static int EnsureSpikeModelCached (int superSpike)
 {
 	const int             slot = superSpike ? 1 : 0;
 	pinned_spike_cache_t *entry = &s_spikeCache[slot];
 
-	if (entry->valid && entry->model != NULL && !entry->model->needload &&
-	    entry->model->rtvertices != NULL && entry->model->rtindices != NULL)
+	if (IsSpikeCacheSlotValid (entry))
 		return 1;
 
+	*entry = (pinned_spike_cache_t){0};
 	qmodel_t         *m = NULL;
 	const aliashdr_t *hdr = NULL;
 	float             minX = 0.0f;
@@ -226,8 +256,11 @@ void R_PinnedNails_Clear (void)
 		s_wallNails[i] = (pinned_wall_nail_t){0};
 	for (uint32_t i = 0u; i < MAX_MONSTER_PINNED_NAILS; i++)
 		s_monsterNails[i] = (pinned_monster_nail_t){0};
+	for (uint32_t i = 0u; i < MAX_WALL_PIN_NAILS; i++)
+		s_wallPinNails[i] = (pinned_wall_pin_t){0};
 	s_wallCursor = 0u;
 	s_monsterCursor = 0u;
+	s_wallPinCursor = 0u;
 	s_lastPointBlankTime = -10.0;
 	if (s_monsterWorldVerts != NULL)
 	{
@@ -235,6 +268,37 @@ void R_PinnedNails_Clear (void)
 		s_monsterWorldVerts = NULL;
 		s_monsterWorldVertsCap = 0u;
 	}
+}
+
+void R_PinnedNails_OnModelsReloaded (void)
+{
+	int need_std = 0;
+	int need_super = 0;
+
+	for (int i = 0; i < 2; i++)
+		s_spikeCache[i] = (pinned_spike_cache_t){0};
+	for (uint32_t i = 0u; i < MAX_MONSTER_PINNED_NAILS; i++)
+		s_monsterNails[i] = (pinned_monster_nail_t){0};
+	s_monsterCursor = 0u;
+
+	for (uint32_t i = 0u; i < MAX_WALL_PINNED_NAILS; i++)
+	{
+		if (!s_wallNails[i].active)
+			continue;
+		if (s_wallNails[i].superSpike)
+			need_super = 1;
+		else
+			need_std = 1;
+	}
+	for (uint32_t i = 0u; i < MAX_WALL_PIN_NAILS; i++)
+	{
+		if (s_wallPinNails[i].active)
+			need_super = 1;
+	}
+	if (need_std)
+		EnsureSpikeModelCached (0);
+	if (need_super)
+		EnsureSpikeModelCached (1);
 }
 
 static int SelectAliasFramePose (const entity_t *ent, const aliashdr_t *hdr, int *outNumPoses, double *outInterval)
@@ -367,23 +431,15 @@ static void TransformLocalPoint (const QrTransform *mat, const float localPt[3],
 	}
 }
 
-static int EvalMonsterNailFrameRO (const pinned_monster_nail_t *nail, float outPos[3], float outDir[3],
-                                   float outNormal[3], float outTangent[3])
+static int EvalStandardNailWorldFrameRO (const pinned_monster_nail_t *nail, const entity_t *ent,
+                                         const aliashdr_t *hdr, float outPos[3], float outDir[3],
+                                         float outNormal[3], float outTangent[3])
 {
-	if (nail->entnum <= 0 || nail->entnum >= cl.num_entities || cl.entities == NULL)
-		return 0;
+	const uint32_t triIdx[3] = {nail->i0, nail->i1, nail->i2};
+	float          triWorld[3][3];
+	int            pose1 = 0, pose2 = 0;
+	float          blend = 0.0f;
 
-	const entity_t *ent = &cl.entities[nail->entnum];
-	if (ent->model != nail->model || ent->model == NULL || ent->model->type != mod_alias ||
-	    ent->model->extradata == NULL || ent->model->rtvertices == NULL || ent->msgtime != cl.mtime[0])
-		return 0;
-
-	const aliashdr_t *hdr = (const aliashdr_t *)ent->model->extradata;
-	if (hdr->numverts_vbo <= 0 || hdr->numposes <= 0)
-		return 0;
-
-	int   pose1 = 0, pose2 = 0;
-	float blend = 0.0f;
 	ResolveAliasPoseRO (ent, hdr, &pose1, &pose2, &blend);
 
 	QrTransform entityTransform;
@@ -391,8 +447,6 @@ static int EvalMonsterNailFrameRO (const pinned_monster_nail_t *nail, float outP
 
 	const QrVertex *p1Verts = &ent->model->rtvertices[(size_t)pose1 * (size_t)hdr->numverts_vbo];
 	const QrVertex *p2Verts = &ent->model->rtvertices[(size_t)pose2 * (size_t)hdr->numverts_vbo];
-	const uint32_t  triIdx[3] = {nail->i0, nail->i1, nail->i2};
-	float           triWorld[3][3];
 
 	for (int v = 0; v < 3; v++)
 	{
@@ -409,6 +463,71 @@ static int EvalMonsterNailFrameRO (const pinned_monster_nail_t *nail, float outP
 	PinnedNail_EvalTriangleFrame (triWorld[0], triWorld[1], triWorld[2], nail->bary, nail->localDir,
 	                              nail->decalRot90, outPos, outDir, outNormal, outTangent);
 	return 1;
+}
+
+static int EvalRagdollNailFrame (const pinned_monster_nail_t *nail, const QrVertex *verts, uint32_t numVerts,
+                                 const QrTransform *ragTransform, float outPos[3], float outDir[3],
+                                 float outNormal[3], float outTangent[3])
+{
+	pinned_ragdoll_ref_t ref = {
+		.i0 = nail->i0,
+		.i1 = nail->i1,
+		.i2 = nail->i2,
+		.bary = {nail->bary[0], nail->bary[1], nail->bary[2]},
+		.localDir = {nail->localDir[0], nail->localDir[1], nail->localDir[2]},
+	};
+	return PinnedNail_EvalRagdollFrame (&ref, numVerts, verts, ragTransform, nail->decalRot90, outPos, outDir,
+	                                    outNormal, outTangent);
+}
+
+static int EvalMonsterRagdollNailFrameRO (const pinned_monster_nail_t *nail, const entity_t *ent,
+                                          const aliashdr_t *hdr, const QrVertex *ragVerts,
+                                          const QrTransform *ragTransform, float outPos[3],
+                                          float outDir[3], float outNormal[3], float outTangent[3])
+{
+	(void)hdr;
+	if (QR_Ragdoll_GetSeverGen (nail->entnum, ent->model) != nail->severGen)
+		return 0;
+	if (nail->severedSurf >= 0)
+	{
+		const QrVertex *sVerts = NULL;
+		uint32_t        sNumVerts = 0u;
+		if (!QR_Ragdoll_GetSeveredSurface (nail->entnum, ent->model, (uint32_t)nail->severedSurf, &sVerts, &sNumVerts,
+		                                   NULL, NULL) ||
+		    sVerts == NULL || sNumVerts == 0u)
+			return 0;
+		return EvalRagdollNailFrame (nail, sVerts, sNumVerts, ragTransform, outPos, outDir, outNormal, outTangent);
+	}
+	return EvalRagdollNailFrame (nail, ragVerts, (uint32_t)hdr->numverts_vbo, ragTransform, outPos, outDir, outNormal,
+	                             outTangent);
+}
+
+static int EvalMonsterNailFrameRO (const pinned_monster_nail_t *nail, float outPos[3], float outDir[3],
+                                   float outNormal[3], float outTangent[3])
+{
+	if (nail->entnum <= 0 || nail->entnum >= cl.num_entities || cl.entities == NULL)
+		return 0;
+
+	const entity_t *ent = &cl.entities[nail->entnum];
+	if (ent->model != nail->model || ent->model == NULL || ent->model->type != mod_alias ||
+	    ent->model->extradata == NULL || ent->model->rtvertices == NULL || ent->msgtime != cl.mtime[0])
+		return 0;
+
+	const aliashdr_t *hdr = (const aliashdr_t *)ent->model->extradata;
+	if (hdr->numverts_vbo <= 0 || hdr->numposes <= 0)
+		return 0;
+
+	const QrVertex *ragVerts = NULL;
+	QrTransform     ragTransform;
+	if (QR_Ragdoll_GetRenderState (nail->entnum, ent->model, &ragVerts, &ragTransform, NULL))
+	{
+		return EvalMonsterRagdollNailFrameRO (nail, ent, hdr, ragVerts, &ragTransform, outPos, outDir, outNormal,
+		                                      outTangent);
+	}
+
+	if (nail->severedSurf >= 0)
+		return 0;
+	return EvalStandardNailWorldFrameRO (nail, ent, hdr, outPos, outDir, outNormal, outTangent);
 }
 
 static int EvalMonsterNailWorldPoseRO (const pinned_monster_nail_t *nail, float outPos[3], float outDir[3])
@@ -476,6 +595,26 @@ static void UpdateWallNailSlot (pinned_wall_nail_t *nail)
 	BrushEntityToWorldPose (ent, nail, nail->lastWorldPos, unusedDir);
 }
 
+static int ShouldEjectRagdollNail (const pinned_monster_nail_t *nail, const qmodel_t *mod)
+{
+	if (QR_Ragdoll_IsCorpseHidden (nail->entnum, mod))
+		return 1;
+
+	const QrVertex *ragVerts = NULL;
+	if (QR_Ragdoll_GetRenderState (nail->entnum, mod, &ragVerts, NULL, NULL))
+	{
+		if (QR_Ragdoll_GetSeverGen (nail->entnum, mod) != nail->severGen)
+			return 1;
+		if (nail->severedSurf < 0 && ragVerts == NULL)
+			return 1;
+		if (nail->severedSurf >= 0 &&
+		    !QR_Ragdoll_GetSeveredSurface (nail->entnum, mod, (uint32_t)nail->severedSurf, NULL, NULL, NULL, NULL))
+			return 1;
+		return 0;
+	}
+	return (nail->severedSurf >= 0) ? 1 : 0;
+}
+
 static void UpdateMonsterNailSlot (pinned_monster_nail_t *nail)
 {
 	if (!nail->active)
@@ -502,10 +641,24 @@ static void UpdateMonsterNailSlot (pinned_monster_nail_t *nail)
 		nail->active = false;
 		return;
 	}
+	if (ShouldEjectRagdollNail (nail, ent->model))
+	{
+		R_GpuParticles_EjectPinnedNail (nail->lastWorldPos, nail->lastWorldPos, nail->superSpike);
+		nail->active = false;
+		return;
+	}
 
 	vec3_t curPos, curDir;
 	if (EvalMonsterNailWorldPoseRO (nail, curPos, curDir))
+	{
+		if (VecDistSq3 (curPos, nail->lastWorldPos) > 22.0f * 22.0f)
+		{
+			R_GpuParticles_EjectPinnedNail (nail->lastWorldPos, nail->lastWorldPos, nail->superSpike);
+			nail->active = false;
+			return;
+		}
 		VecCopy3 (curPos, nail->lastWorldPos);
+	}
 }
 
 void R_PinnedNails_UpdateClient (void)
@@ -719,6 +872,20 @@ static int BuildMonsterWorldVerts (const entity_t *ent, const aliashdr_t *hdr)
 	if (hdr->numverts_vbo <= 0 || !EnsureMonsterVertScratch ((uint32_t)hdr->numverts_vbo))
 		return 0;
 
+	const QrVertex *ragVerts = NULL;
+	QrTransform     ragTransform;
+	const int       entnum = (cl.entities != NULL && ent >= cl.entities && ent < cl.entities + cl.max_edicts)
+	                             ? (int)(ent - cl.entities)
+	                             : -1;
+	if (entnum > 0 && QR_Ragdoll_GetRenderState (entnum, ent->model, &ragVerts, &ragTransform, NULL))
+	{
+		if (ragVerts == NULL)
+			return 0;
+		for (int v = 0; v < hdr->numverts_vbo; v++)
+			TransformLocalPoint (&ragTransform, ragVerts[v].position, &s_monsterWorldVerts[(size_t)v * 3u]);
+		return 1;
+	}
+
 	int   pose1 = 0, pose2 = 0;
 	float blend = 0.0f;
 	ResolveAliasPoseRO (ent, hdr, &pose1, &pose2, &blend);
@@ -875,9 +1042,20 @@ static void FindBestMonsterTarget (const pinned_ray_query_t *query, monster_best
 			continue;
 
 		const aliashdr_t *hdr = (const aliashdr_t *)ent->model->extradata;
-		const float       rad = (hdr->boundingradius > 0.0f) ? (hdr->boundingradius + 40.0f) : 96.0f;
+		float             rad = (hdr->boundingradius > 0.0f) ? (hdr->boundingradius + 40.0f) : 96.0f;
 		vec3_t            entOrg, entAng;
-		ResolveAliasOriginAnglesRO (ent, entOrg, entAng);
+		QrTransform       ragTransform;
+		if (QR_Ragdoll_GetRenderState (entnum, ent->model, NULL, &ragTransform, NULL))
+		{
+			entOrg[0] = ragTransform.matrix[0][3];
+			entOrg[1] = ragTransform.matrix[1][3];
+			entOrg[2] = ragTransform.matrix[2][3];
+			rad += 48.0f;
+		}
+		else
+		{
+			ResolveAliasOriginAnglesRO (ent, entOrg, entAng);
+		}
 		if (SegmentPointDistSq (entOrg, segA, segB) > (rad * rad))
 			continue;
 
@@ -893,6 +1071,243 @@ static void FindBestMonsterTarget (const pinned_ray_query_t *query, monster_best
 			outBest->hit = candHit;
 		}
 	}
+}
+
+static int BuildSeveredSurfaceWorldVerts (int entnum, const qmodel_t *mod, uint32_t surfIdx, uint32_t *outNumVerts,
+                                          const uint32_t **outIndices, uint32_t *outNumIndices)
+{
+	const QrVertex *dummyVerts = NULL;
+	QrTransform     ragTransform;
+	if (!QR_Ragdoll_GetRenderState (entnum, mod, &dummyVerts, &ragTransform, NULL))
+		return 0;
+
+	const QrVertex *sVerts = NULL;
+	const uint32_t *sIndices = NULL;
+	uint32_t        sNumVerts = 0u, sNumIndices = 0u;
+	if (!QR_Ragdoll_GetSeveredSurface (entnum, mod, surfIdx, &sVerts, &sNumVerts, &sIndices, &sNumIndices) ||
+	    sVerts == NULL || sIndices == NULL || sNumVerts < 3u || sNumIndices < 3u)
+		return 0;
+	if (!EnsureMonsterVertScratch (sNumVerts))
+		return 0;
+
+	for (uint32_t v = 0u; v < sNumVerts; v++)
+		TransformLocalPoint (&ragTransform, sVerts[v].position, &s_monsterWorldVerts[(size_t)v * 3u]);
+
+	if (outNumVerts != NULL)
+		*outNumVerts = sNumVerts;
+	if (outIndices != NULL)
+		*outIndices = sIndices;
+	if (outNumIndices != NULL)
+		*outNumIndices = sNumIndices;
+	return 1;
+}
+
+static int TraceSeveredRagdollSurfaces (int entnum, const qmodel_t *mod, const pinned_ray_query_t *query,
+                                        pinned_tri_hit_t *outBestHit, int *outBestSurf)
+{
+	const uint32_t surfCount = QR_Ragdoll_GetSeveredSurfaceCount (entnum, mod);
+	int            found = 0;
+
+	for (uint32_t s = 0u; s < surfCount; s++)
+	{
+		uint32_t        sNumVerts = 0u, sNumIndices = 0u;
+		const uint32_t *sIndices = NULL;
+		if (!BuildSeveredSurfaceWorldVerts (entnum, mod, s, &sNumVerts, &sIndices, &sNumIndices))
+			continue;
+
+		pinned_tri_hit_t candHit;
+		if (!PinnedNail_TraceTriangles (s_monsterWorldVerts, sNumVerts, sIndices, sNumIndices, query, &candHit))
+			continue;
+
+		if (!found || (candHit.directHit > outBestHit->directHit) ||
+		    (candHit.directHit == outBestHit->directHit && candHit.distance < outBestHit->distance))
+		{
+			*outBestHit = candHit;
+			*outBestSurf = (int)s;
+			found = 1;
+		}
+	}
+	return found;
+}
+
+static void CommitMonsterNailSlot (int entnum, const qmodel_t *mod, const pinned_tri_hit_t *hit, const float inDir[3],
+                                   int superSpike, uint32_t severGen, int severedSurf)
+{
+	const float *v0 = &s_monsterWorldVerts[(size_t)hit->i0 * 3u];
+	const float *v1 = &s_monsterWorldVerts[(size_t)hit->i1 * 3u];
+	const float *v2 = &s_monsterWorldVerts[(size_t)hit->i2 * 3u];
+
+	const uint32_t         slotIdx = AllocateMonsterNailSlot (entnum);
+	pinned_monster_nail_t *slot = &s_monsterNails[slotIdx];
+	const uint32_t         rnd = NextPinnedRand ();
+	const float            decalFrac = (float)((rnd >> 18u) & 255u) / 255.0f;
+
+	*slot = (pinned_monster_nail_t){0};
+	slot->entnum = entnum;
+	slot->model = mod;
+	slot->i0 = hit->i0;
+	slot->i1 = hit->i1;
+	slot->i2 = hit->i2;
+	slot->severGen = severGen;
+	slot->severedSurf = severedSurf;
+	VecCopy3 (hit->bary, slot->bary);
+	PinnedNail_EncodeTriangleHit (v0, v1, v2, inDir, slot->localDir);
+	VecCopy3 (hit->hitPos, slot->lastWorldPos);
+	slot->rollRadians = ((float)(rnd & 1023u) / 1024.0f) * kPinnedTwoPi;
+	slot->embedFrac = 0.45f + 0.13f * ((float)((rnd >> 10u) & 255u) / 255.0f);
+	slot->decalSizeUnits = (superSpike ? 6.2f : 5.0f) + (superSpike ? 1.4f : 1.2f) * decalFrac;
+	slot->decalRot90 = (rnd >> 26u) & 3u;
+	slot->spawnTime = cl.time;
+	slot->spawnSerial = NextPinnedSerial ();
+	slot->superSpike = superSpike ? 1 : 0;
+	slot->active = true;
+}
+
+void R_PinnedNails_SuppressNextMonsterImpact (const float org[3], int superSpike)
+{
+	if (!R_GpuParticles_Enabled () || org == NULL)
+		return;
+
+	(void)R_GpuParticles_ConsumeTrackedSpike (org, superSpike ? 1 : 0, 48.0f, NULL, NULL);
+	s_lastPointBlankTime = cl.time;
+}
+
+static void BuildTangentFromNormal (const float normal[3], uint32_t rot90, float outTangent[3])
+{
+	static const float kFallbackU[3] = {1.0f, 0.0f, 0.0f};
+	vec3_t             ref = {0.0f, 0.0f, 1.0f};
+	vec3_t             u, v;
+
+	if (fabsf (normal[2]) >= 0.90f)
+	{
+		ref[0] = 1.0f;
+		ref[2] = 0.0f;
+	}
+
+	CrossProduct (ref, normal, u);
+	VecNormalize3 (u, u, kFallbackU);
+	CrossProduct (normal, u, v);
+
+	const uint32_t q = rot90 & 3u;
+	const float    signU = (q == 0u || q == 3u) ? 1.0f : -1.0f;
+	const float   *axis = (q & 1u) ? v : u;
+	for (int r = 0; r < 3; r++)
+		outTangent[r] = axis[r] * signU;
+}
+
+static uint32_t AcquireWallPinSlot (int entnum, const float anchorPos[3])
+{
+	for (uint32_t i = 0u; i < MAX_MONSTER_PINNED_NAILS; i++)
+	{
+		if (s_monsterNails[i].active && s_monsterNails[i].entnum == entnum &&
+		    VecDistSq3 (s_monsterNails[i].lastWorldPos, anchorPos) <= 16.0f * 16.0f)
+			s_monsterNails[i].active = false;
+	}
+
+	uint32_t slotIdx = MAX_WALL_PIN_NAILS;
+	for (uint32_t i = 0u; i < MAX_WALL_PIN_NAILS; i++)
+	{
+		if (s_wallPinNails[i].active && s_wallPinNails[i].entnum == entnum &&
+		    VecDistSq3 (s_wallPinNails[i].decalCenterPos, anchorPos) <= 16.0f * 16.0f)
+			return i;
+		if (!s_wallPinNails[i].active && slotIdx == MAX_WALL_PIN_NAILS)
+			slotIdx = i;
+	}
+	if (slotIdx < MAX_WALL_PIN_NAILS)
+		return slotIdx;
+
+	slotIdx = s_wallPinCursor;
+	s_wallPinCursor = (s_wallPinCursor + 1u) % MAX_WALL_PIN_NAILS;
+	return slotIdx;
+}
+
+void R_PinnedNails_AddPermanentWallPin (int entnum, const float wallPos[3], const float anchorPos[3],
+                                        const float wallNormal[3], const float inDir[3], float partRadiusQu)
+{
+	static const float kFallbackDir[3] = {1.0f, 0.0f, 0.0f};
+
+	(void)wallPos;
+	(void)wallNormal;
+	if (!R_GpuParticles_Enabled () || cl.worldmodel == NULL || cl.time <= 0.0 || anchorPos == NULL ||
+	    inDir == NULL || !EnsureSpikeModelCached (1))
+		return;
+
+	vec3_t pinDir;
+	if (VecNormalize3 (inDir, pinDir, kFallbackDir) <= 0.1f)
+		return;
+
+	const uint32_t     slotIdx = AcquireWallPinSlot (entnum, anchorPos);
+	pinned_wall_pin_t *pin = &s_wallPinNails[slotIdx];
+	const uint32_t     rnd = NextPinnedRand ();
+	const float        decalFrac = (float)((rnd >> 18u) & 255u) / 255.0f;
+	const float        entryShift = CLAMP (1.5f, partRadiusQu * 0.65f, 4.5f);
+
+	*pin = (pinned_wall_pin_t){0};
+	pin->active = true;
+	pin->entnum = entnum;
+	pin->spawnSerial = NextPinnedSerial ();
+	pin->rollRadians = ((float)(rnd & 1023u) / 1024.0f) * kPinnedTwoPi;
+	pin->embedFrac = 0.52f;
+	pin->decalSizeUnits = 6.8f + 1.2f * decalFrac;
+	pin->decalDepthUnits = CLAMP (6.0f, partRadiusQu * 2.4f + 5.0f, 14.0f);
+	pin->decalRot90 = (rnd >> 26u) & 3u;
+	VecCopy3 (pinDir, pin->pinDir);
+	VecMA3 (anchorPos, -entryShift, pinDir, pin->nailHitPos);
+	VecCopy3 (anchorPos, pin->decalCenterPos);
+	for (int k = 0; k < 3; k++)
+		pin->decalNormal[k] = -pinDir[k];
+	BuildTangentFromNormal (pin->decalNormal, pin->decalRot90, pin->decalTangent);
+}
+
+static int TraceDirectRagdollNailSurface (int entnum, const entity_t *ent, const QrVertex *ragVerts,
+                                          const pinned_ray_query_t *query, pinned_tri_hit_t *outHit, int *outSurf)
+{
+	const aliashdr_t *hdr = (const aliashdr_t *)ent->model->extradata;
+
+	if (ragVerts != NULL)
+		return TraceAliasSurfaces (ent, hdr, query, outHit) && BuildMonsterWorldVerts (ent, hdr);
+
+	if (QR_Ragdoll_IsSevered (entnum, ent->model))
+	{
+		return TraceSeveredRagdollSurfaces (entnum, ent->model, query, outHit, outSurf) && *outSurf >= 0 &&
+		       BuildSeveredSurfaceWorldVerts (entnum, ent->model, (uint32_t)(*outSurf), NULL, NULL, NULL);
+	}
+	return 0;
+}
+
+void R_PinnedNails_PinDirectRagdollImpact (int entnum, const float hitPos[3], const float inDir[3], int superSpike)
+{
+	static const float kFallbackDir[3] = {1.0f, 0.0f, 0.0f};
+	vec3_t             normDir;
+
+	if (!R_GpuParticles_Enabled () || cl.worldmodel == NULL || cl.entities == NULL || cl.time <= 0.0 ||
+	    hitPos == NULL || inDir == NULL || entnum <= 0 || entnum >= cl.num_entities)
+		return;
+
+	const entity_t *ent = &cl.entities[entnum];
+	if (!IsPinTargetAliasEntity (ent) || ent->model->extradata == NULL)
+		return;
+	if (!EnsureSpikeModelCached (superSpike) || VecNormalize3 (inDir, normDir, kFallbackDir) <= 0.1f)
+		return;
+
+	const QrVertex *ragVerts = NULL;
+	QrTransform     ragTransform;
+	if (!QR_Ragdoll_GetRenderState (entnum, ent->model, &ragVerts, &ragTransform, NULL))
+		return;
+
+	pinned_ray_query_t query = {0};
+	VecCopy3 (hitPos, query.impactOrg);
+	VecCopy3 (normDir, query.rayDir);
+	query.rayHalfSpan = 36.0f;
+	query.maxSnapDist = 24.0f;
+
+	pinned_tri_hit_t bestHit = {0};
+	int              bestSurf = -1;
+	if (!TraceDirectRagdollNailSurface (entnum, ent, ragVerts, &query, &bestHit, &bestSurf))
+		return;
+
+	const uint32_t severGen = QR_Ragdoll_GetSeverGen (entnum, ent->model);
+	CommitMonsterNailSlot (entnum, ent->model, &bestHit, normDir, superSpike, severGen, bestSurf);
 }
 
 void R_PinnedNails_TryMonsterImpact (const float org[3], const float dir[3], int color, int count)
@@ -919,32 +1334,9 @@ void R_PinnedNails_TryMonsterImpact (const float org[3], const float dir[3], int
 	if (best.entnum <= 0 || !BuildMonsterWorldVerts (&cl.entities[best.entnum], best.hdr))
 		return;
 
-	const float *v0 = &s_monsterWorldVerts[(size_t)best.hit.i0 * 3u];
-	const float *v1 = &s_monsterWorldVerts[(size_t)best.hit.i1 * 3u];
-	const float *v2 = &s_monsterWorldVerts[(size_t)best.hit.i2 * 3u];
-
-	const uint32_t         slotIdx = AllocateMonsterNailSlot (best.entnum);
-	pinned_monster_nail_t *slot = &s_monsterNails[slotIdx];
-	const uint32_t         rnd = NextPinnedRand ();
-	const float            decalFrac = (float)((rnd >> 18u) & 255u) / 255.0f;
-
-	*slot = (pinned_monster_nail_t){0};
-	slot->entnum = best.entnum;
-	slot->model = cl.entities[best.entnum].model;
-	slot->i0 = best.hit.i0;
-	slot->i1 = best.hit.i1;
-	slot->i2 = best.hit.i2;
-	VecCopy3 (best.hit.bary, slot->bary);
-	PinnedNail_EncodeTriangleHit (v0, v1, v2, inDir, slot->localDir);
-	VecCopy3 (best.hit.hitPos, slot->lastWorldPos);
-	slot->rollRadians = ((float)(rnd & 1023u) / 1024.0f) * kPinnedTwoPi;
-	slot->embedFrac = 0.45f + 0.13f * ((float)((rnd >> 10u) & 255u) / 255.0f);
-	slot->decalSizeUnits = (superSpike ? 6.2f : 5.0f) + (superSpike ? 1.4f : 1.2f) * decalFrac;
-	slot->decalRot90 = (rnd >> 26u) & 3u;
-	slot->spawnTime = cl.time;
-	slot->spawnSerial = NextPinnedSerial ();
-	slot->superSpike = superSpike ? 1 : 0;
-	slot->active = true;
+	const qmodel_t *mod = cl.entities[best.entnum].model;
+	const uint32_t  severGen = QR_Ragdoll_GetSeverGen (best.entnum, mod);
+	CommitMonsterNailSlot (best.entnum, mod, &best.hit, inDir, superSpike, severGen, -1);
 }
 
 static float ComputeNailLengthScale (double spawnTime, float holdTime, float fadeTime)
@@ -964,11 +1356,9 @@ static float ComputeNailLengthScale (double spawnTime, float holdTime, float fad
 static const pinned_spike_cache_t *ResolveSpikeCacheSlot (int superSpike)
 {
 	const pinned_spike_cache_t *cache = &s_spikeCache[superSpike ? 1 : 0];
-	if (!cache->valid && superSpike)
+	if (!IsSpikeCacheSlotValid (cache) && superSpike)
 		cache = &s_spikeCache[0];
-	if (!cache->valid || cache->model == NULL || cache->hdr == NULL)
-		return NULL;
-	return cache;
+	return IsSpikeCacheSlotValid (cache) ? cache : NULL;
 }
 
 static gltexture_t *ResolveSpikeMaterialTex (const aliashdr_t *hdr)
@@ -1132,6 +1522,23 @@ static void UploadMonsterNailAt (uint32_t idx)
 	UploadDynamicBloodNailDecal (center, triNormal, triTangent, nail->decalSizeUnits, 2.6f, lenScale);
 }
 
+static void UploadWallPinNailAt (uint32_t idx)
+{
+	const pinned_wall_pin_t *pin = &s_wallPinNails[idx];
+	if (!pin->active)
+		return;
+
+	pinned_spike_pose_t pose = {0};
+	VecCopy3 (pin->nailHitPos, pose.hitPos);
+	VecCopy3 (pin->pinDir, pose.forwardDir);
+	pose.rollRadians = pin->rollRadians;
+	pose.embedFrac = pin->embedFrac;
+	pose.lengthScale = 1.0f;
+	UploadSinglePinnedSpike (1, &pose, pin->spawnSerial, MAX_WALL_PINNED_NAILS + MAX_MONSTER_PINNED_NAILS + idx);
+	UploadDynamicBloodNailDecal (pin->decalCenterPos, pin->decalNormal, pin->decalTangent, pin->decalSizeUnits,
+	                             pin->decalDepthUnits, 1.0f);
+}
+
 void R_PinnedNails_Upload (void)
 {
 	if (!R_GpuParticles_Enabled () || !CVAR_TO_BOOL (r_drawentities) ||
@@ -1143,5 +1550,7 @@ void R_PinnedNails_Upload (void)
 		UploadWallNailAt (i);
 	for (uint32_t i = 0u; i < MAX_MONSTER_PINNED_NAILS; i++)
 		UploadMonsterNailAt (i);
+	for (uint32_t i = 0u; i < MAX_WALL_PIN_NAILS; i++)
+		UploadWallPinNailAt (i);
 	qrUploadLanePop (vulkan_globals.instance);
 }

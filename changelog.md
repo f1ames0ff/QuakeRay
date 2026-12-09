@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.75.0
+
+### Added
+- **Jolt Physics articulated ragdolls & procedural dismemberment** — integrated **Jolt Physics** through [`QuakeRaySDK 0.73.0`](https://github.com/f1ames0ff/QuakeRaySDK) (`qray::dismember` and `qray::physics`), adding jointed ragdolls, capped bounded-plane dismemberment, full-weapon collision/dismemberment against fallen corpses, embedded nails on corpses with severed-limb ejection, and a new **Options → Physics** menu (`rt_ragdoll`, `rt_dismember`).
+- **Supernailgun wall-pinning** — fatal Supernailgun hits within 45° of geometry pin the impacted ragdoll limb permanently to the wall with a 1–3 second bleeding stream while keeping both the nail and red blood mark locked in place.
+- **Prebaked monster rigs & `qrig_baker`** — added the offline SSDR rig baker (`qrig_baker`), `73` prebaked `.qrig` skeletons, and `gfx/qray.dismember.yaml` / `gfx/qray.physics.yaml` configurations across base Quake and expansion monsters.
+
 ## v0.74.0
 
 ### Added

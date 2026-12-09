@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_lights.h"
 #include "rt_distortions.h"
 #include "r_pinned_nails.h"
+#include "qr_physics.h"
 
 // The GUI task depends on this task when tasks are on (see gl_screen.c).
 task_handle_t rt_gui_draw_done_task = INVALID_TASK_HANDLE;
@@ -163,6 +164,20 @@ R_CullModelForEntity -- johnfitz -- uses correct bounds based on rotation
 qboolean R_CullModelForEntity (entity_t *e)
 {
 	vec3_t mins, maxs;
+
+	if (cl.entities != NULL && e > cl.entities && e < cl.entities + cl.max_edicts)
+	{
+		float rag_org[3];
+		if (QR_Ragdoll_GetWorldOrigin ((int)(e - cl.entities), e->model, rag_org))
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				mins[k] = rag_org[k] - 128.0f;
+				maxs[k] = rag_org[k] + 128.0f;
+			}
+			return R_CullBox (mins, maxs);
+		}
+	}
 
 	if (e->angles[0] || e->angles[2]) // pitch or roll
 	{
@@ -1240,6 +1255,7 @@ void R_DrawWorldTask (void *unused)
 
 	RT_StaticMovableUpload (cbx);
 	RT_StaticAliasUpload ();
+	QR_Physics_StaticChunksUpload ();
 
 	r = qrSubmitStaticGeometries (vulkan_globals.instance);
 	QR_CHECK (r);
@@ -1397,6 +1413,7 @@ static void R_DrawViewModelTask (void *unused)
 	RT_Prof_End (RT_PROF_TELEPORTS, prof_start);
 	RT_Distortion_UploadFrame ();
 	R_PinnedNails_Upload ();
+	QR_Physics_UploadChunks ();
 	qrUploadLanePop (vulkan_globals.instance);
 	prof_start = RT_Prof_Begin ();
 	RT_LightGridReachFlush ();
@@ -1422,13 +1439,14 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 
 	RT_ColorsRefresh ();
 
-	if (RT_StaticAliasNeedsSubmit () || RT_StaticBrushNeedsSubmit ())
+	if (RT_StaticAliasNeedsSubmit () || RT_StaticBrushNeedsSubmit () || QR_Physics_StaticChunksNeedsSubmit ())
 		Atomic_StoreUInt32 (&rt_require_static_submit, true);
 
 	if (Atomic_LoadUInt32 (&rt_require_static_submit) != 0)
 	{
 		RT_StaticMovablePrepare ();
 		RT_StaticAliasPrepare ();
+		QR_Physics_StaticChunksPrepare ();
 	}
 
 	const int needed_partition_cap = q_max (cl_maxvisedicts, cl_numvisedicts);

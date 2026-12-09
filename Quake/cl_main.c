@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_gpu_part.h"
 #include "r_pinned_nails.h"
 #include "r_fluid_fx.h"
+#include "qr_physics.h"
 #include "../shared/rt_frame_policy.h"
 
 // we need to declare some mouse variables here, because the menu system
@@ -158,6 +159,7 @@ void CL_ClearState (void)
 	CL_ResetRtViewState ();
 	R_GpuParticles_Clear ();
 	R_FluidFX_Clear ();
+	QR_Physics_ClearRagdolls ();
 
 	// johnfitz -- cl_entities is now dynamically allocated
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
@@ -223,6 +225,7 @@ void CL_Disconnect (void)
 	CL_ResetRtViewState ();
 	R_GpuParticles_Clear ();
 	R_FluidFX_Clear ();
+	QR_Physics_ClearRagdolls ();
 }
 
 void CL_Disconnect_f (void)
@@ -1039,6 +1042,7 @@ void CL_RelinkEntities (void)
 
 	R_PinnedNails_UpdateClient ();
 	R_FluidFX_CheckAxeSplash ();
+	QR_Physics_OnClientRelink ();
 }
 
 #ifdef PSET_SCRIPT

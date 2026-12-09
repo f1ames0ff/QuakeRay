@@ -175,6 +175,14 @@ foreach ($notice in $openalNotices.GetEnumerator()) {
     }
 }
 
+$joltLicense = Join-Path $repoRoot "third_party\JoltPhysics\LICENSE"
+if (Test-Path $joltLicense) {
+    Copy-Item $joltLicense (Join-Path $licenseDir "JoltPhysics-MIT.txt") -Force
+    Write-Host "Added licenses\JoltPhysics-MIT.txt"
+} else {
+    Write-Warning "Skipped licenses\JoltPhysics-MIT.txt (not found in third_party\JoltPhysics)"
+}
+
 # 5) Create the ZIP with a top-level QuakeRay-v<version>-win64 folder.
 if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
 
