@@ -4,7 +4,7 @@
 
 **QuakeRay** brings **full real-time path tracing** to the classic 1996 *Quake* on **Windows and Linux** — keeping every rocket jump, secret wall, mod, and feel of the original game intact while replacing baked 1990s lighting with physically simulated light, shadows, atmosphere, water, and reflections powered by Vulkan hardware ray tracing and [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK).
 
-[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.73.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
+[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.74.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
 
 ---
 
@@ -35,10 +35,11 @@ Step outdoors and look up: QuakeRay renders a physically modeled **24-hour spher
 - **3D LUT volumetric clouds & cirrus**: Prebaked 3D cloud noise with empty-space skipping and a high-altitude cirrus layer that shade themselves and dynamically eclipse the sun and its light shafts.
 - **Cached procedural cosmic backdrops & presets**: Built-in **Milky Way**, **Nebula Rift**, **Alien Void**, and **Deep Galaxies** styles plus custom RGB atmosphere tints so surreal Quake dimensions keep their unmistakable otherworldly mood.
 
-### 6. GPU-Physics Particles, Stuck 3D Nails & Movable-Brush Decals
+### 6. GPU-Physics Particles, Surface Stains, Stuck 3D Nails & Dynamic Decals
 Classic Quake combat gains GPU-driven tactile feedback without breaking original gameplay:
-- **GPU physics particles**: Surface-colored impacts, medium-aware physics, liquid splashes, rain shatter, and selectable blood modes.
-- **3D nail ricochets & stuck nails**: Fired nails spark off hard surfaces and physically embed into walls, moving brush entities, and monsters.
+- **GPU physics particles & liquid blood**: Surface-colored impacts, exact air-free BSP map liquid volumes, liquid blood dispersion, rain shatter, and selectable blood modes (`Classic` / `Liquid`).
+- **Persistent world & moving-brush stains**: Blood, acid, and scorch stains accumulate cleanly in local object space across static map geometry as well as moving doors, lifts, and platforms.
+- **3D nail ricochets, stuck nails & monster blood marks**: Fired nails spark off hard surfaces, physically embed into walls, moving brush entities, and monsters, and stamp dynamic-only red blood marks directly on monster meshes.
 - **Dynamic decals**: Projected impact and molten scorch decals stay attached to both static geometry and moving brush entities (doors, lifts, and platforms).
 
 ### 7. Mods, Official Mission Packs & Quake Remastered Support

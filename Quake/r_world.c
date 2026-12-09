@@ -1715,6 +1715,49 @@ static qboolean RT_IsStaticBatchGeometry (const rt_uploadsurf_state_t *s)
 	       RT_IsStaticWorldWarpSurface (s->surf, s->surf->texinfo->texture);
 }
 
+static void RT_FlushRasterizedBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s,
+                                     gltexture_t *diffuse_tex, float alpha)
+{
+	QrRasterizedGeometryUploadInfo info = {
+		.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
+		.vertexCount = cbx->batch_verts_count,
+		.pVertices = cbx->batch_verts,
+		.indexCount = cbx->batch_indices_count,
+		.pIndices = cbx->batch_indices,
+		.transform = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent),
+		.color = RT_COLOR_WHITE,
+		.texCoordScale = {diffuse_tex ? diffuse_tex->rtuvscale[0] : 1.0f,
+		                  diffuse_tex ? diffuse_tex->rtuvscale[1] : 1.0f},
+		.texCoordOffset = {diffuse_tex ? diffuse_tex->rtuvoffset[0] : 0.0f,
+		                   diffuse_tex ? diffuse_tex->rtuvoffset[1] : 0.0f},
+		.material = diffuse_tex ? RT_RASTER_MATERIAL (diffuse_tex) : greytexture->rtmaterial,
+		.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
+		                 (RT_UV_TRANSFORM_ACTIVE (diffuse_tex) ? QR_RASTERIZED_GEOMETRY_STATE_TEXCOORD_TRANSFORM : 0),
+		.blendFuncSrc = 0,
+		.blendFuncDst = 0,
+	};
+
+	if (s->alpha_test)
+		info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_ALPHA_TEST;
+
+	if (alpha < 1.0f)
+	{
+		info.color.data[3] = alpha;
+		info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_BLEND_ENABLE;
+		info.blendFuncSrc = QR_BLEND_FACTOR_SRC_ALPHA;
+		info.blendFuncDst = QR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	}
+	else
+	{
+		info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_DEPTH_WRITE;
+	}
+
+	const double prof_upload = RT_Prof_Begin ();
+	QrResult     r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
+	RT_Prof_End (RT_PROF_BRUSH_UPLOAD, prof_upload);
+	QR_CHECK (r);
+}
+
 static QrGeometryType RT_ResolveBatchGeomType (qboolean is_static_geom)
 {
 	if (rt_movable_upload_entry != NULL)
@@ -1801,45 +1844,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 
 		// worldmodel must be uploaded only once
 		assert (!is_static_geom);
-
-		QrRasterizedGeometryUploadInfo info = {
-			.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
-			.vertexCount = num_surf_verts,
-			.pVertices = vertices,
-			.indexCount = num_surf_indices,
-			.pIndices = indices,
-			.transform = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent),
-			.color = RT_COLOR_WHITE,
-			.texCoordScale = {diffuse_tex ? diffuse_tex->rtuvscale[0] : 1.0f, diffuse_tex ? diffuse_tex->rtuvscale[1] : 1.0f},
-			.texCoordOffset = {diffuse_tex ? diffuse_tex->rtuvoffset[0] : 0.0f, diffuse_tex ? diffuse_tex->rtuvoffset[1] : 0.0f},
-			.material = diffuse_tex ? RT_RASTER_MATERIAL (diffuse_tex) : greytexture->rtmaterial,
-			.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
-			                 (RT_UV_TRANSFORM_ACTIVE (diffuse_tex) ? QR_RASTERIZED_GEOMETRY_STATE_TEXCOORD_TRANSFORM : 0),
-			.blendFuncSrc = 0,
-			.blendFuncDst = 0,
-		};
-
-		if (s->alpha_test)
-		{
-			info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_ALPHA_TEST;
-		}
-
-		if (alpha < 1.0f)
-		{
-			info.color.data[3] = alpha;
-			info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_BLEND_ENABLE;
-			info.blendFuncSrc = QR_BLEND_FACTOR_SRC_ALPHA;
-			info.blendFuncDst = QR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-		}
-		else
-		{
-			info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_DEPTH_WRITE;
-		}
-
-		const double prof_upload = RT_Prof_Begin ();
-		QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
-		RT_Prof_End (RT_PROF_BRUSH_UPLOAD, prof_upload);
-		QR_CHECK (r);
+		RT_FlushRasterizedBatch (cbx, s, diffuse_tex, alpha);
 	}
 	else
 	{
@@ -1903,6 +1908,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 			.defaultMetallicity = CVAR_TO_FLOAT (rt_brush_metal),
 			.defaultEmission = 0,
 			.transform = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent),
+			.stainObjectId = (s->ent != NULL && s->model != cl.worldmodel) ? ((uint32_t)s->entuniqueid + 1u) : 0u,
 		};
 
 		if (is_teleport_portal)

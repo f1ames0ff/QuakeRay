@@ -248,6 +248,21 @@ extern "C" QrResult QRCONV QR_QuakeSpawnLiquidSplash(
     return qrSpawnLiquidSplash(instance, &converted);
 }
 
+extern "C" QrResult QRCONV QR_QuakeStampSurfaceStain(
+    QrInstance instance, const QrSurfaceStainInfo *stainInfo)
+{
+    if (stainInfo == nullptr)
+    {
+        return qrStampSurfaceStain(instance, stainInfo);
+    }
+
+    QrSurfaceStainInfo converted = *stainInfo;
+    QuakePointToMeters(converted.position);
+    QuakePointToMeters(converted.velocity);
+    converted.radius *= QR_QUAKE_UNIT_IN_METERS;
+    return qrStampSurfaceStain(instance, &converted);
+}
+
 extern "C" QrResult QRCONV QR_QuakeUploadParticleEmitters(
     QrInstance instance, uint32_t count, const QrParticleEmitterInfo *emitters)
 {

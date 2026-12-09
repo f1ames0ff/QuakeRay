@@ -397,6 +397,7 @@ set(CORE_SOURCES
     Quake/r_fluid_fx.c
     Quake/r_fluid_fx_math.c
     Quake/r_gpu_part.c
+    Quake/r_map_media.c
     Quake/r_part.c
     Quake/r_part_fte.c
     Quake/r_pinned_nails.c
@@ -814,6 +815,7 @@ if(BUILD_TESTING)
     add_executable(gpu_particle_adapter_tests
         tests/gpu_particle_adapter_tests.cpp
         Quake/qr_spatial_adapter.cpp
+        Quake/r_map_media.c
     )
     target_compile_features(gpu_particle_adapter_tests PRIVATE cxx_std_20)
     target_include_directories(gpu_particle_adapter_tests PRIVATE

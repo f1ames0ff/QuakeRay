@@ -309,6 +309,35 @@ void TestBrushDecalFrameOrthonormality ()
     Check(Near3(orthTan, expectedTan), "rotated brush decal tangent rotates +90 deg in yaw with brush");
 }
 
+void TestTriangleFrameForBloodDecals ()
+{
+    const float v0[3] = {0.0f, -6.0f, 0.0f};
+    const float v1[3] = {0.0f,  6.0f, 0.0f};
+    const float v2[3] = {0.0f,  0.0f, 10.0f};
+    const float bary[3] = {0.3f, 0.4f, 0.3f};
+    const float incomingDir[3] = {0.8f, 0.0f, 0.6f};
+
+    float localDirFwd[3] = {};
+    float localDirRev[3] = {};
+    PinnedNail_EncodeTriangleHit(v0, v1, v2, incomingDir, localDirFwd);
+    PinnedNail_EncodeTriangleHit(v0, v2, v1, incomingDir, localDirRev);
+
+    for (uint32_t rot = 0u; rot < 4u; rot++)
+    {
+        float pos[3] = {}, dir[3] = {}, nrmF[3] = {}, tanF[3] = {};
+        float posR[3] = {}, dirR[3] = {}, nrmR[3] = {}, tanR[3] = {};
+        PinnedNail_EvalTriangleFrame(v0, v1, v2, bary, localDirFwd, rot, pos, dir, nrmF, tanF);
+        PinnedNail_EvalTriangleFrame(v0, v2, v1, bary, localDirRev, rot, posR, dirR, nrmR, tanR);
+
+        Check(nrmF[0] < -0.99f && nrmR[0] < -0.99f,
+              "triangle decal normal always opposes incoming projectile regardless of winding");
+        const float dotNT = nrmF[0] * tanF[0] + nrmF[1] * tanF[1] + nrmF[2] * tanF[2];
+        const float tanLen = std::sqrt(tanF[0] * tanF[0] + tanF[1] * tanF[1] + tanF[2] * tanF[2]);
+        Check(std::fabs(dotNT) < 1e-4f && Near(tanLen, 1.0f, 1e-4f),
+              "triangle decal tangent stays unit-length and orthogonal to surface normal");
+    }
+}
+
 } // namespace
 
 int main ()
@@ -319,6 +348,7 @@ int main ()
     TestBuildSpikeTransformEmbedding();
     TestBrushLocalRoundTripAndDoorTrack();
     TestBrushDecalFrameOrthonormality();
+    TestTriangleFrameForBloodDecals();
 
     if (g_failures != 0)
     {

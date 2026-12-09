@@ -71,6 +71,10 @@ void PinnedNail_EncodeTriangleHit (const float v0[3], const float v1[3], const f
 void PinnedNail_EvalTriangleHit (const float v0[3], const float v1[3], const float v2[3], const float bary[3],
                                  const float localDir[3], float outWorldPos[3], float outWorldDir[3]);
 
+void PinnedNail_EvalTriangleFrame (const float v0[3], const float v1[3], const float v2[3], const float bary[3],
+                                   const float localDir[3], uint32_t rot90, float outWorldPos[3],
+                                   float outWorldDir[3], float outNormal[3], float outTangent[3]);
+
 int PinnedNail_TraceTriangles (const float *worldVertsXYZ, uint32_t vertCount, const uint32_t *indices,
                                uint32_t indexCount, const pinned_ray_query_t *query, pinned_tri_hit_t *outHit);
 
