@@ -183,10 +183,14 @@ rt_custom_light_t *RT_CustomLights (int *outCount);
 // both name the level "x"), the fog included.
 void RT_CustomLights_ChangeMap (const char *mapname);
 
-// Issues the level's authored fog through the `fog` command, once per map load,
+// Issues the level's authored fog through Fog_Update, once per map load,
 // and drives fog_enabled from the section's "enabled" when it states one. Called
 // after the worldspawn "fog" key has been parsed (R_NewMap), so the file's fog
 // wins over the map's own.
 void RT_CustomLights_ApplyFog (void);
+
+// Returns true when the currently loaded level section in qray.lights.yaml
+// explicitly authors a `fog:` block (so server/mod fog overrides do not clobber it).
+qboolean RT_CustomLights_HasAuthoredFog (void);
 
 #endif /* RT_LIGHTS_H */

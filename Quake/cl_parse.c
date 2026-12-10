@@ -25,6 +25,120 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "bgmusic.h"
+#include "rt_lights.h"
+
+static char     cl_stufftext_line[1024];
+static size_t   cl_stufftext_len = 0;
+static qboolean cl_stufftext_in_quotes = false;
+
+void CL_ClearStuffTextFilter (void)
+{
+	cl_stufftext_len = 0;
+	cl_stufftext_in_quotes = false;
+}
+
+static qboolean CL_IsServerLevelFogCommand (const char *line)
+{
+	const char *p = line;
+
+	while (*p == ' ' || *p == '\t' || *p == '\r')
+		p++;
+	if (q_strncasecmp (p, "fog", 3) != 0)
+		return false;
+	if (p[3] != ' ' && p[3] != '\t')
+		return false;
+	p += 3;
+	while (*p == ' ' || *p == '\t' || *p == '\r')
+		p++;
+	return (*p != '\0' && *p != '-');
+}
+
+static qboolean CL_MayBeServerFogPrefix (const char *buf, size_t len)
+{
+	static const char kFogPrefix[] = "fog";
+	size_t            i = 0;
+
+	while (i < len && (buf[i] == ' ' || buf[i] == '\t' || buf[i] == '\r'))
+		i++;
+	if (i >= len)
+		return false;
+
+	size_t rem = len - i;
+	if (rem <= 3u)
+		return q_strncasecmp (buf + i, kFogPrefix, rem) == 0;
+
+	return q_strncasecmp (buf + i, kFogPrefix, 3) == 0 &&
+	       (buf[i + 3] == ' ' || buf[i + 3] == '\t');
+}
+
+static void CL_EmitStuffTextChunk (const char *buf, size_t len, char delim)
+{
+	char tmp[sizeof (cl_stufftext_line) + 2];
+
+	if (len > sizeof (cl_stufftext_line))
+		len = sizeof (cl_stufftext_line);
+	memcpy (tmp, buf, len);
+	if (delim != '\0')
+		tmp[len++] = delim;
+	tmp[len] = '\0';
+	Cbuf_AddText (tmp);
+}
+
+static void CL_FlushNonFogStuffText (void)
+{
+	if (cl_stufftext_len > 0 &&
+	    (!RT_CustomLights_HasAuthoredFog () ||
+	     !CL_MayBeServerFogPrefix (cl_stufftext_line, cl_stufftext_len)))
+	{
+		CL_EmitStuffTextChunk (cl_stufftext_line, cl_stufftext_len, '\0');
+		cl_stufftext_len = 0;
+		cl_stufftext_in_quotes = false;
+	}
+}
+
+static void CL_QueueStuffText (const char *str)
+{
+	if (!str || !str[0])
+		return;
+
+	if (!RT_CustomLights_HasAuthoredFog ())
+	{
+		if (cl_stufftext_len > 0)
+		{
+			CL_EmitStuffTextChunk (cl_stufftext_line, cl_stufftext_len, '\0');
+			cl_stufftext_len = 0;
+			cl_stufftext_in_quotes = false;
+		}
+		Cbuf_AddText (str);
+		return;
+	}
+
+	for (const char *p = str; *p != '\0'; ++p)
+	{
+		const char ch = *p;
+		if (ch == '"')
+			cl_stufftext_in_quotes = !cl_stufftext_in_quotes;
+
+		if (ch == '\n' || (!cl_stufftext_in_quotes && ch == ';'))
+		{
+			cl_stufftext_line[cl_stufftext_len] = '\0';
+			if (CL_IsServerLevelFogCommand (cl_stufftext_line))
+				Con_DPrintf ("RT: ignored server fog command while qray.lights.yaml fog is authored\n");
+			else
+				CL_EmitStuffTextChunk (cl_stufftext_line, cl_stufftext_len, ch);
+			cl_stufftext_len = 0;
+			cl_stufftext_in_quotes = false;
+			continue;
+		}
+
+		if (cl_stufftext_len >= sizeof (cl_stufftext_line) - 1)
+		{
+			CL_EmitStuffTextChunk (cl_stufftext_line, cl_stufftext_len, '\0');
+			cl_stufftext_len = 0;
+		}
+		cl_stufftext_line[cl_stufftext_len++] = ch;
+	}
+}
 
 const char *svc_strings[128] = {
 	"svc_bad", "svc_nop", "svc_disconnect", "svc_updatestat",
@@ -1768,6 +1882,7 @@ void CL_ParseServerMessage (void)
 						cl.item_gettime[i] = cl.time;
 				cl.items = cl.stats[STAT_ITEMS];
 			}
+			CL_FlushNonFogStuffText ();
 			return; // end of message
 		}
 
@@ -1840,7 +1955,7 @@ void CL_ParseServerMessage (void)
 					Con_DPrintf ("Server sent unknown command %s\n", Cmd_Argv (0));
 			}
 			else
-				Cbuf_AddText (str);
+				CL_QueueStuffText (str);
 			break;
 
 		case svc_damage:

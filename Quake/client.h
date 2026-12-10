@@ -401,6 +401,7 @@ void CL_DemoNaturalEnd (void);
 // cl_parse.c
 //
 void CL_ParseServerMessage (void);
+void CL_ClearStuffTextFilter (void);
 void CL_RegisterParticles (void);
 void CL_NewTranslation (int slot);
 

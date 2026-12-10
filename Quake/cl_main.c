@@ -155,6 +155,7 @@ void CL_ClearState (void)
 	memset (cl_beams, 0, sizeof (cl_beams));
 
 	CL_ResetRtViewState ();
+	CL_ClearStuffTextFilter ();
 	R_GpuParticles_Clear ();
 
 	// johnfitz -- cl_entities is now dynamically allocated
@@ -219,6 +220,7 @@ void CL_Disconnect (void)
 	cl.sendprespawn = false;
 
 	CL_ResetRtViewState ();
+	CL_ClearStuffTextFilter ();
 	R_GpuParticles_Clear ();
 }
 

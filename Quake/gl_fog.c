@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // gl_fog.c -- global and volumetric fog
 
 #include "quakedef.h"
+#include "rt_lights.h"
 
 //==============================================================================
 //
@@ -112,7 +113,8 @@ void Fog_ParseServerMessage (void)
 	blue = MSG_ReadByte () / 255.0;
 	time = q_max (0.0, MSG_ReadShort () / 100.0);
 
-	Fog_Update (density, red, green, blue, time);
+	if (!RT_CustomLights_HasAuthoredFog ())
+		Fog_Update (density, red, green, blue, time);
 }
 
 /*

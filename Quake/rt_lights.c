@@ -944,6 +944,11 @@ static void RT_CustomFogSet(const rt_custom_fog_t *fog)
         memset(&rt_custom_fog, 0, sizeof(rt_custom_fog));
 }
 
+qboolean RT_CustomLights_HasAuthoredFog(void)
+{
+    return rt_custom_fog.has_fog;
+}
+
 void RT_CustomLights_ApplyFog(void)
 {
     if (!rt_custom_fog.has_fog || rt_custom_fog_applied)
@@ -952,15 +957,16 @@ void RT_CustomLights_ApplyFog(void)
     rt_custom_fog_applied = true;
 
     /* The section's "enabled" drives the fog_enabled cvar for the loaded map;
-       the fog command below runs on the next command-buffer pump, after the
-       worldspawn keys have been parsed, so the file's fog wins over the map's own. */
+       applying directly after Fog_NewMap lets the authored fog take effect on
+       frame 0 without racing queued QuakeC stuffcmds. */
     if (rt_custom_fog.has_enabled)
         Cvar_SetROM("fog_enabled", rt_custom_fog.enabled ? "1" : "0");
 
-    Cbuf_AddText(va("fog %f %f %f %f\n", rt_custom_fog.density,
-                    CLAMP(0.0f, rt_custom_fog.color[0], 1.0f),
-                    CLAMP(0.0f, rt_custom_fog.color[1], 1.0f),
-                    CLAMP(0.0f, rt_custom_fog.color[2], 1.0f)));
+    Fog_Update(rt_custom_fog.density,
+               CLAMP(0.0f, rt_custom_fog.color[0], 1.0f),
+               CLAMP(0.0f, rt_custom_fog.color[1], 1.0f),
+               CLAMP(0.0f, rt_custom_fog.color[2], 1.0f),
+               0.0f);
 }
 
 rt_custom_light_t *RT_CustomLights(int *outCount)
