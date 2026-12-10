@@ -1855,6 +1855,77 @@ static void TexMgr_MaskAlphaEmissive (qboolean engineAlpha, byte alpha, float *e
 	}
 }
 
+static byte TexMgr_ClampByteFloat (float v)
+{
+	int iv = (int)(v + 0.5f);
+	if (iv < 0)
+		return 0;
+	if (iv > 255)
+		return 255;
+	return (byte)iv;
+}
+
+static void TexMgr_BlendSeamSpan (byte *rgba, int idxA, int idxB, float diff, float weight)
+{
+	const float vA = (float)rgba[idxA] - weight * diff;
+	const float vB = (float)rgba[idxB] + weight * diff;
+	rgba[idxA] = TexMgr_ClampByteFloat (vA);
+	rgba[idxB] = TexMgr_ClampByteFloat (vB);
+}
+
+static void TexMgr_BlendPeriodicRowSeams (byte *rgba, int w, int h, int r)
+{
+	for (int y = 0; y < h; y++)
+	{
+		for (int c = 0; c < 3; c++)
+		{
+			const float d = (float)rgba[(y * w + 0) * 4 + c] - (float)rgba[(y * w + (w - 1)) * 4 + c];
+			for (int k = 0; k < r; k++)
+			{
+				const float weight = 0.25f * (1.0f + cosf ((float)M_PI * (float)k / (float)r));
+				TexMgr_BlendSeamSpan (rgba, (y * w + k) * 4 + c, (y * w + (w - 1 - k)) * 4 + c, d, weight);
+			}
+		}
+	}
+}
+
+static void TexMgr_BlendPeriodicColSeams (byte *rgba, int w, int h, int r)
+{
+	for (int x = 0; x < w; x++)
+	{
+		for (int c = 0; c < 3; c++)
+		{
+			const float d = (float)rgba[(0 * w + x) * 4 + c] - (float)rgba[((h - 1) * w + x) * 4 + c];
+			for (int k = 0; k < r; k++)
+			{
+				const float weight = 0.25f * (1.0f + cosf ((float)M_PI * (float)k / (float)r));
+				TexMgr_BlendSeamSpan (rgba, (k * w + x) * 4 + c, ((h - 1 - k) * w + x) * 4 + c, d, weight);
+			}
+		}
+	}
+}
+
+static void TexMgr_BlendPeriodicBorderRgba (byte *rgba, int w, int h, int radius)
+{
+	if (!rgba || w < 16 || h < 16 || radius < 2)
+		return;
+
+	const int minDim = (w < h) ? w : h;
+	const int maxR = minDim / 4;
+	const int r = (radius < maxR) ? radius : maxR;
+	if (r < 2)
+		return;
+
+	TexMgr_BlendPeriodicRowSeams (rgba, w, h, r);
+	TexMgr_BlendPeriodicColSeams (rgba, w, h, r);
+}
+
+static void TexMgr_MaybeBlendLavaPeriodicBorder (const gltexture_t *glt, const byte *baseBuf, byte *albedo, int w, int h)
+{
+	if (!baseBuf && strncmp (glt->rtname, "maps/#lava", 10) == 0)
+		TexMgr_BlendPeriodicBorderRgba (albedo, w, h, 5);
+}
+
 static qboolean TexMgr_ApplyMaterialFromMatInternal (gltexture_t *glt, unsigned *albedoFallback, byte *fullbrightOverride)
 {
 	rt_material_t *mat = RT_MAT_Find (glt->name);
@@ -2232,6 +2303,8 @@ static qboolean TexMgr_ApplyMaterialFromMatInternal (gltexture_t *glt, unsigned 
 		normal[i * 4 + 3] = TexMgr_ResolveNormalAlpha (sssMask, glt->rtsss, mat->material_glass,
 		                                               glassAlpha, heightBuf, i);
 	}
+
+	TexMgr_MaybeBlendLavaPeriodicBorder (glt, baseBuf, albedo, tw, th);
 
 	if (overlayBuf && mat->material_glass)
 	{
