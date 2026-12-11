@@ -136,4 +136,25 @@ static inline uint64_t RT_AliasResolveUploadInstancedKey (int instancingEnabled,
 	return RT_AliasResolveInstancedMeshKey (&q);
 }
 
+static inline uint64_t RT_PhysicsChunkInstancedMeshKey (int instancingEnabled,
+                                                        uint32_t frozenSlotId,
+                                                        uint32_t surfaceTag,
+                                                        const QrGeometryUploadInfo *info)
+{
+	if (!instancingEnabled || !info || frozenSlotId == 0u ||
+	    info->geomType != QR_GEOMETRY_TYPE_DYNAMIC ||
+	    (info->flags & QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT) != 0u ||
+	    info->passThroughType == QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT)
+		return 0ULL;
+
+	const uint32_t bakedFlags = info->flags & (QR_GEOMETRY_UPLOAD_GENERATE_NORMALS_BIT |
+	                                           QR_GEOMETRY_UPLOAD_GENERATE_INVERTED_NORMALS_BIT |
+	                                           QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT);
+	uint64_t       h = 0x43484E4B5F494E53ULL; /* "CHNK_INS" namespace salt */
+	h = RT_AliasMix64 (h ^ ((uint64_t)frozenSlotId << 32) ^ (uint64_t)surfaceTag);
+	h = RT_AliasMix64 (h ^ ((uint64_t)info->vertexCount << 32) ^ (uint64_t)info->indexCount);
+	h = RT_AliasMix64 (h ^ ((uint64_t)bakedFlags << 32) ^ (uint64_t)info->passThroughType);
+	return h != 0ULL ? h : 1ULL;
+}
+
 #endif

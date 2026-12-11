@@ -184,6 +184,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--expected-max-frame-latency", type=int, choices=(1,), default=1)
     parser.add_argument("--expected-restir", type=int, choices=(0, 1), default=1)
     parser.add_argument("--stats-level", type=int, choices=(0, 1, 2, 3), default=0)
+    parser.add_argument("--workers", type=int, default=0, help="Worker thread count override (0 = engine default)")
     parser.add_argument("--no-sound", action="store_true")
     parser.add_argument("--enable-stats-after-warmup", action="store_true")
     parser.add_argument("--scheduled", action="store_true")
@@ -200,6 +201,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--repeats must be in 1..2")
     if not (30 <= args.max_run_seconds <= 300):
         parser.error("--max-run-seconds must be in 30..300")
+    if args.workers < 0:
+        parser.error("--workers must be >= 0")
     if args.enable_stats_after_warmup and args.stats_level != 3:
         parser.error("--enable-stats-after-warmup requires --stats-level 3")
     if args.scheduled and args.move_during_capture:
@@ -383,6 +386,7 @@ def run_stress(args: argparse.Namespace) -> list[dict[str, str]]:
             "Repeats": args.repeats,
             "MaxRunSeconds": args.max_run_seconds,
             "StatsLevel": args.stats_level,
+            "Workers": args.workers,
             "NoSound": bool(args.no_sound),
             "EnableStatsAfterWarmup": bool(args.enable_stats_after_warmup),
             "Scheduled": bool(args.scheduled),
@@ -488,6 +492,8 @@ def run_stress(args: argparse.Namespace) -> list[dict[str, str]]:
                         "+exec",
                         f"qs_{run_id}.cfg",
                     ]
+                    if getattr(args, "workers", 0) > 0:
+                        cmd.extend(["-workers", str(args.workers)])
                     if args.no_sound:
                         cmd.append("-nosound")
 

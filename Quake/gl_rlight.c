@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_light.c
 
 #include "quakedef.h"
+#include "atomics.h"
 #include "rt_lights.h"
 #include "rt_light_admit.h"
 
@@ -551,8 +552,8 @@ int          rt_elights_allocated = 0;
 static int  rt_styled_elights[MAX_LIGHTSTYLES];
 static int  rt_styled_elight_counts[MAX_LIGHTSTYLES];
 static int *rt_styled_elight_index = NULL;
-static int  rt_styled_elight_revision = -1;
-static int  rt_elights_revision = 0;
+static int             rt_styled_elight_revision = -1;
+static atomic_uint32_t rt_elights_revision;
 
 #define STRUCT_STATE_STRUCT_STARTED       1
 #define STRUCT_STATE_FOUND_LIGHTCLASSNAME 2
@@ -566,7 +567,7 @@ static int  rt_elights_revision = 0;
 void RT_ParseElights ()
 {
 	rt_elights_count = 0;
-	rt_elights_revision++;
+	Atomic_AddUInt32 (&rt_elights_revision, 1u);
 
 	RT_ParsePointsOfInterest ();
 
@@ -832,7 +833,7 @@ void RT_BuildStyledLightIndex (void)
 		rt_styled_elight_index[fill[src->lightstyle]++] = i;
 	}
 
-	rt_styled_elight_revision = rt_elights_revision;
+	rt_styled_elight_revision = (int)Atomic_LoadUInt32 (&rt_elights_revision);
 }
 
 float RT_NearestStyledLightDistance (int style, const vec3_t point)
@@ -842,7 +843,7 @@ float RT_NearestStyledLightDistance (int style, const vec3_t point)
 		return -1.0f;
 	}
 
-	assert (rt_styled_elight_revision == rt_elights_revision);
+	assert (rt_styled_elight_revision == (int)Atomic_LoadUInt32 (&rt_elights_revision));
 
 	const int start = rt_styled_elights[style];
 	const int count = rt_styled_elight_counts[style];
@@ -1179,17 +1180,18 @@ int RT_ResolvePointCluster (const vec3_t p)
 
 	if (rt_point_cluster_cache_enabled)
 	{
+		const int elights_rev = (int)Atomic_LoadUInt32 (&rt_elights_revision);
 		if (!cache->valid || cache->wm != wm ||
 		    cache->leafs != (wm ? wm->leafs : NULL) ||
 		    cache->numleafs != (wm ? wm->numleafs : 0) ||
-		    cache->revision != rt_elights_revision)
+		    cache->revision != elights_rev)
 		{
 			memset (cache->slots, 0, sizeof (cache->slots));
 			cache->valid = true;
 			cache->wm = wm;
 			cache->leafs = wm ? wm->leafs : NULL;
 			cache->numleafs = wm ? wm->numleafs : 0;
-			cache->revision = rt_elights_revision;
+			cache->revision = elights_rev;
 		}
 
 		const int32_t cx = (int32_t)(p[0] * (1.0f / 16.0f));

@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_pinned_nails.h"
 #include "r_fluid_fx.h"
 #include "qr_physics.h"
+#include "tasks.h"
 #include "../shared/rt_frame_policy.h"
 
 // we need to declare some mouse variables here, because the menu system
@@ -772,16 +773,306 @@ static void CL_CheckEntityScreenLiquids (entity_t *ent, unsigned int modelflags)
 CL_RelinkEntities
 ===============
 */
+#define CL_RELINK_SLICE_SIZE 32
+
+typedef enum
+{
+	CL_RELINK_SKIP = 0,
+	CL_RELINK_ACTIVE,
+	CL_RELINK_REMOVED,
+	CL_RELINK_ATTACH,
+} cl_relink_state_t;
+
+typedef struct
+{
+	vec3_t   oldorg;
+	uint32_t modelflags;
+	uint8_t  state;
+} cl_relink_result_t;
+
+typedef struct
+{
+	float frac;
+	float bobjrotate;
+	float frametime;
+	int   num_entities;
+} cl_relink_ctx_t;
+
+static cl_relink_result_t *cl_relink_results = NULL;
+static int                 cl_relink_results_cap = 0;
+
+static void CL_RelinkEntitiesRange (int start, int end, const cl_relink_ctx_t *ctx)
+{
+	for (int i = start; i < end; i++)
+	{
+		entity_t           *ent = &cl.entities[i];
+		cl_relink_result_t *res = &cl_relink_results[i];
+
+		res->state = CL_RELINK_SKIP;
+		res->modelflags = 0u;
+		if (!ent->model)
+			continue;
+
+		ent->eflags = ent->netstate.eflags;
+
+		// if the object wasn't included in the last packet, remove it
+		if (ent->msgtime != cl.mtime[0])
+		{
+			ent->model = NULL;
+			ent->lerpflags |= LERP_RESETMOVE | LERP_RESETANIM; // johnfitz -- next time this entity slot is reused, the lerp will need to be reset
+			res->state = CL_RELINK_REMOVED;
+			continue;
+		}
+
+		VectorCopy (ent->origin, res->oldorg);
+
+		if (CL_LerpEntity (ent, ent->origin, ent->angles, ctx->frac))
+			ent->lerpflags |= LERP_RESETMOVE;
+
+		if (ent->netstate.tagentity)
+		{
+			res->state = CL_RELINK_ATTACH;
+			continue;
+		}
+
+		const uint32_t modelflags = ((uint32_t)(ent->effects >> 24) & 0xffu) | (uint32_t)ent->model->flags;
+		res->modelflags = modelflags;
+		if (modelflags & EF_ROTATE)
+			ent->angles[1] = ctx->bobjrotate;
+
+		res->state = CL_RELINK_ACTIVE;
+	}
+}
+
+static void CL_RelinkEntitiesSlice (int slice_index, void *raw)
+{
+	const cl_relink_ctx_t *ctx = (const cl_relink_ctx_t *)raw;
+	const int              start = 1 + slice_index * CL_RELINK_SLICE_SIZE;
+	const int              end = q_min (start + CL_RELINK_SLICE_SIZE, ctx->num_entities);
+
+	if (start < end)
+		CL_RelinkEntitiesRange (start, end, ctx);
+}
+
+static void CL_RelinkOffsetLight (const entity_t *ent, dlight_t *dl)
+{
+	if (ent == &cl.entities[cl.viewentity])
+	{
+		RT_OffsetFromCamera (
+			dl->origin,
+			METRIC_TO_QUAKEUNIT (-0.25f),
+			METRIC_TO_QUAKEUNIT (-0.4f),
+			METRIC_TO_QUAKEUNIT (2.0f));
+	}
+}
+
+static void CL_CommitEntityDlights (int i, entity_t *ent)
+{
+	dlight_t *dl;
+
+	if (ent->effects & EF_MUZZLEFLASH)
+	{
+		dl = CL_AllocDlight (i);
+#if RT_RENDERER
+		if (ent == &cl.entities[cl.viewentity])
+		{
+			RT_OffsetFromCamera (
+				dl->origin,
+				CVAR_TO_FLOAT (rt_muzzleoffs_x),
+				CVAR_TO_FLOAT (rt_muzzleoffs_y),
+				CVAR_TO_FLOAT (rt_muzzleoffs_z));
+		}
+		else
+#endif
+		{
+			VectorCopy (ent->origin, dl->origin);
+			dl->origin[2] += 16;
+
+			vec3_t fv, rv, uv;
+			AngleVectors (ent->angles, fv, rv, uv);
+			VectorMA (dl->origin, 18, fv, dl->origin);
+		}
+
+		dl->radius = 200 + (rand () & 31);
+		dl->minlight = 32;
+		dl->die = cl.time + 0.1;
+
+		// johnfitz -- assume muzzle flash accompanied by muzzle flare, which looks bad when lerped
+		if (r_lerpmodels.value != 2)
+		{
+			if (ent == &cl.entities[cl.viewentity])
+				cl.viewent.lerpflags |= LERP_RESETANIM | LERP_RESETANIM2; // no lerping for two frames
+			else
+				ent->lerpflags |= LERP_RESETANIM | LERP_RESETANIM2; // no lerping for two frames
+		}
+		// johnfitz
+	}
+
+	if (ent->effects & EF_BRIGHTLIGHT)
+	{
+		dl = CL_AllocDlight (i);
+		VectorCopy (ent->origin, dl->origin);
+		dl->origin[2] += 16;
+		dl->radius = 400 + (rand () & 31);
+		dl->die = cl.time + 0.001;
+		CL_RelinkOffsetLight (ent, dl);
+	}
+	if (ent->effects & EF_DIMLIGHT)
+	{
+		dl = CL_AllocDlight (i);
+		VectorCopy (ent->origin, dl->origin);
+		dl->radius = 200 + (rand () & 31);
+		dl->die = cl.time + 0.001;
+		CL_RelinkOffsetLight (ent, dl);
+	}
+	if (ent->effects & EF_QEX_QUADLIGHT)
+	{
+		dl = CL_AllocDlight (i);
+		VectorCopy (ent->origin, dl->origin);
+		dl->radius = 200 + (rand () & 31);
+		dl->die = cl.time + 0.001;
+		dl->color[0] = 0.7f;
+		dl->color[1] = 0.7f;
+		dl->color[2] = 1.0f;
+		CL_RelinkOffsetLight (ent, dl);
+	}
+	if (ent->effects & EF_QEX_PENTALIGHT)
+	{
+		dl = CL_AllocDlight (i);
+		VectorCopy (ent->origin, dl->origin);
+		dl->radius = 200 + (rand () & 31);
+		dl->die = cl.time + 0.001;
+		dl->color[0] = 1.0f;
+		dl->color[1] = 0.7f;
+		dl->color[2] = 0.7f;
+		CL_RelinkOffsetLight (ent, dl);
+	}
+}
+
+static qboolean CL_CommitEntityTrailsAndEmit (int i, entity_t *ent, const float *oldorg, float frametime)
+{
+#ifdef PSET_SCRIPT
+	if (cl.paused)
+		;
+	else if (ent->netstate.traileffectnum > 0 && ent->netstate.traileffectnum < MAX_PARTICLETYPES)
+	{
+		vec3_t axis[3];
+		AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
+		PScript_ParticleTrail ((float *)oldorg, ent->origin, cl.particle_precache[ent->netstate.traileffectnum].index, frametime, i, axis, &ent->trailstate);
+	}
+	else if (ent->model->traileffect >= 0)
+	{
+		vec3_t axis[3];
+		AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
+		PScript_ParticleTrail ((float *)oldorg, ent->origin, ent->model->traileffect, frametime, i, axis, &ent->trailstate);
+	}
+	else
+#endif
+		CL_RelinkModelTrail ((float *)oldorg, ent);
+
+	ent->forcelink = false;
+
+#ifdef PSET_SCRIPT
+	if (ent->netstate.emiteffectnum > 0)
+	{
+		vec3_t axis[3];
+		AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
+		if (ent->model->type == mod_alias)
+			axis[0][2] *= -1; // stupid vanilla bug
+		PScript_RunParticleEffectState (ent->origin, axis[0], frametime, cl.particle_precache[ent->netstate.emiteffectnum].index, &ent->emitstate);
+	}
+	else if (ent->model->emiteffect >= 0)
+	{
+		vec3_t axis[3];
+		AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
+		if (ent->model->flags & MOD_EMITFORWARDS)
+		{
+			if (ent->model->type == mod_alias)
+				axis[0][2] *= -1; // stupid vanilla bug
+		}
+		else
+			VectorScale (axis[2], -1, axis[0]);
+		PScript_RunParticleEffectState (ent->origin, axis[0], frametime, ent->model->emiteffect, &ent->emitstate);
+		if (ent->model->flags & MOD_EMITREPLACE)
+			return false;
+	}
+#endif
+	(void)i;
+	(void)frametime;
+	return true;
+}
+
+static void CL_RelinkCommitEntity (int i, entity_t *ent, const cl_relink_result_t *res, const cl_relink_ctx_t *ctx)
+{
+	uint32_t modelflags = res->modelflags;
+
+	if (res->state == CL_RELINK_ATTACH)
+	{
+		if (!CL_AttachEntity (ent, ctx->frac))
+			return;
+		modelflags = ((uint32_t)(ent->effects >> 24) & 0xffu) | (uint32_t)ent->model->flags;
+		if (modelflags & EF_ROTATE)
+			ent->angles[1] = ctx->bobjrotate;
+	}
+
+	CL_TrackFlyingSpike (i, ent);
+	R_FluidFX_TrackEntity (i, ent);
+	CL_CheckEntityScreenLiquids (ent, modelflags);
+
+	if (ent->forcelink || ent->lerpflags & LERP_RESETMOVE)
+		CL_ResetTrail (ent);
+
+	if (ent->effects & EF_BRIGHTFIELD)
+		R_EntityParticles (ent);
+
+	CL_CommitEntityDlights (i, ent);
+
+	if (!CL_CommitEntityTrailsAndEmit (i, ent, res->oldorg, ctx->frametime))
+		return;
+
+	// RT: don't ignore viewer
+#if !RT_RENDERER
+	if (i == cl.viewentity && !chase_active.value)
+		return;
+#endif
+
+	if (cl_numvisedicts < cl_maxvisedicts)
+	{
+		cl_visedicts[cl_numvisedicts] = ent;
+		cl_numvisedicts++;
+	}
+}
+
+static void CL_RelinkCommit (const cl_relink_ctx_t *ctx)
+{
+	qboolean any_removed = false;
+
+	for (int i = 1; i < ctx->num_entities; i++)
+	{
+		if (cl_relink_results[i].state == CL_RELINK_REMOVED)
+		{
+			any_removed = true;
+			break;
+		}
+	}
+
+	if (any_removed)
+		InvalidateTraceLineCache ();
+
+	for (int i = 1; i < ctx->num_entities; i++)
+	{
+		const cl_relink_result_t *res = &cl_relink_results[i];
+		if (res->state == CL_RELINK_ACTIVE || res->state == CL_RELINK_ATTACH)
+			CL_RelinkCommitEntity (i, &cl.entities[i], res, ctx);
+	}
+}
+
 void CL_RelinkEntities (void)
 {
-	entity_t *ent;
-	int       i, j;
-	float     frac, d;
-	float     bobjrotate;
-	vec3_t    oldorg;
-	dlight_t *dl;
-	float     frametime;
-	int       modelflags;
+	int   i, j;
+	float frac, d;
+	float bobjrotate;
+	float frametime;
 
 	// determine partial update time
 	frac = CL_LerpPoint ();
@@ -825,211 +1116,37 @@ void CL_RelinkEntities (void)
 
 	R_FluidFX_BeginFrame ();
 
-	// start on the entity after the world
-	for (i = 1; cl.entities != NULL && i < cl.num_entities; i++)
+	const int num_entities = (cl.entities != NULL) ? cl.num_entities : 0;
+	if (num_entities > 1)
 	{
-		ent = &cl.entities[i];
-		if (!ent->model)
-		{ // empty slot, ish.
-
-			// ericw -- efrags are only used for static entities in GLQuake
-			// ent can't be static, so this is a no-op.
-			// if (ent->forcelink)
-			//	R_RemoveEfrags (ent);	// just became empty
-			continue;
-		}
-		ent->eflags = ent->netstate.eflags;
-
-		// if the object wasn't included in the last packet, remove it
-		if (ent->msgtime != cl.mtime[0])
+		if (cl_relink_results_cap < num_entities)
 		{
-			ent->model = NULL;
-			ent->lerpflags |= LERP_RESETMOVE | LERP_RESETANIM; // johnfitz -- next time this entity slot is reused, the lerp will need to be reset
-			InvalidateTraceLineCache ();
-			continue;
+			cl_relink_results_cap = num_entities;
+			cl_relink_results =
+				(cl_relink_result_t *)Mem_Realloc (cl_relink_results, sizeof (*cl_relink_results) * (size_t)num_entities);
 		}
 
-		VectorCopy (ent->origin, oldorg);
+		cl_relink_ctx_t ctx = {
+			.frac = frac,
+			.bobjrotate = bobjrotate,
+			.frametime = frametime,
+			.num_entities = num_entities,
+		};
 
-		if (CL_LerpEntity (ent, ent->origin, ent->angles, frac))
-			ent->lerpflags |= LERP_RESETMOVE;
-
-		if (ent->netstate.tagentity)
-			if (!CL_AttachEntity (ent, frac))
-			{
-				// can't draw it if we don't know where its parent is.
-				continue;
-			}
-
-		CL_TrackFlyingSpike (i, ent);
-		R_FluidFX_TrackEntity (i, ent);
-
-		modelflags = (ent->effects >> 24) & 0xff;
-		modelflags |= ent->model->flags;
-
-		CL_CheckEntityScreenLiquids (ent, (unsigned int)modelflags);
-
-		if (ent->forcelink || ent->lerpflags & LERP_RESETMOVE)
-			CL_ResetTrail (ent);
-
-		// rotate binary objects locally
-		if (modelflags & EF_ROTATE)
-			ent->angles[1] = bobjrotate;
-
-		if (ent->effects & EF_BRIGHTFIELD)
-			R_EntityParticles (ent);
-
-		if (ent->effects & EF_MUZZLEFLASH)
+		if (num_entities >= 64 && Tasks_NumWorkers () > 1)
 		{
-			dl = CL_AllocDlight (i);
-
-#if RT_RENDERER
-			if (ent == &cl.entities[cl.viewentity])
-			{
-				RT_OffsetFromCamera (dl->origin, 
-					CVAR_TO_FLOAT (rt_muzzleoffs_x), 
-					CVAR_TO_FLOAT (rt_muzzleoffs_y), 
-					CVAR_TO_FLOAT (rt_muzzleoffs_z));
-			}
-			else
-#endif
-			{
-				VectorCopy (ent->origin, dl->origin);
-				dl->origin[2] += 16;
-
-				vec3_t fv, rv, uv;
-				AngleVectors (ent->angles, fv, rv, uv);
-
-				VectorMA (dl->origin, 18, fv, dl->origin);
-			}
-
-		    dl->radius = 200 + (rand () & 31);
-			dl->minlight = 32;
-			dl->die = cl.time + 0.1;
-
-			// johnfitz -- assume muzzle flash accompanied by muzzle flare, which looks bad when lerped
-			if (r_lerpmodels.value != 2)
-			{
-				if (ent == &cl.entities[cl.viewentity])
-					cl.viewent.lerpflags |= LERP_RESETANIM | LERP_RESETANIM2; // no lerping for two frames
-				else
-					ent->lerpflags |= LERP_RESETANIM | LERP_RESETANIM2; // no lerping for two frames
-			}
-			// johnfitz
-		}
-
-        #define RT_OFFSET_LIGHT(dlightdst)			\
-	        if (ent == &cl.entities[cl.viewentity])	\
-	        {										\
-		        RT_OffsetFromCamera (				\
-	                (dlightdst)->origin,			\
-	                METRIC_TO_QUAKEUNIT (-0.25f),	\
-	                METRIC_TO_QUAKEUNIT (-0.4f),	\
-	                METRIC_TO_QUAKEUNIT (2.0f));	\
-	        }
-
-		if (ent->effects & EF_BRIGHTLIGHT)
-		{
-			dl = CL_AllocDlight (i);
-			VectorCopy (ent->origin, dl->origin);
-			dl->origin[2] += 16;
-			dl->radius = 400 + (rand () & 31);
-			dl->die = cl.time + 0.001;
-
-			RT_OFFSET_LIGHT (dl)
-		}
-		if (ent->effects & EF_DIMLIGHT)
-		{
-			dl = CL_AllocDlight (i);
-			VectorCopy (ent->origin, dl->origin);
-			dl->radius = 200 + (rand () & 31);
-			dl->die = cl.time + 0.001;
-
-			RT_OFFSET_LIGHT (dl)
-		}
-		if (ent->effects & EF_QEX_QUADLIGHT)
-		{
-			dl = CL_AllocDlight (i);
-			VectorCopy (ent->origin, dl->origin);
-			dl->radius = 200 + (rand () & 31);
-			dl->die = cl.time + 0.001;
-			dl->color[0] = 0.7f;
-			dl->color[1] = 0.7f;
-			dl->color[2] = 1.0f;
-
-			RT_OFFSET_LIGHT (dl)
-		}
-		if (ent->effects & EF_QEX_PENTALIGHT)
-		{
-			dl = CL_AllocDlight (i);
-			VectorCopy (ent->origin, dl->origin);
-			dl->radius = 200 + (rand () & 31);
-			dl->die = cl.time + 0.001;
-			dl->color[0] = 1.0f;
-			dl->color[1] = 0.7f;
-			dl->color[2] = 0.7f;
-
-			RT_OFFSET_LIGHT (dl)
-		}
-
-#ifdef PSET_SCRIPT
-		if (cl.paused)
-			;
-		else if (ent->netstate.traileffectnum > 0 && ent->netstate.traileffectnum < MAX_PARTICLETYPES)
-		{
-			vec3_t axis[3];
-			AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
-			PScript_ParticleTrail (oldorg, ent->origin, cl.particle_precache[ent->netstate.traileffectnum].index, frametime, i, axis, &ent->trailstate);
-		}
-		else if (ent->model->traileffect >= 0)
-		{
-			vec3_t axis[3];
-			AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
-			PScript_ParticleTrail (oldorg, ent->origin, ent->model->traileffect, frametime, i, axis, &ent->trailstate);
+			const int     num_slices = ((num_entities - 1) + CL_RELINK_SLICE_SIZE - 1) / CL_RELINK_SLICE_SIZE;
+			task_handle_t task =
+				Task_AllocateAndAssignIndexedFunc (CL_RelinkEntitiesSlice, num_slices, &ctx, sizeof (ctx));
+			Task_Submit (task);
+			Task_Join (task, SDL_MUTEX_MAXWAIT);
 		}
 		else
-#endif
-			CL_RelinkModelTrail (oldorg, ent);
-
-		ent->forcelink = false;
-
-#ifdef PSET_SCRIPT
-		if (ent->netstate.emiteffectnum > 0)
 		{
-			vec3_t axis[3];
-			AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
-			if (ent->model->type == mod_alias)
-				axis[0][2] *= -1; // stupid vanilla bug
-			PScript_RunParticleEffectState (ent->origin, axis[0], frametime, cl.particle_precache[ent->netstate.emiteffectnum].index, &ent->emitstate);
+			CL_RelinkEntitiesRange (1, num_entities, &ctx);
 		}
-		else if (ent->model->emiteffect >= 0)
-		{
-			vec3_t axis[3];
-			AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
-			if (ent->model->flags & MOD_EMITFORWARDS)
-			{
-				if (ent->model->type == mod_alias)
-					axis[0][2] *= -1; // stupid vanilla bug
-			}
-			else
-				VectorScale (axis[2], -1, axis[0]);
-			PScript_RunParticleEffectState (ent->origin, axis[0], frametime, ent->model->emiteffect, &ent->emitstate);
-			if (ent->model->flags & MOD_EMITREPLACE)
-				continue;
-		}
-#endif
 
-		// RT: don't ignore viewer
-#if !RT_RENDERER
-		if (i == cl.viewentity && !chase_active.value)
-			continue;
-#endif
-
-		if (cl_numvisedicts < cl_maxvisedicts)
-		{
-			cl_visedicts[cl_numvisedicts] = ent;
-			cl_numvisedicts++;
-		}
+		CL_RelinkCommit (&ctx);
 	}
 
 	// johnfitz -- lerping

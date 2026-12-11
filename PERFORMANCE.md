@@ -604,3 +604,55 @@ Index validation on 2026-10-08 reanalyzed all 12 B0 and 10 integration captures 
   - `ad / qr_fuma_start`: **44.88 → 44.88 → 55.28 FPS** (`18.09 ms` mean, `cpu.frame_ms=4.37`, `gpu.frame_ms=17.79`; capture `audit-p12m_fuma-20261208-053510-482516`)
   - `ad / qr_ad_swamp`: **30.53 → 30.14 → 51.12 FPS** (`19.56 ms` mean, `cpu.frame_ms=7.67`, `gpu.frame_ms=19.13`; capture `audit-p12m_swamp-20261208-053535-e1e323`)
   - `ad / qr_ad_dpsdrop_1`: **45.29 → 44.10 → 44.03 FPS** (`22.71 ms` mean, `cpu.frame_ms=4.19`, `gpu.frame_ms=22.41`, `calls_raster` `838.4 → 356.2`, `ents_sprite` `3.36 → 0.09 ms`; capture `audit-p12m_tears-20261208-053730-049a3b`)
+
+## Stage 2 Multithreading & M6 Linux Release 4K Evidence (2026-12-11)
+
+- **Environment & Binary Identity:** Linux `Release` (`build/linux-release/quakeray` SHA-256 `723E60D69AAB4ED7285383E52EE925F63FA2C30C8DA2C24108F3EE98A1C0AE53`, `id1/qray.pkz` SHA-256 `B183626506B6752A06F0174B683A9377B9C1029AEAB6184B31F905CA1A34F708`), `AMD Ryzen 9 7950X` (16C/32T), `AMD Radeon RX 9070 XT` (`radv Mesa 26.3.1`, Vulkan `1.4.363`), `3840x2160 @ 144 Hz` (`--fullscreen 2`), uncapped `vid_vsync 3`, `--stats-level 3`, `--warmup 4 --seconds 8`, `--no-sound`, `FocusVerified=true`, `FocusLosses=0`, `21/21` Release CTest passing. Note: frozen ragdoll/dismemberment chunks now use cached instanced BLAS (`RT_PhysicsChunkInstancedMeshKey`) instead of full world static BLAS rebuilds, eliminating combat settle freezes.
+
+### M6-A: CPU Worker Scaling (`cpumax`, 1280x720, `vid_vsync 3`, `--warmup 3 --seconds 8`)
+
+| Scenario | Workers | FPS | `cpu.frame` avg (ms) | `cpu.qrDrawFrame` avg (ms) | `wave_avg_ms` | `host.pass tot` (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `qr_ad_swamp` (Bogbottom) | 1 | 67.0 | 4.46 | 1.98 | 3.565 | 5.63 |
+| `qr_ad_swamp` (Bogbottom) | 4 | 238.5 | 2.12 | 1.86 | 1.119 | 4.20 |
+| `qr_ad_swamp` (Bogbottom) | 32 | 238.5 | 1.99 | 1.95 | 1.006 | 4.20 |
+| `qr_fuma_start` (Fuma) | 1 | 274.8 | 2.12 | 1.39 | 1.550 | 3.65 |
+| `qr_fuma_start` (Fuma) | 4 | 293.9 | 1.86 | 1.40 | 0.560 | 3.41 |
+| `qr_fuma_start` (Fuma) | 32 | 204.7 | 1.68 | 1.51 | 0.615 | 3.24 |
+
+- In entity-heavy `Bogbottom`, parallelizing Wave 2 + M3 (`CL_RelinkEntities`, flat particles, post-draw overlap) cuts `cpu.frame` from `4.46 ms` to `1.99 ms`, Wave 2 critical path (`wave_avg_ms`) from `3.565 ms` to `1.006 ms` (**3.54x**), and lifts `cpumax` throughput from `67.0` to **`238.5 FPS`** (**3.56x**).
+- In light-entity `Fuma` at sub-4 ms `cpumax` frames, `-workers 4` peaks at **`293.9 FPS`** (`wave_avg_ms` `1.550 → 0.560 ms`); at `-workers 32` across 32 SMT threads, wakeup/shared-mutex contention lowers wall `cpumax` FPS to `204.7` even though `cpu.frame` improves from `2.12` to `1.68 ms`.
+
+### M6-B: 4K FSR Resolution-Driven Scaling Sweep (`3840x2160`, `--rt-profile medium`, `vid_vsync 3`)
+
+| FSR Preset (render share of 4K) | `Fuma` 2026-10-14 | `Fuma` M6 Now | `Fuma` `cpu.frame` / `gpu.frame` (ms) | `Bogbottom` 2026-10-14 | `Bogbottom` M6 Now | `Bogbottom` `cpu.frame` / `gpu.frame` (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quality (`44.4%`) | 48.4 FPS (`20.66 ms`) | **59.60 FPS** (`16.78 ms`) | 12.25 / 16.39 | 45.6 FPS (`21.92 ms`) | **51.53 FPS** (`19.41 ms`) | 13.04 / 19.16 |
+| Balanced (`34.6%`) | 60.8 FPS (`16.43 ms`) | **72.29 FPS** (`13.83 ms`) | 9.43 / 13.55 | 52.8 FPS (`18.94 ms`) | **63.27 FPS** (`15.80 ms`) | 9.60 / 15.54 |
+| Performance (`25.0%`) | 74.2 FPS (`13.47 ms`) | **89.60 FPS** (`11.16 ms`) | 6.92 / 10.89 | 64.6 FPS (`15.49 ms`) | **79.26 FPS** (`12.62 ms`) | 6.46 / 12.33 |
+| Ultra Perf. (`11.1%`) | 105.8 FPS (`9.45 ms`) | **140.99 FPS** (`7.09 ms`) | 3.06 / 6.93 | 73.2 FPS (`13.66 ms`) | **124.79 FPS** (`8.01 ms`) | 2.11 / 7.45 |
+
+- Unweighted linear fit (`interval_ms ≈ a + b * p`, `p = (1/divisor)^2`):
+  - **`Fuma`:** `interval ≈ 3.88 + 28.96 * p ms`, **`R² = 0.9999`** (max residual `0.07 ms`).
+  - **`Bogbottom`:** `interval ≈ 4.16 + 34.04 * p ms`, **`R² = 0.9994`** (max residual `0.13 ms`).
+- Every tested resolution step remains strictly GPU-limited (`cpu.frame_ms < gpu.frame_ms` down to `1280x720` internal render at Ultra Performance), eliminating the historical CPU ceiling (`Bogbottom` Ultra Perf. `73.2 → 124.79 FPS`).
+
+### M6-C: 4K Scene Acceptance Matrix (`3840x2160`, `vid_vsync 3`)
+
+| Scene | Profile | Preset | FPS | Mean (ms) | p95 (ms) | p99 (ms) | Max (ms) | `cpu.frame` (ms) | `cpu.draw` (ms) | `fence_wait` (ms) | `gpu.frame` (ms) | Target Status |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `qr_fuma_start` | `medium` | Quality | 59.60 | 16.78 | 17.39 | 17.75 | 18.12 | 12.25 | 3.47 | 10.59 | 16.39 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_fuma_start` | `medium` | Balanced | 72.29 | 13.83 | 14.48 | 14.83 | 15.15 | 9.43 | 3.48 | 7.81 | 13.55 | PASS (`>=60 FPS`, `0.0%` over `16.67`) |
+| `qr_fuma_start` | `audit` | Quality | 61.47 | 16.27 | 16.93 | 17.11 | 17.32 | 11.97 | 3.40 | 10.50 | 16.08 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_fuma_start` | `audit` | Balanced | 73.51 | 13.60 | 14.14 | 14.26 | 14.40 | 9.33 | 3.44 | 7.82 | 13.28 | PASS (`>=60 FPS`, `0.0%` over `16.67`) |
+| `qr_ad_swamp` | `medium` | Quality | 51.53 | 19.41 | 20.14 | 20.34 | 20.68 | 13.04 | 4.91 | 10.74 | 19.16 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_ad_swamp` | `medium` | Balanced | 63.27 | 15.80 | 16.46 | 16.76 | 17.67 | 9.60 | 4.88 | 7.32 | 15.54 | PASS (`>=60 FPS`, `1.6%` over `16.67`) |
+| `qr_ad_swamp` | `audit` | Quality | 52.03 | 19.22 | 19.83 | 19.95 | 20.08 | 13.11 | 4.84 | 10.97 | 19.03 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_ad_swamp` | `audit` | Balanced | 64.02 | 15.62 | 16.27 | 16.41 | 16.86 | 9.60 | 4.86 | 7.50 | 15.42 | PASS (`>=60 FPS`, `0.2%` over `16.67`) |
+| `qr_ad_start` (AD hub)* | `medium` | Quality | 49.09 | 20.37 | 21.14 | 21.39 | 21.93 | 17.39 | 2.48 | 15.61 | 20.01 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_ad_start` (AD hub)* | `medium` | Balanced | 60.41 | 16.55 | 17.29 | 17.56 | 18.08 | 13.70 | 2.42 | 12.11 | 16.36 | Mean `>=60 FPS` (`38.7%` over `16.67`) |
+| `ad_tears` (`--map`) | `medium` | Quality | 45.31 | 22.07 | 23.45 | 23.77 | 24.31 | 18.03 | 2.93 | 16.35 | 21.87 | GPU-bound gap (`p95 23.45 > 22.22`) |
+| `ad_tears` (`--map`) | `medium` | Balanced | 56.79 | 17.61 | 18.99 | 19.58 | 19.84 | 13.71 | 2.91 | 12.05 | 17.40 | GPU-bound gap (`56.79 < 60 FPS`) |
+
+- \*`qr_ad_start` ran with `--allow-profile-overrides` because `ad/qray.lights.yaml` defines authored sky settings for map `start` (`rt_sky_clouds=0`, `rt_physical_sky=0`, `rt_physical_sun=0`).
+- **Remaining M6 gap:** `ad_tears` (`--map ad_tears`) reaches `45.31 FPS` mean in Quality (`p95 = 23.45 ms`) and `56.79 FPS` in Balanced; `cpu.draw` is only `2.91–2.93 ms` while `gpu.frame` (`17.40–21.87 ms`) dominates `frame_fence_wait` (`12.05–16.35 ms`). Closing that tail requires GPU shader/ray-budget work rather than additional CPU worker threads.
