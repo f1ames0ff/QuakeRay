@@ -1575,7 +1575,7 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 
 	RT_ColorsRefresh ();
 
-	if (RT_StaticAliasNeedsSubmit () || RT_StaticBrushNeedsSubmit () || QR_Physics_StaticChunksNeedsSubmit ())
+	if (RT_StaticAliasNeedsSubmit () || RT_StaticBrushNeedsSubmit ())
 		Atomic_StoreUInt32 (&rt_require_static_submit, true);
 
 	if (Atomic_LoadUInt32 (&rt_require_static_submit) != 0)
