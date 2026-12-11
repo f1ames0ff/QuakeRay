@@ -180,9 +180,12 @@ static QrGeometryUploadFlags RT_PolyDecalUploadFlag (qboolean is_sky)
 }
 
 static void RT_UploadSkyDepthOccluder (
-	const QrVertex *vertices, uint32_t vertex_count,
+	qboolean is_sky, const QrVertex *vertices, uint32_t vertex_count,
 	const uint32_t *indices, uint32_t index_count, const QrTransform *transform)
 {
+	if (!is_sky || index_count == 0u || indices == NULL)
+		return;
+
 	QrRasterizedGeometryUploadInfo depth_info = {
 		.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
 		.vertexCount = vertex_count,
@@ -322,10 +325,7 @@ void DrawGLPoly (
 		qrUploadLanePop (vulkan_globals.instance);
 		QR_CHECK (r);
 
-		if (is_sky && index_count > 0u && indices != NULL)
-		{
-			RT_UploadSkyDepthOccluder (vertices, (uint32_t)numverts, indices, index_count, transform);
-		}
+		RT_UploadSkyDepthOccluder (is_sky, vertices, (uint32_t)numverts, indices, index_count, transform);
 	}
 }
 
