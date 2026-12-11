@@ -565,11 +565,14 @@ static void SV_Ragdoll_GetAttackerEye (const edict_t *attacker, const edict_t *w
 static void SV_Ragdoll_ResolveProjDelta (const edict_t *inflictor, const sv_shot_ctx_t *ctx,
                                          qr_ragdoll_impulse_t *out_imp, vec3_t out_delta)
 {
+	vec3_t proj_vel;
+
 	for (int a = 0; a < 3; a++)
 		out_imp->hit_pos_qu[a] = CLAMP (ctx->bmin[a], inflictor->v.origin[a], ctx->bmax[a]);
-	if (VectorLength (inflictor->v.velocity) > 10.0f)
+	VectorCopy (inflictor->v.velocity, proj_vel);
+	if (VectorLength (proj_vel) > 10.0f)
 	{
-		VectorCopy (inflictor->v.velocity, out_delta);
+		VectorCopy (proj_vel, out_delta);
 		return;
 	}
 	VectorSubtract (out_imp->hit_pos_qu, inflictor->v.origin, out_delta);
@@ -656,7 +659,7 @@ static void SV_Ragdoll_ResolveShotImpact (edict_t *targ, edict_t *inflictor, edi
 	}
 }
 
-static uint32_t SV_Ragdoll_BuildCutSeed (const edict_t *targ, const vec3_t hit_pos_qu)
+static uint32_t SV_Ragdoll_BuildCutSeed (edict_t *targ, const vec3_t hit_pos_qu)
 {
 	uint32_t seed = (uint32_t)NUM_FOR_EDICT (targ) * 747796405u;
 
@@ -808,7 +811,7 @@ static qr_ragdoll_impulse_t SV_Ragdoll_CollectRecentImpulse (edict_t *targ)
 	return imp;
 }
 
-static int SV_WouldMonsterGib (const edict_t *targ, const char *mdl, const char *cls)
+static int SV_WouldMonsterGib (const edict_t *targ, const char *mdl, const char *classname)
 {
 	int   has_gd = 0, has_gh = 0;
 	float gd_val = 0.0f, gh_val = 0.0f;
@@ -831,10 +834,10 @@ static int SV_WouldMonsterGib (const edict_t *targ, const char *mdl, const char 
 			gh_val = gh->_float;
 		}
 	}
-	return QR_Monster_EvalGibThreshold (targ->v.health, has_gd, gd_val, has_gh, gh_val, mdl, cls);
+	return QR_Monster_EvalGibThreshold (targ->v.health, has_gd, gd_val, has_gh, gh_val, mdl, classname);
 }
 
-static int SV_Ragdoll_IsBossEntity (edict_t *targ, const char *mdl, const char *cls)
+static int SV_Ragdoll_IsBossEntity (edict_t *targ, const char *mdl, const char *classname)
 {
 	int has_boss = 0;
 
@@ -843,14 +846,14 @@ static int SV_Ragdoll_IsBossEntity (edict_t *targ, const char *mdl, const char *
 		const eval_t *val = GetEdictFieldValue (targ, sv_gib_bossflag_ofs);
 		has_boss = (val != NULL && val->_float != 0.0f) ? 1 : 0;
 	}
-	return QR_Monster_IsExcludedBoss (mdl, cls, has_boss);
+	return QR_Monster_IsExcludedBoss (mdl, classname, has_boss);
 }
 
-static int SV_Ragdoll_IsDelayedExplodeMonster (const char *mdl, const char *cls)
+static int SV_Ragdoll_IsDelayedExplodeMonster (const char *mdl, const char *classname)
 {
-	if (SV_Ragdoll_StrContainsCI (cls, "super_wrath") || SV_Ragdoll_StrContainsCI (mdl, "s_wrath"))
+	if (SV_Ragdoll_StrContainsCI (classname, "super_wrath") || SV_Ragdoll_StrContainsCI (mdl, "s_wrath"))
 		return 0;
-	if (cls != NULL && q_strcasecmp (cls, "monster_wrath") == 0)
+	if (classname != NULL && q_strcasecmp (classname, "monster_wrath") == 0)
 		return 1;
 	return (mdl != NULL &&
 	        (q_strcasecmp (mdl, "wrath.mdl") == 0 || SV_Ragdoll_StrContainsCI (mdl, "/wrath.mdl")))
@@ -872,7 +875,7 @@ static const qr_dismember_preset_t *SV_LookupClassicPreset (const qmodel_t *mod)
 	return QR_DismemberPresets_Find (mod->name, mod->qr_topology_hash);
 }
 
-static qr_monster_tier_t SV_ResolveEffectiveTier (const char *mdl, const char *cls,
+static qr_monster_tier_t SV_ResolveEffectiveTier (const char *mdl, const char *classname,
                                                   const qr_dismember_preset_t *preset, int *out_nogib)
 {
 	if (out_nogib != NULL)
@@ -890,7 +893,7 @@ static qr_monster_tier_t SV_ResolveEffectiveTier (const char *mdl, const char *c
 		if (preset->tier_override == QR_TIER_OVR_NORMAL)
 			return QR_MONSTER_TIER_MEDIUM;
 	}
-	return QR_Monster_GetTier (mdl, cls, NULL);
+	return QR_Monster_GetTier (mdl, classname, NULL);
 }
 
 static void SV_ClampOverkillToIntactDeath (edict_t *targ)
@@ -905,7 +908,7 @@ static void SV_ClampOverkillToIntactDeath (edict_t *targ)
 	}
 }
 
-static int SV_Ragdoll_TryHandleDismember (edict_t *targ, const char *mdl, const char *cls, qr_ragdoll_impulse_t *imp)
+static int SV_Ragdoll_TryHandleDismember (edict_t *targ, const char *mdl, const char *classname, qr_ragdoll_impulse_t *imp)
 {
 	qmodel_t *mod = SV_ModelForIndex ((int)targ->v.modelindex);
 	if (mod == NULL || mod->type != mod_alias || mod->extradata == NULL || !QR_Physics_IsDismemberEnabled ())
@@ -916,9 +919,9 @@ static int SV_Ragdoll_TryHandleDismember (edict_t *targ, const char *mdl, const 
 	const int                    native_md5 = SV_IsNativeMd5Model (mod);
 	const qr_dismember_preset_t *preset = SV_LookupClassicPreset (mod);
 	int                          nogib = 0;
-	(void)SV_ResolveEffectiveTier (mdl, cls, preset, &nogib);
+	(void)SV_ResolveEffectiveTier (mdl, classname, preset, &nogib);
 
-	if (SV_Ragdoll_IsBossEntity (targ, mdl, cls) || nogib)
+	if (SV_Ragdoll_IsBossEntity (targ, mdl, classname) || nogib)
 		return 0;
 	if (((const aliashdr_t *)mod->extradata)->poseverttype == PV_MD5 && !native_md5)
 		return 0;
@@ -929,7 +932,7 @@ static int SV_Ragdoll_TryHandleDismember (edict_t *targ, const char *mdl, const 
 
 	const int spawned = QR_Physics_RecordServerDismember (
 	    NUM_FOR_EDICT (targ), mod, (int)targ->v.frame, (int)targ->v.skin, targ->v.origin, targ->v.angles, imp);
-	Con_DPrintf ("QR dismember: cls=%s wpn=%d dmg=%.1f chunks=%d\n", cls ? cls : "", imp->weapon_class,
+	Con_DPrintf ("QR dismember: cls=%s wpn=%d dmg=%.1f chunks=%d\n", classname ? classname : "", imp->weapon_class,
 	             imp->damage, spawned);
 
 	if (spawned <= 0)
@@ -963,7 +966,7 @@ static void SV_Ragdoll_HandleDelayedExplodeKill (edict_t *targ, const qmodel_t *
 		QR_Physics_RecordServerKill (NUM_FOR_EDICT (targ), imp);
 }
 
-static void SV_Ragdoll_ExecuteKillDismember (edict_t *targ, const char *cls,
+static void SV_Ragdoll_ExecuteKillDismember (edict_t *targ, const char *classname,
                                              const qr_kill_dismember_query_t *kd_query, qr_ragdoll_impulse_t *io_imp)
 {
 	qr_kill_dismember_plan_t plan = QR_Monster_ResolveKillDismember (kd_query);
@@ -972,7 +975,7 @@ static void SV_Ragdoll_ExecuteKillDismember (edict_t *targ, const char *cls,
 	sv_last_killed_allow_gib = plan.allow_gib;
 
 	Con_DPrintf ("QR killed: ent=%d cls=%s hp=%.1f wpn=%d dmg=%.1f allow=%d mode=%d sev=%d clamp=%d\n",
-	             NUM_FOR_EDICT (targ), cls, targ->v.health, io_imp->weapon_class, io_imp->damage, plan.allow_gib,
+	             NUM_FOR_EDICT (targ), classname, targ->v.health, io_imp->weapon_class, io_imp->damage, plan.allow_gib,
 	             plan.mode, plan.sever_count, plan.clamp_overkill);
 
 	if (plan.clamp_overkill)
@@ -997,8 +1000,8 @@ static void SV_Ragdoll_OnKilled (void)
 		return;
 
 	const char *mdl = SV_Ragdoll_PrString (targ->v.model);
-	const char *cls = SV_Ragdoll_PrString (targ->v.classname);
-	if (SV_Ragdoll_IsBossEntity (targ, mdl, cls))
+	const char *classname = SV_Ragdoll_PrString (targ->v.classname);
+	if (SV_Ragdoll_IsBossEntity (targ, mdl, classname))
 		return;
 
 	sv_last_killed_ent = targ;
@@ -1011,7 +1014,7 @@ static void SV_Ragdoll_OnKilled (void)
 	qmodel_t                    *mod = SV_ModelForIndex ((int)targ->v.modelindex);
 	const qr_dismember_preset_t *preset = SV_LookupClassicPreset (mod);
 	int                          nogib = 0;
-	const int                    eff_tier = SV_ResolveEffectiveTier (mdl, cls, preset, &nogib);
+	const int                    eff_tier = SV_ResolveEffectiveTier (mdl, classname, preset, &nogib);
 	const int                    is_large = (!nogib && eff_tier == QR_MONSTER_TIER_LARGE) ? 1 : 0;
 	const int                    total_non_torso = SV_Ragdoll_CountKillNonTorso (mod, preset);
 
@@ -1020,14 +1023,14 @@ static void SV_Ragdoll_OnKilled (void)
 	imp.sever_limb = 0;
 	imp.dismember_zone = QR_DISMEMBER_FULL;
 
-	if (SV_Ragdoll_IsDelayedExplodeMonster (mdl, cls))
+	if (SV_Ragdoll_IsDelayedExplodeMonster (mdl, classname))
 	{
 		SV_Ragdoll_HandleDelayedExplodeKill (targ, mod, &imp, nogib, total_non_torso);
 		return;
 	}
 
 	const qr_kill_dismember_query_t kd_query = {
-		.allow_gib = SV_WouldMonsterGib (targ, mdl, cls),
+		.allow_gib = SV_WouldMonsterGib (targ, mdl, classname),
 		.nogib = nogib,
 		.dismember_enabled = QR_Physics_IsDismemberEnabled (),
 		.ragdoll_enabled = QR_Physics_IsRagdollEnabled (),
@@ -1039,7 +1042,7 @@ static void SV_Ragdoll_OnKilled (void)
 		.has_quad = imp.has_quad,
 		.total_non_torso_parts = total_non_torso,
 	};
-	SV_Ragdoll_ExecuteKillDismember (targ, cls, &kd_query, &imp);
+	SV_Ragdoll_ExecuteKillDismember (targ, classname, &kd_query, &imp);
 }
 
 static qboolean SV_Gibs_IsAcidDamageSource (const edict_t *inflictor, const edict_t *attacker)
@@ -1186,13 +1189,13 @@ static void SV_Gibs_FillDelayedExplodeImpulse (edict_t *self_ed, qr_ragdoll_impu
 }
 
 static qboolean SV_Gibs_IsDelayedExplodeSelf (const edict_t *self_ed, const dfunction_t *caller, const char *mdl,
-                                              const char *cls)
+                                              const char *classname)
 {
 	if (self_ed->v.health > 0.0f)
 		return false;
 	if (sv_gib_fn_wrath_die15 != NULL)
 		return (caller == sv_gib_fn_wrath_die15) ? true : false;
-	return SV_Ragdoll_IsDelayedExplodeMonster (mdl, cls) ? true : false;
+	return SV_Ragdoll_IsDelayedExplodeMonster (mdl, classname) ? true : false;
 }
 
 static void SV_Gibs_TryPreGibDismember (edict_t *self_ed, dfunction_t *caller, qboolean suppress)
@@ -1201,11 +1204,11 @@ static void SV_Gibs_TryPreGibDismember (edict_t *self_ed, dfunction_t *caller, q
 		return;
 
 	const char    *mdl = SV_Ragdoll_PrString (self_ed->v.model);
-	const char    *cls = SV_Ragdoll_PrString (self_ed->v.classname);
+	const char    *classname = SV_Ragdoll_PrString (self_ed->v.classname);
 	const qboolean recent_kill =
 	    (self_ed == sv_last_killed_ent && fabs (qcvm->time - sv_last_killed_time) <= 0.05) ? true : false;
 	const qboolean recent_kill_gib = (recent_kill && sv_last_killed_allow_gib != 0) ? true : false;
-	const qboolean wrath_delayed_explode = SV_Gibs_IsDelayedExplodeSelf (self_ed, caller, mdl, cls);
+	const qboolean wrath_delayed_explode = SV_Gibs_IsDelayedExplodeSelf (self_ed, caller, mdl, classname);
 	if (!recent_kill_gib && !wrath_delayed_explode)
 		return;
 
@@ -1214,7 +1217,7 @@ static void SV_Gibs_TryPreGibDismember (edict_t *self_ed, dfunction_t *caller, q
 		SV_Gibs_FillDelayedExplodeImpulse (self_ed, &imp);
 	imp.allow_gib = 1;
 	imp.dismember_zone = QR_DISMEMBER_FULL;
-	SV_Ragdoll_TryHandleDismember (self_ed, mdl, cls, &imp);
+	SV_Ragdoll_TryHandleDismember (self_ed, mdl, classname, &imp);
 }
 
 static void SV_Gibs_TryDropWeaponOnThrowHead (edict_t *self_ed)
@@ -1227,13 +1230,13 @@ static void SV_Gibs_TryDropWeaponOnThrowHead (edict_t *self_ed)
 		return;
 
 	const char *mdl = SV_Ragdoll_PrString (self_ed->v.model);
-	const char *cls = SV_Ragdoll_PrString (self_ed->v.classname);
+	const char *classname = SV_Ragdoll_PrString (self_ed->v.classname);
 	qmodel_t   *mod = SV_ModelForIndex ((int)self_ed->v.modelindex);
-	if (SV_Ragdoll_IsBossEntity (self_ed, mdl, cls) || mod == NULL)
+	if (SV_Ragdoll_IsBossEntity (self_ed, mdl, classname) || mod == NULL)
 		return;
 
 	qr_ragdoll_impulse_t imp = SV_Ragdoll_CollectRecentImpulse (self_ed);
-	if (self_ed->v.health <= 0.0f && SV_Ragdoll_IsDelayedExplodeMonster (mdl, cls))
+	if (self_ed->v.health <= 0.0f && SV_Ragdoll_IsDelayedExplodeMonster (mdl, classname))
 		SV_Gibs_FillDelayedExplodeImpulse (self_ed, &imp);
 	QR_Physics_RecordServerWeaponDrop (NUM_FOR_EDICT (self_ed), mod, (int)self_ed->v.frame,
 	                                   (int)self_ed->v.skin, self_ed->v.origin, self_ed->v.angles, &imp);
@@ -1285,8 +1288,8 @@ static int SV_Gibs_AccumulateVolleyHits (const vec3_t eye, int *out_target_ent, 
 	for (int k = 0; k < sv_corpse_volley.count; k++)
 	{
 		int   r_ent = -1;
-		float r_pos[3] = {0.0f, 0.0f, 0.0f};
-		if (!QR_PhysicsCore_RaycastRagdolls (eye, sv_corpse_volley.end_pos[k], &r_ent, r_pos))
+		float hit_pos[3] = {0.0f, 0.0f, 0.0f};
+		if (!QR_PhysicsCore_RaycastRagdolls (eye, sv_corpse_volley.end_pos[k], &r_ent, hit_pos))
 			continue;
 		if (target_ent < 0)
 			target_ent = r_ent;
@@ -1295,7 +1298,7 @@ static int SV_Gibs_AccumulateVolleyHits (const vec3_t eye, int *out_target_ent, 
 			const float w = fmaxf (sv_corpse_volley.dmg[k], 1.0f);
 			*out_hit_dmg_sum += w;
 			for (int a = 0; a < 3; a++)
-				out_hit_pos_sum[a] += r_pos[a] * w;
+				out_hit_pos_sum[a] += hit_pos[a] * w;
 			hit_cnt++;
 		}
 	}
@@ -1908,7 +1911,7 @@ typedef enum
 
 static const dfunction_t *SV_Gibs_GetValidQcFunc (func_t fn)
 {
-	return (fn > 0 && fn < qcvm->progs->numfunctions) ? &qcvm->functions[fn] : NULL;
+	return (fn > 0u && fn < (func_t)qcvm->progs->numfunctions) ? &qcvm->functions[fn] : NULL;
 }
 
 static int SV_Gibs_IsGibModelOrEffect (const edict_t *ent, const char *mdl)
@@ -1919,7 +1922,7 @@ static int SV_Gibs_IsGibModelOrEffect (const edict_t *ent, const char *mdl)
 	       !q_strncasecmp (mdl, "progs/zom_gib", 13);
 }
 
-static int SV_Gibs_IsGrenadeProjectile (const edict_t *ent, const char *cls, const char *mdl)
+static int SV_Gibs_IsGrenadeProjectile (const edict_t *ent, const char *classname, const char *mdl)
 {
 	const dfunction_t *touch_fn = SV_Gibs_GetValidQcFunc (ent->v.touch);
 	const dfunction_t *think_fn = SV_Gibs_GetValidQcFunc (ent->v.think);
@@ -1927,31 +1930,32 @@ static int SV_Gibs_IsGrenadeProjectile (const edict_t *ent, const char *cls, con
 	if ((touch_fn != NULL && sv_gib_fn_grenade_touch != NULL && touch_fn == sv_gib_fn_grenade_touch) ||
 	    (think_fn != NULL && sv_gib_fn_grenade_explode != NULL && think_fn == sv_gib_fn_grenade_explode))
 		return 1;
-	return SV_Ragdoll_StrContainsCI (cls, "grenade") || SV_Ragdoll_StrContainsCI (mdl, "grenade") ||
-	       SV_Ragdoll_StrContainsCI (cls, "prox");
+	return SV_Ragdoll_StrContainsCI (classname, "grenade") || SV_Ragdoll_StrContainsCI (mdl, "grenade") ||
+	       SV_Ragdoll_StrContainsCI (classname, "prox");
 }
 
-static int SV_Gibs_IsPlayerNailClass (const char *cls, const char *mdl)
+static int SV_Gibs_IsPlayerNailClass (const char *classname, const char *mdl)
 {
-	const int looks_nail = SV_Ragdoll_StrContainsCI (cls, "spike") || SV_Ragdoll_StrContainsCI (cls, "nail") ||
+	const int looks_nail = SV_Ragdoll_StrContainsCI (classname, "spike") ||
+	                       SV_Ragdoll_StrContainsCI (classname, "nail") ||
 	                       SV_Ragdoll_StrContainsCI (mdl, "spike");
 	if (!looks_nail)
 		return 0;
-	if (SV_Ragdoll_StrContainsCI (cls, "wiz") || SV_Ragdoll_StrContainsCI (mdl, "w_spike"))
+	if (SV_Ragdoll_StrContainsCI (classname, "wiz") || SV_Ragdoll_StrContainsCI (mdl, "w_spike"))
 		return 0;
-	if (SV_Ragdoll_StrContainsCI (cls, "knight") || SV_Ragdoll_StrContainsCI (mdl, "k_spike") ||
+	if (SV_Ragdoll_StrContainsCI (classname, "knight") || SV_Ragdoll_StrContainsCI (mdl, "k_spike") ||
 	    SV_Ragdoll_StrContainsCI (mdl, "v_spike"))
 		return 0;
 	return 1;
 }
 
-static int SV_Gibs_IsRocketClass (const char *cls, const char *mdl)
+static int SV_Gibs_IsRocketClass (const char *classname, const char *mdl)
 {
-	if (SV_Ragdoll_StrContainsCI (cls, "rocket") || SV_Ragdoll_StrContainsCI (cls, "missile") ||
+	if (SV_Ragdoll_StrContainsCI (classname, "rocket") || SV_Ragdoll_StrContainsCI (classname, "missile") ||
 	    SV_Ragdoll_StrContainsCI (mdl, "missile") || SV_Ragdoll_StrContainsCI (mdl, "rocket"))
 		return 1;
 	return SV_Ragdoll_StrContainsCI (mdl, "lavaball") || SV_Ragdoll_StrContainsCI (mdl, "v_spike") ||
-	       SV_Ragdoll_StrContainsCI (cls, "shaleb");
+	       SV_Ragdoll_StrContainsCI (classname, "shaleb");
 }
 
 static sv_proj_kind_t SV_Gibs_ClassifyProjectile (const edict_t *ent)
@@ -1960,27 +1964,27 @@ static sv_proj_kind_t SV_Gibs_ClassifyProjectile (const edict_t *ent)
 	if (mt != MOVETYPE_FLYMISSILE && mt != MOVETYPE_FLY && mt != MOVETYPE_BOUNCE && mt != MOVETYPE_TOSS)
 		return SV_PROJ_NONE;
 
-	const char *cls = SV_Ragdoll_PrString (ent->v.classname);
+	const char *classname = SV_Ragdoll_PrString (ent->v.classname);
 	const char *mdl = SV_Ragdoll_PrString (ent->v.model);
 	if (SV_Gibs_IsGibModelOrEffect (ent, mdl))
 		return SV_PROJ_NONE;
 
-	if (SV_Gibs_IsGrenadeProjectile (ent, cls, mdl))
+	if (SV_Gibs_IsGrenadeProjectile (ent, classname, mdl))
 		return SV_PROJ_GRENADE;
 	if (mt != MOVETYPE_FLYMISSILE && mt != MOVETYPE_FLY)
 		return SV_PROJ_NONE;
-	if (SV_Ragdoll_StrContainsCI (cls, "s_spike") || SV_Ragdoll_StrContainsCI (mdl, "s_spike"))
+	if (SV_Ragdoll_StrContainsCI (classname, "s_spike") || SV_Ragdoll_StrContainsCI (mdl, "s_spike"))
 		return SV_PROJ_SUPER_NAIL;
-	if (SV_Gibs_IsPlayerNailClass (cls, mdl))
+	if (SV_Gibs_IsPlayerNailClass (classname, mdl))
 		return SV_PROJ_NAIL;
-	if (SV_Gibs_IsRocketClass (cls, mdl))
+	if (SV_Gibs_IsRocketClass (classname, mdl))
 		return SV_PROJ_ROCKET;
 	return SV_PROJ_OTHER;
 }
 
 static int SV_Gibs_TryDetonateGrenadeThink (edict_t *ent)
 {
-	if (ent->v.think <= 0 || ent->v.think >= qcvm->progs->numfunctions)
+	if (ent->v.think == 0u || ent->v.think >= (func_t)qcvm->progs->numfunctions)
 		return 0;
 
 	dfunction_t *think_fn = &qcvm->functions[ent->v.think];
@@ -2057,8 +2061,11 @@ static void SV_Gibs_HandleGrenadeRagdollHit (edict_t *ent, edict_t *owner, const
 		return;
 	}
 
-	vec3_t ray_end;
-	VectorMA (hit->hit_pos, 24.0f, hit->flight_dir, ray_end);
+	vec3_t ray_end = {
+		hit->hit_pos[0] + 24.0f * hit->flight_dir[0],
+		hit->hit_pos[1] + 24.0f * hit->flight_dir[1],
+		hit->hit_pos[2] + 24.0f * hit->flight_dir[2],
+	};
 	const int has_quad = SV_Ragdoll_HasQuadDamage (owner);
 	const qr_physics_direct_ray_desc_t rdesc = {
 		.start_qu = {start[0], start[1], start[2]},
@@ -2106,8 +2113,11 @@ static void SV_Gibs_HandleNailOrOtherRagdollHit (edict_t *ent, sv_proj_kind_t ki
 	seed ^= (uint32_t)(qcvm->time * 1000.0) * 2891336453u;
 	seed ^= (uint32_t)(int)lrintf (hit->hit_pos[0] * 13.0f) * 277803737u;
 
-	vec3_t ray_end;
-	VectorMA (hit->hit_pos, 24.0f, hit->flight_dir, ray_end);
+	vec3_t ray_end = {
+		hit->hit_pos[0] + 24.0f * hit->flight_dir[0],
+		hit->hit_pos[1] + 24.0f * hit->flight_dir[1],
+		hit->hit_pos[2] + 24.0f * hit->flight_dir[2],
+	};
 
 	const qr_physics_direct_ray_desc_t rdesc = {
 		.start_qu = {start[0], start[1], start[2]},
