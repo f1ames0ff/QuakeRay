@@ -92,12 +92,20 @@ static qboolean RT_Effects_StaticWallNormal (uint64_t id, const vec3_t origin, v
 	return DotProduct (out, out) > 0.0001f;
 }
 
+static void RT_Effects_ClearNormals (void)
+{
+	const rt_fx_normal_t empty = {0};
+
+	for (int i = 0; i < RT_FX_NORMAL_CACHE; i++)
+		rt_fx_normals[i] = empty;
+}
+
 static void RT_Effects_Reload_f (void)
 {
 	RT_CustomLights_ChangeMap (rt_effects_map);
 	RTFX_Reset ();
 	RTFX_RefreshClusters ();
-	memset (rt_fx_normals, 0, sizeof (rt_fx_normals));
+	RT_Effects_ClearNormals ();
 	Con_Printf ("qray.lights.yaml effects reloaded\n");
 }
 
@@ -143,7 +151,7 @@ void RT_Effects_Shutdown (void)
 void RT_Effects_NewMap (const char *mapname)
 {
 	q_strlcpy (rt_effects_map, mapname ? mapname : "", sizeof (rt_effects_map));
-	memset (rt_fx_normals, 0, sizeof (rt_fx_normals));
+	RT_Effects_ClearNormals ();
 	rt_effects_last_time = -1.0;
 	// Do NOT wipe loaded level effects here: RT_CustomLights_ChangeMap already parsed
 	// `<level>: effects:` from qray.lights.yaml earlier in R_NewMap. Only reset live
@@ -187,7 +195,8 @@ static void RT_Effects_FillObservation (const entity_t *e, rtfx_observation_t *o
 	const uint64_t         id = RT_GetSpriteModelUniqueId (RT_GetEntityUniqueId (e));
 	const double           server_dt = cl.mtime[0] - cl.mtime[1];
 
-	memset (o, 0, sizeof (*o));
+	const rtfx_observation_t empty = {0};
+	*o = empty;
 	o->asset = e->model->name;
 	o->instance_id = id;
 	o->alpha = ENTALPHA_DECODE (e->alpha);
@@ -225,12 +234,46 @@ static void RT_Effects_FillObservation (const entity_t *e, rtfx_observation_t *o
 	}
 }
 
+static float RT_Effects_ComputeDt (void)
+{
+	double dt = 0.0;
+
+	if (rt_effects_last_time >= 0.0)
+		dt = cl.time - rt_effects_last_time;
+	rt_effects_last_time = cl.time;
+	if (dt < 0.0 || dt > 0.25)
+		dt = 0.0;
+	return (float)dt;
+}
+
+static size_t RT_Effects_CollectObservations (void)
+{
+	size_t count = 0;
+
+	if (!r_drawentities.value)
+		return 0;
+
+	for (int i = 0; i < cl_numvisedicts && count < RT_FX_MAX_OBSERVATIONS; i++)
+	{
+		const entity_t *e = cl_visedicts[i];
+
+		if (e == NULL || e->model == NULL || e->model->type != mod_sprite || ENTALPHA_DECODE (e->alpha) <= 0.0f)
+			continue;
+
+		const uint64_t id = RT_GetSpriteModelUniqueId (RT_GetEntityUniqueId (e));
+		if (!RTFX_NeedsObservation (e->model->name, id, e->origin))
+			continue;
+
+		RT_Effects_FillObservation (e, &rt_fx_obs[count++]);
+	}
+
+	return count;
+}
+
 void RT_Effects_UploadFrame (void)
 {
 	const qboolean enabled = CVAR_TO_BOOL (rt_sprite_effects) && vulkan_globals.instance != NULL;
 	const qboolean frozen = RT_Effects_Frozen ();
-	double         dt = 0.0;
-	int            count = 0;
 
 	if (!enabled)
 	{
@@ -252,28 +295,8 @@ void RT_Effects_UploadFrame (void)
 		return;
 	}
 
-	if (rt_effects_last_time >= 0.0)
-		dt = cl.time - rt_effects_last_time;
-	rt_effects_last_time = cl.time;
-	if (dt < 0.0 || dt > 0.25)
-		dt = 0.0;
+	const float  dt = RT_Effects_ComputeDt ();
+	const size_t count = RT_Effects_CollectObservations ();
 
-	if (r_drawentities.value)
-	{
-		for (int i = 0; i < cl_numvisedicts && count < RT_FX_MAX_OBSERVATIONS; i++)
-		{
-			const entity_t *e = cl_visedicts[i];
-
-			if (e == NULL || e->model == NULL || e->model->type != mod_sprite || ENTALPHA_DECODE (e->alpha) <= 0.0f)
-				continue;
-
-			const uint64_t id = RT_GetSpriteModelUniqueId (RT_GetEntityUniqueId (e));
-			if (!RTFX_NeedsObservation (e->model->name, id, e->origin))
-				continue;
-
-			RT_Effects_FillObservation (e, &rt_fx_obs[count++]);
-		}
-	}
-
-	RTFX_Frame (vulkan_globals.instance, cl.time, (float)dt, frozen, r_origin, rt_fx_obs, (size_t)count);
+	RTFX_Frame (vulkan_globals.instance, cl.time, dt, frozen, r_origin, rt_fx_obs, count);
 }
