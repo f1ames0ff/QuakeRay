@@ -102,10 +102,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ad-dir", default="", help="Source Arcane Dimensions directory")
     parser.add_argument("--ad-saves-dir", default="", help="Source directory containing canonical AD .sav files")
     parser.add_argument("--tag", default="", help="Output prefix tag (writes perf-<tag>-<mode>.log)")
+    parser.add_argument("--workers", type=int, default=0, help="Worker thread count override (0 = engine default)")
     parser.add_argument("--no-sound", action="store_true")
     args = parser.parse_args(argv)
-    if args.seconds < 1 or args.warmup < 0:
-        parser.error("--seconds must be >= 1 and --warmup >= 0")
+    if args.seconds < 1 or args.warmup < 0 or args.workers < 0:
+        parser.error("--seconds must be >= 1, --warmup >= 0, and --workers >= 0")
     return args
 
 
@@ -239,6 +240,8 @@ def run_place(args: argparse.Namespace) -> list[Path]:
                             "+exec",
                             f"qr_perf_{mode}.cfg",
                         ]
+                        if getattr(args, "workers", 0) > 0:
+                            cmd.extend(["-workers", str(args.workers)])
                         if args.no_sound:
                             cmd.append("-nosound")
 

@@ -303,6 +303,16 @@ Every milestone handoff must include MCP source/evidence identities, the changed
 boundaries, exact tests/captures, measured deltas and remaining gaps. Keep the milestone open until
 its completion evidence exists; do not mark it done merely because tasks were added.
 
+### Stage 2 Validation & M5/M6 Status (2026-12-11)
+
+- **Targeted ThreadSanitizer (`-fsanitize=thread`):** Clean `0`-race, `0`-deadlock runs across `task_runtime_tests` (3x), `prof_window_tests` (3x), `render_ownership_tests`, and `rt_alias_instancing_tests`.
+- **Automated live M5 suite ([`tests/perf/multithreading_stress.py`](../tests/perf/multithreading_stress.py)):**
+  - Worker-count matrix (`-workers 1, 2, 4, 8, 16, 32`) with live `rt_stats 0 -> 3 -> 0` and `rt_end_task_delay_ms 30 -> 0`: `6/6 PASS`.
+  - Transition storms: `20` map/save/restart/disconnect/menu cycles in `id1` (`32w`), `20` cycles in `ad` (`32w`), and `4` cycles with `-workers 2` + `rt_end_task_delay_ms 15`: `PASS`, zero stall/watchdog/Vulkan validation errors.
+  - Visual & scene-submission equivalence (`-workers 1` vs `-workers 32`, `ad` `qr_fuma_start`, `1280x720`, `host_framerate 0.0166667`): both standard textured (`rt_no_textures 0`) and isolated gray lighting (`rt_no_textures 1`) matched across static and motion frames (`mae_rgb = 3.82–5.23 / 255`, `mean_luma_diff <= 2.56`, `calls_lights = 2.0`, `calls_geometry = 590.5 vs 575.0` textured / `578.5 vs 560.5` gray). Menu UI-only capture (`tests/perf/run_menu.py --smoke`) also passed cleanly (`ProcessExitCode = 0`).
+  - Both [`tests/perf/run_place.py`](../tests/perf/run_place.py) and [`tests/perf/run_stress.py`](../tests/perf/run_stress.py) accept `--workers N` for worker-count scaling A/B runs.
+- **M6 backend recording scope (`M2.4` deferred):** Clean Release 4K captures (`PERFORMANCE.md`) measure `cpu.qrDrawFrame_ms = 2.42–4.92 ms` while `gpu.frame_ms = 13.28–21.87 ms` (`cpu.draw.frame_fence_wait_ms = 7.32–16.35 ms`), confirming 4K frames are GPU-bound rather than backend-recording bound. Parallel NVRHI command-list recording (`M2.4`) remains deferred to a separate stage unless future GPU reductions expose recording overhead.
+
 ## Known limitations
 
 - The serial fork is retired (2026-10-14): the engine always runs the multithreaded frame, and
