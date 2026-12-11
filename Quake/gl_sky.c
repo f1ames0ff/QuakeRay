@@ -1022,6 +1022,29 @@ static void Sky_FlushPolyBatch (cb_context_t *cbx, float color[3])
 	QrResult r = qrUploadGeometry (vulkan_globals.instance, &info);
 	QR_CHECK (r);
 
+	// Mirror world sky polygons into the raster overlay depth buffer so overlays behind sky
+	// cannot bleed through pixels where RT primary rays report far-plane depth (1.0) for FSR/DLSS.
+	QrRasterizedGeometryUploadInfo depth_info = {
+		.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
+		.vertexCount = (uint32_t)cbx->batch_verts_count,
+		.pVertices = cbx->batch_verts,
+		.indexCount = (uint32_t)cbx->batch_indices_count,
+		.pIndices = cbx->batch_indices,
+		.transform = tr,
+		.color = {{1.0f, 1.0f, 1.0f, 1.0f}},
+		.texCoordScale = {1.0f, 1.0f},
+		.texCoordOffset = {0.0f, 0.0f},
+		.material = QR_NO_MATERIAL,
+		.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
+		                 QR_RASTERIZED_GEOMETRY_STATE_DEPTH_WRITE |
+		                 QR_RASTERIZED_GEOMETRY_STATE_DEPTH_ONLY,
+		.blendFuncSrc = 0,
+		.blendFuncDst = 0,
+	};
+
+	r = qrUploadRasterizedGeometry (vulkan_globals.instance, &depth_info, NULL, NULL);
+	QR_CHECK (r);
+
 	if (RT_Bench_Active () && info.geomType == QR_GEOMETRY_TYPE_DYNAMIC)
 	{
 		RT_Bench_AddChurn (RT_CHURN_SKY_BATCHES, 1u);
