@@ -179,6 +179,34 @@ static QrGeometryUploadFlags RT_PolyDecalUploadFlag (qboolean is_sky)
 	return is_sky ? 0u : QR_GEOMETRY_UPLOAD_RECEIVE_DECALS_BIT;
 }
 
+static void RT_UploadSkyDepthOccluder (
+	const QrVertex *vertices, uint32_t vertex_count,
+	const uint32_t *indices, uint32_t index_count, const QrTransform *transform)
+{
+	QrRasterizedGeometryUploadInfo depth_info = {
+		.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
+		.vertexCount = vertex_count,
+		.pVertices = vertices,
+		.indexCount = index_count,
+		.pIndices = indices,
+		.transform = *transform,
+		.color = {{1.0f, 1.0f, 1.0f, 1.0f}},
+		.texCoordScale = {1.0f, 1.0f},
+		.texCoordOffset = {0.0f, 0.0f},
+		.material = QR_NO_MATERIAL,
+		.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
+		                 QR_RASTERIZED_GEOMETRY_STATE_DEPTH_WRITE |
+		                 QR_RASTERIZED_GEOMETRY_STATE_DEPTH_ONLY,
+		.blendFuncSrc = 0,
+		.blendFuncDst = 0,
+	};
+
+	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_SKY);
+	QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &depth_info, NULL, NULL);
+	qrUploadLanePop (vulkan_globals.instance);
+	QR_CHECK (r);
+}
+
 /*
 ================
 DrawGLPoly
@@ -261,6 +289,9 @@ void DrawGLPoly (
 	}
 	else
 	{
+		const uint32_t  index_count = (uint32_t)RT_GetFanIndexCount (numverts);
+		const uint32_t *indices = RT_GetFanIndices (numverts);
+
 		QrGeometryUploadInfo info = {
 			.uniqueID = uniqueid,
 			.flags = QR_GEOMETRY_UPLOAD_GENERATE_NORMALS_BIT |
@@ -271,8 +302,8 @@ void DrawGLPoly (
 			.visibilityType = is_sky ? QR_GEOMETRY_VISIBILITY_TYPE_SKY : QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
 			.vertexCount = numverts,
 			.pVertices = vertices,
-			.indexCount = RT_GetFanIndexCount (numverts),
-			.pIndices = RT_GetFanIndices (numverts),
+			.indexCount = index_count,
+			.pIndices = indices,
 			.layerColors = {{color[0], color[1], color[2], alpha}},
 			.layerBlendingTypes = {QR_GEOMETRY_MATERIAL_BLEND_TYPE_OPAQUE},
 			.texCoordScale = {tex ? tex->rtuvscale[0] : 1.0f, tex ? tex->rtuvscale[1] : 1.0f},
@@ -290,6 +321,11 @@ void DrawGLPoly (
 		QrResult r = qrUploadGeometry (vulkan_globals.instance, &info);
 		qrUploadLanePop (vulkan_globals.instance);
 		QR_CHECK (r);
+
+		if (is_sky && index_count > 0u && indices != NULL)
+		{
+			RT_UploadSkyDepthOccluder (vertices, (uint32_t)numverts, indices, index_count, transform);
+		}
 	}
 }
 
