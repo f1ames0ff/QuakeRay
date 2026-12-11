@@ -25,6 +25,7 @@
 #include "rt_material.h"
 #include "rt_lights.h"
 #include "rt_light_volume_local.h"
+#include "rt_effects_bridge.h"
 #include "rt_pkz.h"
 
 #include <yaml.h>
@@ -1604,10 +1605,13 @@ static qboolean rt_custom_load_text(const char *text, int len, const char *level
         return false;
 
     RT_CustomLightsParse(text, len, level);
-    return (rt_custom_light_count > 0 || rt_custom_fog.has_fog || rt_sky_parsed_count > 0 ||
-            RT_LightVolumeLocalHasSavedBlock())
-               ? true
-               : false;
+    {
+        const qboolean has_fx = RTFX_LoadLevelLightsYaml(text, (size_t)len, level) != 0;
+        return (rt_custom_light_count > 0 || rt_custom_fog.has_fog || rt_sky_parsed_count > 0 ||
+                RT_LightVolumeLocalHasSavedBlock() || has_fx)
+                   ? true
+                   : false;
+    }
 }
 
 static qboolean rt_custom_load_stream(FILE *f, const char *level)
@@ -1704,6 +1708,7 @@ void RT_CustomLights_ChangeMap(const char *mapname)
     rt_custom_fog_applied = false;
     rt_sky_parsed_count = 0;
     RT_LightVolumeLocalReset();
+    RTFX_ClearLevel();
 
     if (!mapname || !mapname[0] || (!com_gamedir[0] && !com_searchpaths))
     {

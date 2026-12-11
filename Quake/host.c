@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "tasks.h"
 #include "rt_weapon_fx.h"
 #include "qr_physics.h"
+#include "rt_effects.h"
 #include <setjmp.h>
 
 /*
@@ -1260,6 +1261,7 @@ void Host_Shutdown (void)
 		GL_SynchronizeEndRenderingTask ();
 
 	QR_Physics_Shutdown ();
+	RT_Effects_Shutdown ();
 
 	Host_WriteConfiguration ();
 

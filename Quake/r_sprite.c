@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "gl_heap.h"
 #include "rt_lights.h"
 #include "rt_phase12_helpers.h"
+#include "rt_effects.h"
 
 extern cvar_t rt_model_metal, rt_model_rough;
 extern cvar_t rt_dlight_intensity, rt_dlight_radius;
@@ -396,23 +397,17 @@ static void R_UploadSpriteRasterized (const gltexture_t *tx, qboolean is_decal, 
 	QR_CHECK (r);
 }
 
-void R_DrawSpriteModel (cb_context_t *cbx, entity_t *e, int entuniqueid)
+static qboolean R_HandleSpriteEffectsAndLight (const entity_t *e, int entuniqueid, const gltexture_t *tx, const QrVertex vertices[4])
 {
-	msprite_t      *psprite = (msprite_t *)e->model->extradata;
-	mspriteframe_t *frame = R_GetSpriteFrame (e);
-	gltexture_t    *tx = frame->gltexture;
-
-    QrVertex vertices[4] = {0};
-	R_CreateSpriteVertices (e, frame, vertices);
-
-	const qboolean is_decal = psprite->type == SPR_ORIENTED;
-	const qboolean is_rasterized = !(tx && (tx->rtglass || tx->rtwater));
+	qboolean keep_light = false;
+	const qboolean replaced = RT_Effects_ShouldHideSprite (e, entuniqueid, &keep_light);
+	if (replaced && !keep_light)
+		return true;
 
 	if (tx && tx->rthaslightcolor && tx->rtislight && RT_AllowFakeLights ())
 	{
-		rt_emitter_light_t light;
+		rt_emitter_light_t light = {0};
 
-		memset (&light, 0, sizeof (light));
 		light.name = tx->name;
 		light.uniqueID = RT_GetSpriteModelUniqueId (entuniqueid);
 		light.kind = RT_LIGHT_KIND_MATERIAL;
@@ -432,6 +427,27 @@ void R_DrawSpriteModel (cb_context_t *cbx, entity_t *e, int entuniqueid)
 
 		RT_LIGHT_Emit (&light);
 	}
+
+	return replaced;
+}
+
+void R_DrawSpriteModel (cb_context_t *cbx, entity_t *e, int entuniqueid)
+{
+	msprite_t      *psprite = (msprite_t *)e->model->extradata;
+	mspriteframe_t *frame = R_GetSpriteFrame (e);
+	gltexture_t    *tx = frame->gltexture;
+
+    QrVertex vertices[4] = {0};
+	R_CreateSpriteVertices (e, frame, vertices);
+
+	const qboolean is_decal = psprite->type == SPR_ORIENTED;
+	const qboolean is_rasterized = !(tx && (tx->rtglass || tx->rtwater));
+
+	// Level effects (`<level>: effects:` in qray.lights.yaml) can replace this sprite by
+	// volumetric smoke and GPU particles (rt_effects.c): the quad is skipped, and its
+	// material light stays unless `keep_sprite_light: false`.
+	if (R_HandleSpriteEffectsAndLight (e, entuniqueid, tx, vertices))
+		return;
 
 	if (is_rasterized)
 	{
