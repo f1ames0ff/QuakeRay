@@ -682,6 +682,10 @@ not reinitialize anything.
 */
 void Host_ClearMemory (void)
 {
+	assert (!Tasks_IsWorker ());
+	Host_SynchronizePostDrawTasks ();
+	GL_SynchronizeEndRenderingTask ();
+
 	if (cl.qcvm.extfuncs.CSQC_Shutdown)
 	{
 		PR_SwitchQCVM (&cl.qcvm);
@@ -945,6 +949,41 @@ static void Host_BenchCommitDetail (const host_bench_marks_t *m, double pass3)
 	RT_Bench_RecordHostDetail (detail_ms);
 }
 
+static task_handle_t host_post_particles_task = INVALID_TASK_HANDLE;
+static task_handle_t host_post_fx_task = INVALID_TASK_HANDLE;
+
+static void Host_PostParticlesTask (void *unused)
+{
+	(void)unused;
+	const double prof = RT_Prof_Begin ();
+	CL_RunParticles (); // johnfitz -- seperated from rendering
+	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof);
+}
+
+static void Host_PostWeaponAndSmokeTask (void *unused)
+{
+	(void)unused;
+	const double prof = RT_Prof_Begin ();
+	RT_WeaponFX_Update ();
+	R_SmokeUpdate ();
+	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof);
+}
+
+void Host_SynchronizePostDrawTasks (void)
+{
+	if (host_post_particles_task != INVALID_TASK_HANDLE)
+	{
+		Task_Join (host_post_particles_task, SDL_MUTEX_MAXWAIT);
+		host_post_particles_task = INVALID_TASK_HANDLE;
+	}
+
+	if (host_post_fx_task != INVALID_TASK_HANDLE)
+	{
+		Task_Join (host_post_fx_task, SDL_MUTEX_MAXWAIT);
+		host_post_fx_task = INVALID_TASK_HANDLE;
+	}
+}
+
 void _Host_Frame (double time)
 {
 	static double accumtime = 0;
@@ -954,7 +993,10 @@ void _Host_Frame (double time)
 	double        pass1, pass2, pass3;
 
 	if (setjmp (host_abortserver))
+	{
+		Host_SynchronizePostDrawTasks ();
 		return; // something bad happened, or the server disconnected
+	}
 
 	// keep the random time dependent
 	COM_Rand ();
@@ -1054,11 +1096,18 @@ void _Host_Frame (double time)
 	SCR_UpdateScreen (false);
 	const double t_after_scr = Host_BenchMark ();
 
-	double prof_particles = RT_Prof_Begin ();
-	CL_RunParticles (); // johnfitz -- seperated from rendering
-	RT_WeaponFX_Update ();
-	R_SmokeUpdate ();
-	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof_particles);
+	if (Tasks_NumWorkers () > 1)
+	{
+		host_post_particles_task = Task_AllocateAndAssignFunc (Host_PostParticlesTask, NULL, 0);
+		host_post_fx_task = Task_AllocateAndAssignFunc (Host_PostWeaponAndSmokeTask, NULL, 0);
+		task_handle_t post_tasks[2] = {host_post_particles_task, host_post_fx_task};
+		Tasks_Submit (2, post_tasks);
+	}
+	else
+	{
+		Host_PostParticlesTask (NULL);
+		Host_PostWeaponAndSmokeTask (NULL);
+	}
 
 	time2 = Sys_DoubleTime ();
 
@@ -1073,6 +1122,8 @@ void _Host_Frame (double time)
 		S_Update (vec3_origin, vec3_origin, vec3_origin, vec3_origin);
 
 	CDAudio_Update ();
+
+	Host_SynchronizePostDrawTasks ();
 
 	pass1 = (time1 - time3) * 1000;
 	const double frame_start_t = time3;
@@ -1256,7 +1307,8 @@ void Host_Shutdown (void)
 	// keep Con_Printf from trying to update the screen
 	scr_disabled_for_loading = true;
 
-	// drain any in-flight render task before tearing down ImGui/GPU state
+	// drain any in-flight render or post-draw tasks before tearing down ImGui/GPU state
+	Host_SynchronizePostDrawTasks ();
 	if (!isDedicated && cls.state != ca_dedicated)
 		GL_SynchronizeEndRenderingTask ();
 
@@ -1282,4 +1334,6 @@ void Host_Shutdown (void)
 	LOG_Close ();
 
 	LOC_Shutdown ();
+
+	Tasks_Shutdown ();
 }

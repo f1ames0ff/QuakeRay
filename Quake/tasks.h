@@ -26,22 +26,36 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define INVALID_TASK_HANDLE UINT64_MAX
+#define MAX_TASK_WORKERS    32
 
 typedef uint64_t task_handle_t;
 typedef void (*task_func_t) (void *);
 typedef void (*task_indexed_func_t) (int, void *);
 
 void          Tasks_Init (void);
+void          Tasks_InitWithWorkerCount (int requested_workers);
+void          Tasks_Shutdown (void);
 int           Tasks_NumWorkers (void);
 qboolean      Tasks_IsWorker (void);
+int           Tasks_WorkerIndex (void);
 task_handle_t Task_Allocate (void);
+void          Task_SetDebugName (task_handle_t handle, const char *name);
 void          Task_AssignFunc (task_handle_t handle, task_func_t func, void *payload, size_t payload_size);
 void          Task_AssignIndexedFunc (task_handle_t handle, task_indexed_func_t func, uint32_t limit, void *payload, size_t payload_size);
 void          Task_Submit (task_handle_t handle);
 void          Tasks_Submit (int num_handles, task_handle_t *handles);
 void          Task_AddDependency (task_handle_t before, task_handle_t after);
 qboolean      Task_Join (task_handle_t handle, uint32_t timeout);
+void          Tasks_DumpStallDiagnostics (task_handle_t waited_handle);
+void          Tasks_SetWatchdogTimeoutMs (uint32_t timeout_ms);
+#ifdef QR_TASKS_TEST_HOOKS
+void          Tasks_SeedEpochForTesting (uint64_t epoch);
+#endif
 
 static inline task_handle_t Task_AllocateAndAssignFunc (task_func_t func, void *payload, size_t payload_size)
 {
@@ -72,5 +86,9 @@ static inline task_handle_t Task_AllocateAssignIndexedFuncAndSubmit (task_indexe
 	Task_Submit (handle);
 	return handle;
 }
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

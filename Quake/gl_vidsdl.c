@@ -995,7 +995,11 @@ void RT_CritPath_EndBranch (int branch)
 	if (!rt_bench_active || branch < 0 || branch >= RT_CRITPATH_BRANCH_COUNT)
 		return;
 
-	rt_critpath_branch_end[branch] = Sys_DoubleTime ();
+	const double now = Sys_DoubleTime ();
+	RT_Prof_Lock ();
+	if (now > rt_critpath_branch_end[branch])
+		rt_critpath_branch_end[branch] = now;
+	RT_Prof_Unlock ();
 }
 
 void RT_CritPath_EndViewModel (void)
@@ -4319,6 +4323,20 @@ static void GL_InitInstance (void)
 		vulkan_globals.secondary_cb_contexts[i].batch_verts_count = 0;
 		vulkan_globals.secondary_cb_contexts[i].batch_indices_count = 0;
 	}
+
+	int num_workers = Tasks_NumWorkers ();
+	if (num_workers < 1)
+		num_workers = 1;
+	if (num_workers > MAX_TASK_WORKERS)
+		num_workers = MAX_TASK_WORKERS;
+	vulkan_globals.num_worker_cb_contexts = num_workers;
+	for (int i = 0; i < num_workers; i++)
+	{
+		vulkan_globals.worker_cb_contexts[i].batch_indices = Mem_Alloc (sizeof (uint32_t) * MAX_BATCH_INDICES);
+		vulkan_globals.worker_cb_contexts[i].batch_verts = Mem_Alloc (sizeof (QrVertex) * MAX_BATCH_VERTS);
+		vulkan_globals.worker_cb_contexts[i].batch_verts_count = 0;
+		vulkan_globals.worker_cb_contexts[i].batch_indices_count = 0;
+	}
 }
 
 static atomic_uint32_t vid_vsync_fallback_pending;
@@ -4375,6 +4393,16 @@ void GL_BeginRenderingTask (void *data)
 	{
 		cb_context_t *cbx = &vulkan_globals.secondary_cb_contexts[cbx_index];
 		cbx->current_canvas = CANVAS_INVALID;
+
+		GL_SetCanvas (cbx, CANVAS_NONE);
+	}
+
+	for (int worker_index = 0; worker_index < vulkan_globals.num_worker_cb_contexts; ++worker_index)
+	{
+		cb_context_t *cbx = &vulkan_globals.worker_cb_contexts[worker_index];
+		cbx->current_canvas = CANVAS_INVALID;
+		cbx->batch_verts_count = 0;
+		cbx->batch_indices_count = 0;
 
 		GL_SetCanvas (cbx, CANVAS_NONE);
 	}
@@ -5759,6 +5787,14 @@ void VID_Shutdown (void)
 				Mem_Free (vulkan_globals.secondary_cb_contexts[i].batch_indices);
 				Mem_Free (vulkan_globals.secondary_cb_contexts[i].batch_verts);
 			}
+			for (int i = 0; i < vulkan_globals.num_worker_cb_contexts; i++)
+			{
+				Mem_Free (vulkan_globals.worker_cb_contexts[i].batch_indices);
+				Mem_Free (vulkan_globals.worker_cb_contexts[i].batch_verts);
+				vulkan_globals.worker_cb_contexts[i].batch_indices = NULL;
+				vulkan_globals.worker_cb_contexts[i].batch_verts = NULL;
+			}
+			vulkan_globals.num_worker_cb_contexts = 0;
 		}
 
 		SDL_QuitSubSystem (SDL_INIT_VIDEO);

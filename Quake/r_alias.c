@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_weapon_fx.h"
 #include "qr_physics.h"
 #include "rt_alias_instancing.h"
+#include "rt_render_ownership.h"
 
 extern cvar_t r_lerpmodels, r_lerpmove; // johnfitz
 extern cvar_t scr_fov;
@@ -83,8 +84,8 @@ typedef struct
 
 // johnfitz
 
-void R_SetupAliasFrame (entity_t *e, aliashdr_t *paliashdr, int frame, lerpdata_t *lerpdata);
-void R_SetupEntityTransform (entity_t *e, lerpdata_t *lerpdata);
+static void R_EvaluateAliasFrame (const entity_t *e, const aliashdr_t *paliashdr, int frame, lerpdata_t *lerpdata);
+static void R_EvaluateEntityTransform (const entity_t *e, lerpdata_t *lerpdata);
 
 typedef struct
 {
@@ -1033,8 +1034,8 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 	const QrVertex *vertices;
 	QrTransform     transform;
 
-	R_SetupAliasFrame (e, paliashdr, e->frame, &lerpdata);
-	R_SetupEntityTransform (e, &lerpdata);
+	R_EvaluateAliasFrame (e, paliashdr, e->frame, &lerpdata);
+	R_EvaluateEntityTransform (e, &lerpdata);
 
 	if (CVAR_TO_BOOL (rt_enable_pvs) && R_CullModelForEntity (e))
 		return;
@@ -1172,150 +1173,214 @@ static void R_DrawEnhancedModel (entity_t *e, aliashdr_t *paliashdr, int entuniq
 
 /*
 =================
-R_SetupAliasFrame -- johnfitz -- rewritten to support lerping
+R_AdvanceAliasPoseLerp -- single-writer pose lerp state update prior to parallel alias draws
 =================
 */
-void R_SetupAliasFrame(entity_t* e, aliashdr_t* paliashdr, int frame, lerpdata_t* lerpdata)
+static void R_AdvanceAliasPoseLerp (entity_t *e, const aliashdr_t *paliashdr)
 {
-    int posenum, numposes;
+	int frame = e->frame;
 
-    if ((frame >= paliashdr->numframes) || (frame < 0))
-    {
-        Con_DPrintf("R_AliasSetupFrame: no such frame %d for '%s'\n", frame, e->model->name);
-        frame = 0;
-    }
+	if ((frame >= paliashdr->numframes) || (frame < 0))
+	{
+		Con_DPrintf ("R_AliasSetupFrame: no such frame %d for '%s'\n", frame, e->model->name);
+		frame = 0;
+	}
 
-    posenum = paliashdr->frames[frame].firstpose;
-    numposes = paliashdr->frames[frame].numposes;
+	int       posenum = paliashdr->frames[frame].firstpose;
+	const int numposes = paliashdr->frames[frame].numposes;
 
-    if (numposes > 1)
-    {
-        e->lerptime = paliashdr->frames[frame].interval;
-        posenum += (int)(cl.time / e->lerptime) % numposes;
-    }
-    else
-        e->lerptime = 0.1;
+	if (numposes > 1)
+	{
+		e->lerptime = paliashdr->frames[frame].interval;
+		posenum += (int)(cl.time / e->lerptime) % numposes;
+	}
+	else
+		e->lerptime = 0.1;
 
-    if (e->lerpflags & LERP_RESETANIM) // kill any lerp in progress
-    {
-        e->lerpstart = 0;
-        e->previouspose = posenum;
-        e->currentpose = posenum;
-        e->lerpflags -= LERP_RESETANIM;
-    }
-    else if (e->currentpose != posenum) // pose changed, start new lerp
-    {
-        if (e->lerpflags & LERP_RESETANIM2) // defer lerping one more time
-        {
-            e->lerpstart = 0;
-            e->previouspose = posenum;
-            e->currentpose = posenum;
-            e->lerpflags -= LERP_RESETANIM2;
-        }
-        else
-        {
-            e->lerpstart = cl.time;
-            e->previouspose = e->currentpose;
-            e->currentpose = posenum;
-        }
-    }
+	if (e->lerpflags & LERP_RESETANIM) // kill any lerp in progress
+	{
+		e->lerpstart = 0;
+		e->previouspose = posenum;
+		e->currentpose = posenum;
+		e->lerpflags -= LERP_RESETANIM;
+	}
+	else if (e->currentpose != posenum) // pose changed, start new lerp
+	{
+		if (e->lerpflags & LERP_RESETANIM2) // defer lerping one more time
+		{
+			e->lerpstart = 0;
+			e->previouspose = posenum;
+			e->currentpose = posenum;
+			e->lerpflags -= LERP_RESETANIM2;
+		}
+		else
+		{
+			e->lerpstart = cl.time;
+			e->previouspose = e->currentpose;
+			e->currentpose = posenum;
+		}
+	}
 
-    // set up values
-    if (r_lerpmodels.value && !(e->model->flags & MOD_NOLERP && r_lerpmodels.value != 2))
-    {
-        if (e->lerpflags & LERP_FINISH && numposes == 1)
-            lerpdata->blend = CLAMP(0, (cl.time - e->lerpstart) / (e->lerpfinish - e->lerpstart), 1);
-        else
-            lerpdata->blend = CLAMP(0, (cl.time - e->lerpstart) / e->lerptime, 1);
+	if (r_lerpmodels.value && !(e->model->flags & MOD_NOLERP && r_lerpmodels.value != 2))
+	{
+		if (e->currentpose >= paliashdr->numposes || e->currentpose < 0)
+		{
+			Con_DPrintf ("R_AliasSetupFrame: invalid current pose %d (%d total) for '%s'\n", e->currentpose,
+			             paliashdr->numposes, e->model->name);
+			e->currentpose = 0;
+		}
 
-        if (e->currentpose >= paliashdr->numposes || e->currentpose < 0)
-        {
-            Con_DPrintf("R_AliasSetupFrame: invalid current pose %d (%d total) for '%s'\n", e->currentpose,
-                        paliashdr->numposes, e->model->name);
-            e->currentpose = 0;
-        }
-
-        if (e->previouspose >= paliashdr->numposes || e->previouspose < 0)
-        {
-            Con_DPrintf("R_AliasSetupFrame: invalid prev pose %d (%d total) for '%s'\n", e->previouspose,
-                        paliashdr->numposes, e->model->name);
-            e->previouspose = e->currentpose;
-        }
-
-        lerpdata->pose1 = e->previouspose;
-        lerpdata->pose2 = e->currentpose;
-    }
-    else // don't lerp
-    {
-        lerpdata->blend = 1;
-        lerpdata->pose1 = posenum;
-        lerpdata->pose2 = posenum;
-    }
+		if (e->previouspose >= paliashdr->numposes || e->previouspose < 0)
+		{
+			Con_DPrintf ("R_AliasSetupFrame: invalid prev pose %d (%d total) for '%s'\n", e->previouspose,
+			             paliashdr->numposes, e->model->name);
+			e->previouspose = e->currentpose;
+		}
+	}
 }
 
 /*
 =================
-R_SetupEntityTransform -- johnfitz -- set up transform part of lerpdata
+R_AdvanceEntityTransformLerp -- single-writer transform lerp state update prior to parallel alias draws
 =================
 */
-void R_SetupEntityTransform(entity_t* e, lerpdata_t* lerpdata)
+static void R_AdvanceEntityTransformLerp (entity_t *e)
 {
-    float blend;
-    vec3_t d;
-    int i;
+	vec3_t         eff_angles;
+	const qboolean is_view_entity = (cl.entities != NULL && e == &cl.entities[cl.viewentity]);
 
-    // if LERP_RESETMOVE, kill any lerps in progress
-    if (e->lerpflags & LERP_RESETMOVE)
-    {
-        e->movelerpstart = 0;
-        VectorCopy(e->origin, e->previousorigin);
-        VectorCopy(e->origin, e->currentorigin);
-        VectorCopy(e->angles, e->previousangles);
-        VectorCopy(e->angles, e->currentangles);
-        e->lerpflags -= LERP_RESETMOVE;
-    }
-    else if (!VectorCompare(e->origin, e->currentorigin) || !VectorCompare(e->angles, e->currentangles))
-    // origin/angles changed, start new lerp
-    {
-        e->movelerpstart = cl.time;
-        VectorCopy(e->currentorigin, e->previousorigin);
-        VectorCopy(e->origin, e->currentorigin);
-        VectorCopy(e->currentangles, e->previousangles);
-        VectorCopy(e->angles, e->currentangles);
-    }
+	RT_ResolveEffectiveEntityAngles (e->angles, is_view_entity ? 1 : 0, eff_angles);
 
-    // set up values
-    if (r_lerpmove.value && e != &cl.viewent && e->lerpflags & LERP_MOVESTEP)
-    {
-        if (e->lerpflags & LERP_FINISH)
-            blend = CLAMP(0, (cl.time - e->movelerpstart) / (e->lerpfinish - e->movelerpstart), 1);
-        else
-            blend = CLAMP(0, (cl.time - e->movelerpstart) / 0.1, 1);
+	// if LERP_RESETMOVE, kill any lerps in progress
+	if (e->lerpflags & LERP_RESETMOVE)
+	{
+		e->movelerpstart = 0;
+		VectorCopy (e->origin, e->previousorigin);
+		VectorCopy (e->origin, e->currentorigin);
+		VectorCopy (eff_angles, e->previousangles);
+		VectorCopy (eff_angles, e->currentangles);
+		e->lerpflags -= LERP_RESETMOVE;
+	}
+	else if (!VectorCompare (e->origin, e->currentorigin) || !VectorCompare (eff_angles, e->currentangles))
+	// origin/angles changed, start new lerp
+	{
+		e->movelerpstart = cl.time;
+		VectorCopy (e->currentorigin, e->previousorigin);
+		VectorCopy (e->origin, e->currentorigin);
+		VectorCopy (e->currentangles, e->previousangles);
+		VectorCopy (eff_angles, e->currentangles);
+	}
+}
 
-        // translation
-        VectorSubtract(e->currentorigin, e->previousorigin, d);
-        lerpdata->origin[0] = e->previousorigin[0] + d[0] * blend;
-        lerpdata->origin[1] = e->previousorigin[1] + d[1] * blend;
-        lerpdata->origin[2] = e->previousorigin[2] + d[2] * blend;
+/*
+=================
+R_AdvanceAliasEntityLerp
+=================
+*/
+void R_AdvanceAliasEntityLerp (entity_t *e)
+{
+	if (!e || !e->model || e->model->type != mod_alias)
+		return;
 
-        // rotation
-        VectorSubtract(e->currentangles, e->previousangles, d);
-        for (i = 0; i < 3; i++)
-        {
-            if (d[i] > 180)
-                d[i] -= 360;
-            if (d[i] < -180)
-                d[i] += 360;
-        }
-        lerpdata->angles[0] = e->previousangles[0] + d[0] * blend;
-        lerpdata->angles[1] = e->previousangles[1] + d[1] * blend;
-        lerpdata->angles[2] = e->previousangles[2] + d[2] * blend;
-    }
-    else // don't lerp
-    {
-        VectorCopy(e->origin, lerpdata->origin);
-        VectorCopy(e->angles, lerpdata->angles);
-    }
+	aliashdr_t *paliashdr = (aliashdr_t *)Mod_Extradata (e->model);
+	if (!paliashdr)
+		return;
+
+	R_AdvanceAliasPoseLerp (e, paliashdr);
+	R_AdvanceEntityTransformLerp (e);
+}
+
+/*
+=================
+R_EvaluateAliasFrame -- read-only pose evaluation for parallel Wave 2 draws
+=================
+*/
+static void R_EvaluateAliasFrame (const entity_t *e, const aliashdr_t *paliashdr, int frame, lerpdata_t *lerpdata)
+{
+	if ((frame >= paliashdr->numframes) || (frame < 0))
+		frame = 0;
+
+	int         posenum = paliashdr->frames[frame].firstpose;
+	const int   numposes = paliashdr->frames[frame].numposes;
+	const float lerptime = (numposes > 1) ? paliashdr->frames[frame].interval : 0.1f;
+
+	if (numposes > 1)
+		posenum += (int)(cl.time / lerptime) % numposes;
+
+	// set up values
+	if (r_lerpmodels.value && !(e->model->flags & MOD_NOLERP && r_lerpmodels.value != 2))
+	{
+		if (e->lerpflags & LERP_FINISH && numposes == 1)
+			lerpdata->blend = CLAMP (0, (cl.time - e->lerpstart) / (e->lerpfinish - e->lerpstart), 1);
+		else
+			lerpdata->blend = CLAMP (0, (cl.time - e->lerpstart) / lerptime, 1);
+
+		int cur_pose = e->currentpose;
+		if (cur_pose >= paliashdr->numposes || cur_pose < 0)
+			cur_pose = 0;
+
+		int prev_pose = e->previouspose;
+		if (prev_pose >= paliashdr->numposes || prev_pose < 0)
+			prev_pose = cur_pose;
+
+		lerpdata->pose1 = (short)prev_pose;
+		lerpdata->pose2 = (short)cur_pose;
+	}
+	else // don't lerp
+	{
+		lerpdata->blend = 1;
+		lerpdata->pose1 = (short)posenum;
+		lerpdata->pose2 = (short)posenum;
+	}
+}
+
+/*
+=================
+R_EvaluateEntityTransform -- read-only transform evaluation for parallel Wave 2 draws
+=================
+*/
+static void R_EvaluateEntityTransform (const entity_t *e, lerpdata_t *lerpdata)
+{
+	vec3_t         eff_angles;
+	const qboolean is_view_entity = (cl.entities != NULL && e == &cl.entities[cl.viewentity]);
+
+	RT_ResolveEffectiveEntityAngles (e->angles, is_view_entity ? 1 : 0, eff_angles);
+
+	// set up values
+	if (r_lerpmove.value && e != &cl.viewent && e->lerpflags & LERP_MOVESTEP)
+	{
+		float  blend;
+		vec3_t d;
+
+		if (e->lerpflags & LERP_FINISH)
+			blend = CLAMP (0, (cl.time - e->movelerpstart) / (e->lerpfinish - e->movelerpstart), 1);
+		else
+			blend = CLAMP (0, (cl.time - e->movelerpstart) / 0.1f, 1);
+
+		// translation
+		VectorSubtract (e->currentorigin, e->previousorigin, d);
+		lerpdata->origin[0] = e->previousorigin[0] + d[0] * blend;
+		lerpdata->origin[1] = e->previousorigin[1] + d[1] * blend;
+		lerpdata->origin[2] = e->previousorigin[2] + d[2] * blend;
+
+		// rotation
+		VectorSubtract (e->currentangles, e->previousangles, d);
+		for (int i = 0; i < 3; i++)
+		{
+			if (d[i] > 180)
+				d[i] -= 360;
+			if (d[i] < -180)
+				d[i] += 360;
+		}
+		lerpdata->angles[0] = e->previousangles[0] + d[0] * blend;
+		lerpdata->angles[1] = e->previousangles[1] + d[1] * blend;
+		lerpdata->angles[2] = e->previousangles[2] + d[2] * blend;
+	}
+	else // don't lerp
+	{
+		VectorCopy (e->origin, lerpdata->origin);
+		VectorCopy (eff_angles, lerpdata->angles);
+	}
 }
 
 /*
@@ -1377,8 +1442,8 @@ void R_DrawAliasModel(cb_context_t* cbx, entity_t* e, int entuniqueid)
         return;
     }
 
-    R_SetupAliasFrame(e, paliashdr, e->frame, &lerpdata);
-    R_SetupEntityTransform(e, &lerpdata);
+    R_EvaluateAliasFrame(e, paliashdr, e->frame, &lerpdata);
+    R_EvaluateEntityTransform(e, &lerpdata);
 
     //
     // cull it

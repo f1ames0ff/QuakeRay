@@ -406,6 +406,10 @@ void Mod_ClearAll (void)
 	int       i;
 	qmodel_t *mod;
 
+	assert (!Tasks_IsWorker ());
+	Host_SynchronizePostDrawTasks ();
+	GL_SynchronizeEndRenderingTask ();
+
 	for (i = 0, mod = mod_known; i < mod_numknown; i++, mod++)
 	{
 		if (mod->type != mod_alias)
@@ -606,6 +610,8 @@ static qmodel_t *Mod_LoadModel (qmodel_t *mod, qboolean crash)
 	{
 		return mod;
 	}
+
+	assert (!Tasks_IsWorker ());
 
 	InvalidateTraceLineCache ();
 
@@ -2743,6 +2749,8 @@ static void Mod_LoadBrushModel (qmodel_t *mod, const char *loadname, void *buffe
 	int        bsp2;
 	dheader_t *header;
 
+	assert (!Tasks_IsWorker ());
+
 	mod->type = mod_brush;
 
 	header = (dheader_t *)buffer;
@@ -3493,6 +3501,8 @@ static void Mod_LoadAliasModel (qmodel_t *mod, void *buffer)
 	byte *pframetype;
 	byte *pskintype;
 	byte *mod_base = (byte *)buffer; // johnfitz
+
+	assert (!Tasks_IsWorker ());
 
 	version = ReadLongUnaligned (mod_base + offsetof (mdl_t, version));
 	if (version != ALIAS_VERSION)
@@ -4989,6 +4999,8 @@ static void Mod_LoadSpriteModel (qmodel_t *mod, void *buffer)
 	int                 numframes;
 	int                 size;
 	dspriteframetype_t *pframetype;
+
+	assert (!Tasks_IsWorker ());
 
 	pin = (dsprite_t *)buffer;
 	byte *mod_base = (byte *)buffer; // johnfitz

@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // gl_texmgr.c -- fitzquake's texture manager. manages texture images
 
 #include "quakedef.h"
+#include "tasks.h"
 #include "gl_heap.h"
 #include "rt_material.h"
 #include "sys.h"
@@ -643,6 +644,7 @@ compares each bit in "flags" to the one in glt->flags only if that bit is active
 */
 void TexMgr_FreeTextures (unsigned int flags, unsigned int mask)
 {
+	assert (!Tasks_IsWorker ());
 	SDL_LockMutex (texmgr_mutex);
 	gltexture_t *glt, *next;
 
@@ -662,6 +664,7 @@ TexMgr_FreeTexturesForOwner
 */
 void TexMgr_FreeTexturesForOwner (qmodel_t *owner)
 {
+	assert (!Tasks_IsWorker ());
 	SDL_LockMutex (texmgr_mutex);
 	gltexture_t *glt, *next;
 
@@ -787,6 +790,7 @@ TexMgr_NewGame
 */
 void TexMgr_NewGame (void)
 {
+	assert (!Tasks_IsWorker ());
 	TexMgr_FreeTextures (0, TEXPREF_PERSIST); // deletes all textures where TEXPREF_PERSIST is unset
 	TexMgr_LoadPalette ();
 }
@@ -3101,6 +3105,7 @@ TexMgr_ReloadNobrightImages -- reloads all texture that were loaded with the nob
 */
 void TexMgr_ReloadNobrightImages (void)
 {
+	assert (!Tasks_IsWorker ());
 #if !RT_RENDERER
 	gltexture_t *glt;
 
@@ -3161,6 +3166,8 @@ texture, because the emission mask of the base material is derived from it.
 void TexMgr_ReloadAllImages (void)
 {
 	gltexture_t *glt, *fullbright;
+
+	assert (!Tasks_IsWorker ());
 
 	for (glt = active_gltextures; glt; glt = glt->next)
 	{
