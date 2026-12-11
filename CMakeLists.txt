@@ -478,6 +478,8 @@ set(CORE_SOURCES
     Quake/rt_material.c
     Quake/rt_lights.c
     Quake/rt_distortions.c
+    Quake/rt_effects.c
+    Quake/rt_effects_bridge.cpp
     Quake/rt_weapon_fx.c
     Quake/rt_pkz.c
     Quake/rt_stats_gui.c
@@ -892,6 +894,19 @@ if(BUILD_TESTING)
     target_compile_definitions(gpu_particle_adapter_tests PRIVATE QR_STATIC)
     add_test(NAME gpu_particle_adapter_tests COMMAND gpu_particle_adapter_tests)
     set_tests_properties(gpu_particle_adapter_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(rt_effects_config_tests
+        tests/rt_effects_config_tests.cpp
+        Quake/rt_effects_bridge.cpp
+    )
+    target_compile_features(rt_effects_config_tests PRIVATE cxx_std_20)
+    target_include_directories(rt_effects_config_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rt_effects_config_tests PRIVATE QR_STATIC)
+    add_test(NAME rt_effects_config_tests COMMAND rt_effects_config_tests)
+    set_tests_properties(rt_effects_config_tests PROPERTIES TIMEOUT 30)
 
     add_executable(pinned_nails_tests
         tests/pinned_nails_tests.cpp

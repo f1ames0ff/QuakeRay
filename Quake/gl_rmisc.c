@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_weapon_fx.h"
 #include "r_fluid_fx.h"
 #include "qr_physics.h"
+#include "rt_effects.h"
 #include <float.h>
 
 // johnfitz -- new cvars
@@ -238,6 +239,7 @@ void R_Init (void)
 
 	R_InitParticles ();
 	R_SmokeInit ();
+	RT_Effects_Init ();
 	RT_WeaponFX_Init ();
 	R_FluidFX_Init ();
 
@@ -430,6 +432,7 @@ void R_NewMap (void)
 	r_viewleaf = NULL;
 	R_ClearParticles ();
 	R_SmokeClear ();
+	RT_Effects_NewMap (cl.mapname);
 	RT_WeaponFX_Clear ();
 #ifdef PSET_SCRIPT
 	PScript_ClearParticles ();

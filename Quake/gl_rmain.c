@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "atomics.h"
 #include "rt_lights.h"
 #include "rt_distortions.h"
+#include "rt_effects.h"
 #include "r_pinned_nails.h"
 #include "qr_physics.h"
 
@@ -1412,6 +1413,7 @@ static void R_DrawViewModelTask (void *unused)
 	RT_UploadAllTeleports (); // RT
 	RT_Prof_End (RT_PROF_TELEPORTS, prof_start);
 	RT_Distortion_UploadFrame ();
+	RT_Effects_UploadFrame (); // after every entity task: cl_visedicts is complete
 	R_PinnedNails_Upload ();
 	QR_Physics_UploadChunks ();
 	qrUploadLanePop (vulkan_globals.instance);

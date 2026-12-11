@@ -16,6 +16,7 @@
 //
 
 #include "rt_distortions.h"
+#include "rt_effects_bridge.h"
 #include "rt_weapon_fx.h"
 #include "photocam.h"
 #include "observer.h"
@@ -24,6 +25,7 @@
 #include <string.h>
 
 extern cvar_t rt_distortion;
+extern cvar_t rt_sprite_effects;
 
 #define MAX_ACTIVE_DISTORTIONS 32
 #define MAX_ROCKET_WAKE        24
@@ -769,6 +771,13 @@ void RT_Distortion_UploadFrame (void)
 	for (int i = 0; i < cand_count && count < QR_MAX_DISTORTION_PRIMITIVES; i++)
 	{
 		primitives[count++] = RT_Distortion_MakeHazePrimitive (&candidates[i]);
+	}
+
+	if (count < QR_MAX_DISTORTION_PRIMITIVES)
+	{
+		count += RTFX_CollectDistortions (primitives + count,
+		                                  QR_MAX_DISTORTION_PRIMITIVES - count, 1000u,
+		                                  CVAR_TO_BOOL (rt_sprite_effects) ? 1 : 0);
 	}
 
 	QrResult r = qrUploadDistortions (vulkan_globals.instance, count, count > 0u ? primitives : NULL);

@@ -399,6 +399,22 @@ static int ResolveImpactSurface (const float org[3], float clearance, float safe
 	return 1;
 }
 
+// The normal of the nearest solid face within 8 units of org (sprite effects aim at it
+// when nothing else says where a static sprite points). Read-only: safe on a render task.
+int R_GpuParticles_ProbeWallNormal (const float org[3], float outNormal[3])
+{
+	trace_t trace;
+	int     brushEnt = 0;
+
+	if (cl.worldmodel == NULL || cl.worldmodel->hulls[0].clipnodes == NULL)
+		return 0;
+
+	if (!ProbeNearestAxisPlane (org, &trace, &brushEnt))
+		return 0;
+
+	return SafeNormalize3 (trace.plane.normal, outNormal, (const float[3]){0.0f, 0.0f, 1.0f}) > 0.0f;
+}
+
 static QrParticleBurstInfo MakeBaseBurst (const float org[3], const float dir[3], uint32_t cluster,
                                           QrGpuParticleRenderMode mode, QrGpuParticleFlags flags)
 {
