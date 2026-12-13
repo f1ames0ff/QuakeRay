@@ -4469,6 +4469,10 @@ static QrRenderSharpenTechnique GetSharpenTechniqueFromCvar ()
 
 static qboolean ApplyFsr4UpscaleCvar (QrDrawFrameRenderResolutionParams *pDst)
 {
+#ifndef _WIN32
+	(void)pDst;
+	return false;
+#else
 	static const QrRenderResolutionMode kModes[6] = {
 		QR_RENDER_RESOLUTION_MODE_NATIVE_AA,
 		QR_RENDER_RESOLUTION_MODE_QUALITY,
@@ -4483,6 +4487,7 @@ static qboolean ApplyFsr4UpscaleCvar (QrDrawFrameRenderResolutionParams *pDst)
 	pDst->upscaleTechnique = QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4;
 	pDst->resolutionMode = kModes[amdFsr4 - 1];
 	return true;
+#endif
 }
 
 static qboolean IsFsrTechnique (QrRenderUpscaleTechnique technique)
@@ -4682,12 +4687,14 @@ struct gl_end_rendering_context_s
 
 static QrFrameGenerationInfo CaptureFrameGenerationInfo (void)
 {
-	int mode = CVAR_TO_INT32 (rt_framegen);
 	QrFrameGenerationInfo fg = {0};
+#ifdef _WIN32
+	int mode = CVAR_TO_INT32 (rt_framegen);
 	if (mode < 0 || mode > 2)
 		mode = 0;
 	fg.mode = (QrFrameGenerationMode)mode;
 	fg.allowAsyncCompute = CVAR_TO_BOOL (rt_framegen_async) ? QR_TRUE : QR_FALSE;
+#endif
 	return fg;
 }
 
@@ -6510,11 +6517,14 @@ void VID_SyncCvars (void)
 	menu_settings.host_maxfps = CLAMP (0, host_maxfps.value, 1000);
 	menu_settings.r_particles = CLAMP (0, (int)r_particles.value, 2);
 	{
-		int fsr4 = CVAR_TO_INT32 (rt_upscale_fsr4);
 		int fsr31 = CVAR_TO_INT32 (rt_upscale_fsr31);
 		int dlss = CVAR_TO_INT32 (rt_upscale_dlss);
+#ifdef _WIN32
+		int fsr4 = CVAR_TO_INT32 (rt_upscale_fsr4);
 		if (fsr4 > 0)       { menu_settings.upscaler_type = UPSCALER_FSR4;  menu_settings.upscaler_quality = CLAMP (0, fsr4, 6); }
-		else if (fsr31 > 0) { menu_settings.upscaler_type = UPSCALER_FSR31; menu_settings.upscaler_quality = CLAMP (0, fsr31, 6); }
+		else
+#endif
+		if (fsr31 > 0)      { menu_settings.upscaler_type = UPSCALER_FSR31; menu_settings.upscaler_quality = CLAMP (0, fsr31, 6); }
 		else if (dlss > 0)  { menu_settings.upscaler_type = UPSCALER_DLSS;  menu_settings.upscaler_quality = CLAMP (0, dlss, 4); }
 		else                { menu_settings.upscaler_type = UPSCALER_OFF;   menu_settings.upscaler_quality = 0; }
 	}
@@ -6803,7 +6813,12 @@ static qboolean IsMenuUpscalerTypeAvailable (int type)
 	switch (type)
 	{
 	case UPSCALER_FSR31: return qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3) != 0;
-	case UPSCALER_FSR4:  return qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4) != 0;
+	case UPSCALER_FSR4:
+#ifdef _WIN32
+		return qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4) != 0;
+#else
+		return true;
+#endif
 	case UPSCALER_DLSS:  return qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_NVIDIA_DLSS) != 0;
 	default:             return true;
 	}
@@ -6815,8 +6830,13 @@ static int GetMenuUpscalerMaxQuality (int type)
 		return 0;
 	switch (type)
 	{
-	case UPSCALER_FSR31:
-	case UPSCALER_FSR4:  return 6;
+	case UPSCALER_FSR31: return 6;
+	case UPSCALER_FSR4:
+#ifdef _WIN32
+		return 6;
+#else
+		return 0;
+#endif
 	case UPSCALER_DLSS:  return 4;
 	default:             return 0;
 	}
@@ -6893,10 +6913,19 @@ static void VID_Menu_ApplyUpscaler (int vidopt, int dir)
 {
 	VID_Menu_ChooseNextAA (vidopt, dir);
 
+#ifndef _WIN32
+	if (menu_settings.upscaler_type == UPSCALER_FSR4)
+		return;
+#endif
+
 	int q = menu_settings.upscaler_quality;
 	if (menu_settings.upscaler_type != UPSCALER_OFF && q < 1)
 		q = GetUpscalerDefaultQuality (menu_settings.upscaler_type);
+#ifdef _WIN32
 	Cvar_SetValueQuick (&rt_upscale_fsr4, (menu_settings.upscaler_type == UPSCALER_FSR4) ? q : 0);
+#else
+	Cvar_SetValueQuick (&rt_upscale_fsr4, 0);
+#endif
 	Cvar_SetValueQuick (&rt_upscale_fsr31, (menu_settings.upscaler_type == UPSCALER_FSR31) ? q : 0);
 	Cvar_SetValueQuick (&rt_upscale_dlss, (menu_settings.upscaler_type == UPSCALER_DLSS) ? q : 0);
 }
@@ -6922,10 +6951,19 @@ static void VID_Menu_DrawUpscalerQuality (cb_context_t *cbx, int y)
 	int q = menu_settings.upscaler_quality;
 
 	M_Print (cbx, 16, y, "            Preset");
+#ifndef _WIN32
+	if (menu_settings.upscaler_type == UPSCALER_FSR4)
+	{
+		M_Print (cbx, 184, y, "Not supported on Linux");
+		return;
+	}
+#endif
 	switch (menu_settings.upscaler_type)
 	{
 	case UPSCALER_FSR31: tech = QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3; break;
+#ifdef _WIN32
 	case UPSCALER_FSR4:  tech = QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4; break;
+#endif
 	case UPSCALER_DLSS:  tech = QR_RENDER_UPSCALE_TECHNIQUE_NVIDIA_DLSS; break;
 	default:             tech = QR_RENDER_UPSCALE_TECHNIQUE_NEAREST; q = 0; break;
 	}
@@ -6936,6 +6974,9 @@ static void VID_Menu_DrawUpscalerQuality (cb_context_t *cbx, int y)
 
 static void VID_Menu_CycleFrameGen (int dir)
 {
+#ifndef _WIN32
+	(void)dir;
+#else
 	int cur = CLAMP (0, CVAR_TO_INT32 (rt_framegen), 2);
 	for (int step = 0; step < 3; step++)
 	{
@@ -6946,20 +6987,28 @@ static void VID_Menu_CycleFrameGen (int dir)
 			return;
 		}
 	}
+#endif
 }
 
 static void VID_Menu_DrawFrameGen (cb_context_t *cbx, int y)
 {
-	const int cur = CLAMP (0, CVAR_TO_INT32 (rt_framegen), 2);
-	const char *label = "Off";
 	M_Print (cbx, 16, y, "  Frame generation");
-	if (cur != 0 && !qrIsFrameGenerationAvailable (vulkan_globals.instance, (QrFrameGenerationMode)cur))
+#ifndef _WIN32
+	M_Print (cbx, 184, y, "Not supported on Linux");
+#else
+	const int cur = CLAMP (0, CVAR_TO_INT32 (rt_framegen), 2);
+	const qboolean anyAvail =
+		qrIsFrameGenerationAvailable (vulkan_globals.instance, QR_FRAME_GENERATION_MODE_AUTO) ||
+		qrIsFrameGenerationAvailable (vulkan_globals.instance, QR_FRAME_GENERATION_MODE_FSR3);
+	const char *label = "Off";
+	if (!anyAvail || (cur != 0 && !qrIsFrameGenerationAvailable (vulkan_globals.instance, (QrFrameGenerationMode)cur)))
 		label = "Not Available";
 	else if (cur == 1)
 		label = "Auto (FSR 4/3)";
 	else if (cur == 2)
 		label = "AMD FSR 3";
 	M_Print (cbx, 184, y, label);
+#endif
 }
 
 static void VID_Menu_Adjust (int dir)
