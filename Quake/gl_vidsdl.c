@@ -3423,9 +3423,14 @@ static const char *VID_VsyncModeName (int mode)
 	}
 }
 
+static qboolean IsFrameGenEffectivelyActive (void);
+
 static QrPresentMode VID_PresentMode (void)
 {
-	switch ((int)vid_vsync.value)
+	const int mode = RT_ResolveVsyncModeForFrameGen (
+		(int)vid_vsync.value, VID_VSYNC_ON, IsFrameGenEffectivelyActive () ? 1 : 0);
+
+	switch (mode)
 	{
 	case VID_VSYNC_ADAPTIVE:  return QR_PRESENT_MODE_ADAPTIVE;
 	case VID_VSYNC_ON:        return QR_PRESENT_MODE_VSYNC;
@@ -3436,6 +3441,17 @@ static QrPresentMode VID_PresentMode (void)
 
 static void VID_Vsync_f (cvar_t *var)
 {
+	if (!RT_CanChangeVsyncMode (IsFrameGenEffectivelyActive () ? 1 : 0))
+	{
+		if ((int)var->value != VID_VSYNC_ON)
+		{
+			Cvar_SetValueQuick (var, (float)VID_VSYNC_ON);
+			return;
+		}
+		Con_Printf ("Video: vsync is required while frame generation is active\n");
+		return;
+	}
+
 	const int mode = (int)CLAMP (VID_VSYNC_ADAPTIVE, var->value, VID_VSYNC_OFF);
 
 	if ((int)var->value != mode)
@@ -3445,6 +3461,16 @@ static void VID_Vsync_f (cvar_t *var)
 		Con_Printf ("Video: vsync is off (immediate; tearing may occur)\n");
 	else
 		Con_Printf ("Video: vsync mode is %s\n", VID_VsyncModeName ((int)var->value));
+}
+
+static void VID_FrameGen_f (cvar_t *var)
+{
+	(void)var;
+	if (!RT_CanChangeVsyncMode (IsFrameGenEffectivelyActive () ? 1 : 0) &&
+	    (int)vid_vsync.value != VID_VSYNC_ON)
+	{
+		Cvar_SetValueQuick (&vid_vsync, (float)VID_VSYNC_ON);
+	}
 }
 
 static void VID_CloudsQuality_f (cvar_t *var)
@@ -4488,6 +4514,16 @@ static qboolean IsFrameGenModeRuntimeAvailable (int mode)
 	return qrIsFrameGenerationAvailable (vulkan_globals.instance, (QrFrameGenerationMode)mode) != 0;
 }
 #endif
+
+static qboolean IsFrameGenEffectivelyActive (void)
+{
+#ifndef _WIN32
+	return false;
+#else
+	const int mode = CVAR_TO_INT32 (rt_framegen);
+	return mode != QR_FRAME_GENERATION_MODE_OFF && IsFrameGenModeRuntimeAvailable (mode);
+#endif
+}
 
 static qboolean ApplyFsr4UpscaleCvar (QrDrawFrameRenderResolutionParams *pDst)
 {
@@ -6227,6 +6263,7 @@ void VID_Init (void)
 	Cvar_SetCallback (&rt_sky_sun_preset, RT_SunPreset_f);
 	Cvar_SetCallback (&rt_sky_clouds_quality, VID_CloudsQuality_f);
 	VID_CloudsQuality_f (&rt_sky_clouds_quality);
+	Cvar_SetCallback (&rt_framegen, VID_FrameGen_f);
 	Cvar_SetCallback (&rt_light_styles, RT_LightStylesChanged_f);
 	Cvar_SetCallback (&rt_light_styles_reach, RT_LightStylesChanged_f);
 	Cvar_SetCallback (&rt_brush_persistent, RT_BrushPersistentChanged_f);
@@ -6728,6 +6765,13 @@ static void VID_Menu_ChooseNextMode (int dir)
 
 static void VID_Menu_ChooseNextVsync (int dir)
 {
+	if (!RT_CanChangeVsyncMode (IsFrameGenEffectivelyActive () ? 1 : 0))
+	{
+		if ((int)vid_vsync.value != VID_VSYNC_ON)
+			Cvar_SetValueQuick (&vid_vsync, (float)VID_VSYNC_ON);
+		return;
+	}
+
 	int mode = (int)vid_vsync.value + dir;
 
 	if (mode < VID_VSYNC_ADAPTIVE)
@@ -7164,6 +7208,13 @@ static void VID_MenuDrawUpscalerSection (cb_context_t *cbx, int opt, int *y)
 	}
 }
 
+static const char *VID_Menu_GetVsyncLabel (void)
+{
+	if (!RT_CanChangeVsyncMode (IsFrameGenEffectivelyActive () ? 1 : 0))
+		return "vsync (Frame Gen)";
+	return VID_VsyncModeName ((int)vid_vsync.value);
+}
+
 /*
 ================
 VID_MenuDraw
@@ -7221,7 +7272,7 @@ static void VID_MenuDraw (cb_context_t *cbx)
 
 		case VID_OPT_VSYNC:
 			M_Print (cbx, 16, y, "     Vertical sync");
-			M_Print (cbx, 184, y, VID_VsyncModeName ((int)vid_vsync.value));
+			M_Print (cbx, 184, y, VID_Menu_GetVsyncLabel ());
 			break;
 		case VID_OPT_MAX_FPS:
 			M_Print (cbx, 16, y, "           Max FPS");
