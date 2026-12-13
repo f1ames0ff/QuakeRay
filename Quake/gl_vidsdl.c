@@ -7086,6 +7086,25 @@ void M_Video_Key (int key)
 	VID_MenuKey (key);
 }
 
+static void VID_MenuDrawUpscalerSection (cb_context_t *cbx, int opt, int *y)
+{
+	switch (opt)
+	{
+	case VID_OPT_UPSCALER:
+		*y += 8; // separate
+		VID_Menu_DrawUpscaler (cbx, *y);
+		break;
+	case VID_OPT_UPSCALER_QUALITY:
+		VID_Menu_DrawUpscalerQuality (cbx, *y);
+		break;
+	case VID_OPT_FRAMEGEN:
+		VID_Menu_DrawFrameGen (cbx, *y);
+		break;
+	default:
+		break;
+	}
+}
+
 /*
 ================
 VID_MenuDraw
@@ -7141,18 +7160,6 @@ static void VID_MenuDraw (cb_context_t *cbx)
 			break;
 
 
-		case VID_OPT_UPSCALER:
-			y += 8; // separate
-			VID_Menu_DrawUpscaler (cbx, y);
-			break;
-		case VID_OPT_UPSCALER_QUALITY:
-			VID_Menu_DrawUpscalerQuality (cbx, y);
-			break;
-		case VID_OPT_FRAMEGEN:
-			VID_Menu_DrawFrameGen (cbx, y);
-			break;
-
-
 		case VID_OPT_VSYNC:
 			M_Print (cbx, 16, y, "     Vertical sync");
 			M_Print (cbx, 184, y, VID_VsyncModeName ((int)vid_vsync.value));
@@ -7193,6 +7200,9 @@ static void VID_MenuDraw (cb_context_t *cbx)
 		case VID_OPT_TEXTURE_FILTER:
 			M_Print (cbx, 16, y, " Texture filtering");
 			M_Print (cbx, 184, y, VID_Menu_GetTextureFilterName ());
+			break;
+		default:
+			VID_MenuDrawUpscalerSection (cbx, i, &y);
 			break;
 		}
 
