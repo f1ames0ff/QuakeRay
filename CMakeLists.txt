@@ -693,6 +693,47 @@ endif()
 # ============================================================================
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
+
+    add_executable(task_runtime_tests
+        tests/task_runtime_tests.cpp
+        Quake/tasks.c
+    )
+    target_include_directories(task_runtime_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/shared
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    if(QUAKERAY_PLATFORM_WINDOWS)
+        target_include_directories(task_runtime_tests PRIVATE ${SDL2_INCLUDE_DIR})
+    endif()
+    target_compile_definitions(task_runtime_tests PRIVATE
+        $<$<CONFIG:Debug>:_DEBUG>
+        $<$<CONFIG:Release>:NDEBUG>
+        QR_TASKS_TEST_HOOKS
+        SDL_MAIN_HANDLED
+    )
+    target_compile_features(task_runtime_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(task_runtime_tests PRIVATE /W4 /EHsc)
+    else()
+        target_compile_options(task_runtime_tests PRIVATE -Wall -Wextra)
+    endif()
+    target_link_libraries(task_runtime_tests PRIVATE SDL2::SDL2 Threads::Threads)
+    add_test(NAME task_runtime_tests COMMAND task_runtime_tests)
+    set_tests_properties(task_runtime_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(render_ownership_tests tests/render_ownership_tests.cpp)
+    target_include_directories(render_ownership_tests PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+    target_compile_features(render_ownership_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(render_ownership_tests PRIVATE /W4 /EHsc)
+    else()
+        target_compile_options(render_ownership_tests PRIVATE -Wall -Wextra)
+    endif()
+    target_link_libraries(render_ownership_tests PRIVATE Threads::Threads)
+    add_test(NAME render_ownership_tests COMMAND render_ownership_tests)
+    set_tests_properties(render_ownership_tests PROPERTIES TIMEOUT 30)
+
     add_executable(prof_window_tests tests/prof_window_tests.cpp)
     target_include_directories(prof_window_tests PRIVATE ${CMAKE_SOURCE_DIR}/shared)
     target_link_libraries(prof_window_tests PRIVATE Threads::Threads)
@@ -1150,6 +1191,14 @@ if(QUAKERAY_PLATFORM_WINDOWS)
             "$<TARGET_FILE_DIR:quakeray>"
         COMMENT "Copying SDL2.dll..."
     )
+    if(BUILD_TESTING)
+        add_custom_command(TARGET task_runtime_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${DLL_SDL_DIR}/SDL2.dll"
+                "$<TARGET_FILE_DIR:task_runtime_tests>"
+            COMMENT "Copying SDL2.dll for task_runtime_tests..."
+        )
+    endif()
 
     # OpenAL Soft DLL
     add_custom_command(TARGET quakeray POST_BUILD

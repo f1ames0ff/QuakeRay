@@ -1007,8 +1007,22 @@ typedef struct
 	rt_surfacepackent_entry_t entries[RT_SURFACEPACK_ENT_SIZE];
 } rt_surfacepackent_cache_t;
 
+static inline uint32_t RT_LoadNonZeroGeneration (atomic_uint32_t *gen)
+{
+	const uint32_t v = Atomic_LoadUInt32 (gen);
+	return v ? v : 1u;
+}
+
+static inline void RT_BumpNonZeroGeneration (atomic_uint32_t *gen)
+{
+	uint32_t next = RT_LoadNonZeroGeneration (gen) + 1u;
+	if (next == 0u)
+		next = 1u;
+	Atomic_StoreUInt32 (gen, next);
+}
+
 static rt_surfacepack_entry_t    *rt_surfacepack;
-static uint32_t                   rt_surfacepack_generation = 1;
+static atomic_uint32_t            rt_surfacepack_generation;
 static THREAD_LOCAL rt_surfacepackent_cache_t rt_surfacepack_ent;
 static const qmodel_t            *rt_surfacepack_model;
 static int                        rt_surfacepack_size;
@@ -1029,10 +1043,7 @@ static void RT_SurfacePacksReset (void)
 	rt_surfacepack = NULL;
 	rt_surfacepack_model = NULL;
 	rt_surfacepack_size = 0;
-	rt_surfacepack_generation++;
-
-	if (rt_surfacepack_generation == 0)
-		rt_surfacepack_generation = 1;
+	RT_BumpNonZeroGeneration (&rt_surfacepack_generation);
 
 	const qmodel_t *model = cl.worldmodel;
 
@@ -1107,11 +1118,12 @@ static uint32_t RT_PackSurfaceLightStyles (const rt_uploadsurf_state_t *s, const
 		/* Direct mapped, as the brush cluster cache is: a collision only costs the lookup. The
 		   faces of a model are visited in order, so a stride index keeps them in step, and the
 		   entity moves the window so that two models do not share it. */
+		const uint32_t             surfpack_gen = RT_LoadNonZeroGeneration (&rt_surfacepack_generation);
 		const size_t               index = (((size_t) (s->surf - s->model->surfaces)) + ((uintptr_t) s->ent >> 4)) % RT_SURFACEPACK_ENT_SIZE;
-		if (RT_CacheGenerationStale (rt_surfacepack_ent.generation, rt_surfacepack_generation))
+		if (RT_CacheGenerationStale (rt_surfacepack_ent.generation, surfpack_gen))
 		{
 			memset (rt_surfacepack_ent.entries, 0, sizeof (rt_surfacepack_ent.entries));
-			rt_surfacepack_ent.generation = rt_surfacepack_generation;
+			rt_surfacepack_ent.generation = surfpack_gen;
 		}
 
 		rt_surfacepackent_entry_t *ententry = &rt_surfacepack_ent.entries[index];
@@ -2177,7 +2189,7 @@ typedef struct
 	rt_dtal_buried_entry_t  entries[RT_DTAL_BURIED_CACHE];
 } rt_dtal_buried_cache_t;
 
-static uint32_t rt_dtal_buried_generation = 1;
+static atomic_uint32_t rt_dtal_buried_generation;
 static THREAD_LOCAL rt_dtal_buried_cache_t rt_dtal_buried_cache;
 
 static atomic_uint32_t rt_buried_traces;
@@ -2187,10 +2199,11 @@ static atomic_uint32_t rt_buried_model_hits;
 
 static rt_dtal_buried_entry_t *RT_BuriedCacheEntry (size_t index)
 {
-	if (RT_CacheGenerationStale (rt_dtal_buried_cache.generation, rt_dtal_buried_generation))
+	const uint32_t buried_gen = RT_LoadNonZeroGeneration (&rt_dtal_buried_generation);
+	if (RT_CacheGenerationStale (rt_dtal_buried_cache.generation, buried_gen))
 	{
 		memset (rt_dtal_buried_cache.entries, 0, sizeof (rt_dtal_buried_cache.entries));
-		rt_dtal_buried_cache.generation = rt_dtal_buried_generation;
+		rt_dtal_buried_cache.generation = buried_gen;
 	}
 
 	return &rt_dtal_buried_cache.entries[index];
@@ -2198,10 +2211,7 @@ static rt_dtal_buried_entry_t *RT_BuriedCacheEntry (size_t index)
 
 static void RT_BuriedCacheReset (void)
 {
-	rt_dtal_buried_generation++;
-
-	if (rt_dtal_buried_generation == 0)
-		rt_dtal_buried_generation = 1;
+	RT_BumpNonZeroGeneration (&rt_dtal_buried_generation);
 
 	Atomic_StoreUInt32 (&rt_buried_traces, 0);
 	Atomic_StoreUInt32 (&rt_buried_hits, 0);
@@ -5213,18 +5223,19 @@ typedef struct
 	rt_brush_emissive_fit_entry_t entries[RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE];
 } rt_brush_emissive_fit_cache_t;
 
-static uint32_t rt_brushcluster_cache_generation = 1;
+static atomic_uint32_t rt_brushcluster_cache_generation;
 static THREAD_LOCAL rt_brush_emissive_fit_cache_t rt_brush_emissive_fit_cache;
 
 static const rt_brush_emissive_local_fit_t *RT_LookupBrushEmissiveFit (
 	const qmodel_t *model, const msurface_t *surf, const QrVertex *verts, int vertcount,
 	rt_brush_emissive_local_fit_t *scratch_fit)
 {
-	if (RT_CacheGenerationStale (rt_brush_emissive_fit_cache.generation, rt_brushcluster_cache_generation))
+	const uint32_t brush_gen = RT_LoadNonZeroGeneration (&rt_brushcluster_cache_generation);
+	if (RT_CacheGenerationStale (rt_brush_emissive_fit_cache.generation, brush_gen))
 	{
 		for (size_t i = 0; i < RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE; i++)
 			rt_brush_emissive_fit_cache.entries[i] = (rt_brush_emissive_fit_entry_t){0};
-		rt_brush_emissive_fit_cache.generation = rt_brushcluster_cache_generation;
+		rt_brush_emissive_fit_cache.generation = brush_gen;
 	}
 
 	const size_t idx = (((size_t)(uintptr_t)model / sizeof (void *)) * 1315423911u ^
@@ -5818,10 +5829,11 @@ static THREAD_LOCAL rt_brushcluster_cache_t rt_brushcluster_cache;
 
 static rt_brushcluster_cacheentry_t *RT_BrushClusterCacheEntry (size_t index)
 {
-	if (RT_CacheGenerationStale (rt_brushcluster_cache.generation, rt_brushcluster_cache_generation))
+	const uint32_t brush_gen = RT_LoadNonZeroGeneration (&rt_brushcluster_cache_generation);
+	if (RT_CacheGenerationStale (rt_brushcluster_cache.generation, brush_gen))
 	{
 		memset (rt_brushcluster_cache.entries, 0, sizeof (rt_brushcluster_cache.entries));
-		rt_brushcluster_cache.generation = rt_brushcluster_cache_generation;
+		rt_brushcluster_cache.generation = brush_gen;
 	}
 
 	return &rt_brushcluster_cache.entries[index];
@@ -5829,10 +5841,7 @@ static rt_brushcluster_cacheentry_t *RT_BrushClusterCacheEntry (size_t index)
 
 void RT_BrushClusterCacheReset (void)
 {
-	rt_brushcluster_cache_generation++;
-
-	if (rt_brushcluster_cache_generation == 0)
-		rt_brushcluster_cache_generation = 1;
+	RT_BumpNonZeroGeneration (&rt_brushcluster_cache_generation);
 
 	RT_BuriedCacheReset ();
 

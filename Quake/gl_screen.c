@@ -1222,6 +1222,7 @@ void SCR_UpdateScreen (qboolean wait_for_end)
 		while (!Task_Join (draw_done_task, 10))
 			S_ExtraUpdate ();
 		RT_Prof_End (RT_PROF_WAIT, prof_wait);
+		R_ReportFrameSpeeds ();
 		prev_end_rendering_task = end_rendering_task;
 		prev_acquire_rendering_task = acquire_rendering_task;
 	}

@@ -121,6 +121,51 @@ int main(void)
 	}
 	REQUIRE(RT_AliasResolveInstancedMeshKey(NULL) == 0ULL);
 
+	/* Frozen physics chunk instanced mesh key contract */
+	{
+		QrGeometryUploadInfo info = {
+			.flags = 0u,
+			.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
+			.passThroughType = QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
+			.vertexCount = 64u,
+			.indexCount = 144u,
+		};
+		const uint64_t chunkKey = RT_PhysicsChunkInstancedMeshKey(1, 7u, 0u, &info);
+		REQUIRE(chunkKey != 0ULL);
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(1, 7u, 0u, &info) == chunkKey);
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(0, 7u, 0u, &info) == 0ULL);
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(1, 0u, 0u, &info) == 0ULL);
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(1, 7u, 0u, NULL) == 0ULL);
+
+		/* Different frozen slot or surface tag / meat cap produces a distinct key */
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(1, 8u, 0u, &info) != chunkKey);
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(1, 7u, 1u, &info) != chunkKey);
+		REQUIRE(chunkKey != baseKey);
+
+		QrGeometryUploadInfo capInfo = info;
+		capInfo.flags = QR_GEOMETRY_UPLOAD_EXACT_NORMALS_BIT;
+		const uint64_t capKey = RT_PhysicsChunkInstancedMeshKey(1, 7u, 0xFEu, &capInfo);
+		REQUIRE(capKey != 0ULL && capKey != chunkKey);
+
+		/* Non-baked runtime flags do not perturb key */
+		QrGeometryUploadInfo alphaMaskInfo = info;
+		alphaMaskInfo.flags = QR_GEOMETRY_UPLOAD_ALPHA_TRANSMISSION_BIT;
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(1, 7u, 0u, &alphaMaskInfo) == chunkKey);
+
+		/* Ineligible uploads reject caching (return 0) */
+		QrGeometryUploadInfo badStatic = info;
+		badStatic.geomType = QR_GEOMETRY_TYPE_STATIC;
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(1, 7u, 0u, &badStatic) == 0ULL);
+
+		QrGeometryUploadInfo badUv = info;
+		badUv.flags = QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT;
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(1, 7u, 0u, &badUv) == 0ULL);
+
+		QrGeometryUploadInfo badWater = info;
+		badWater.passThroughType = QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT;
+		REQUIRE(RT_PhysicsChunkInstancedMeshKey(1, 7u, 0u, &badWater) == 0ULL);
+	}
+
 	puts("rt_alias_instancing_tests PASSED");
 	return 0;
 }

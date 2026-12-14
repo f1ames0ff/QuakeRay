@@ -682,6 +682,10 @@ not reinitialize anything.
 */
 void Host_ClearMemory (void)
 {
+	assert (!Tasks_IsWorker ());
+	Host_SynchronizePostDrawTasks ();
+	GL_SynchronizeEndRenderingTask ();
+
 	if (cl.qcvm.extfuncs.CSQC_Shutdown)
 	{
 		PR_SwitchQCVM (&cl.qcvm);
@@ -945,33 +949,43 @@ static void Host_BenchCommitDetail (const host_bench_marks_t *m, double pass3)
 	RT_Bench_RecordHostDetail (detail_ms);
 }
 
-void _Host_Frame (double time)
+static task_handle_t host_post_particles_task = INVALID_TASK_HANDLE;
+static task_handle_t host_post_fx_task = INVALID_TASK_HANDLE;
+
+static void Host_PostParticlesTask (void *unused)
 {
-	static double accumtime = 0;
-	static double time1 = 0;
-	static double time2 = 0;
-	static double time3 = 0;
-	double        pass1, pass2, pass3;
+	(void)unused;
+	const double prof = RT_Prof_Begin ();
+	CL_RunParticles (); // johnfitz -- seperated from rendering
+	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof);
+}
 
-	if (setjmp (host_abortserver))
-		return; // something bad happened, or the server disconnected
+static void Host_PostWeaponAndSmokeTask (void *unused)
+{
+	(void)unused;
+	const double prof = RT_Prof_Begin ();
+	RT_WeaponFX_Update ();
+	R_SmokeUpdate ();
+	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof);
+}
 
-	// keep the random time dependent
-	COM_Rand ();
+void Host_SynchronizePostDrawTasks (void)
+{
+	if (host_post_particles_task != INVALID_TASK_HANDLE)
+	{
+		Task_Join (host_post_particles_task, SDL_MUTEX_MAXWAIT);
+		host_post_particles_task = INVALID_TASK_HANDLE;
+	}
 
-	// decide the simulation time
-	accumtime += host_netinterval ? CLAMP (0, time, 0.2) : 0; // for renderer/server isolation
-	if (!Host_FilterTime (time))
-		return; // don't run too fast, or packets will flood out
+	if (host_post_fx_task != INVALID_TASK_HANDLE)
+	{
+		Task_Join (host_post_fx_task, SDL_MUTEX_MAXWAIT);
+		host_post_fx_task = INVALID_TASK_HANDLE;
+	}
+}
 
-	time3 = Sys_DoubleTime ();
-
-	GL_SynchronizeEndRenderingTask ();
-	assert (Atomic_LoadUInt32 (&rt_end_task_running) == 0);
-	const double t_after_sync = Host_BenchMark ();
-
-	RT_Prof_Update ();
-
+static void Host_PollInputAndCommands (void)
+{
 	// get new key events
 	Key_UpdateForDest ();
 	IN_UpdateInputMode ();
@@ -1000,16 +1014,18 @@ void _Host_Frame (double time)
 
 	CL_AccumulateCmd ();
 	M_UpdateMouse ();
-	const double t_after_cmd = Host_BenchMark ();
+}
 
+static void Host_RunServerAndNetworkLoop (double *accumtime)
+{
 	// Run the server+networking (client->server->client), at a different rate from everyt
-	while ((host_netinterval == 0) || (accumtime >= host_netinterval))
+	while ((host_netinterval == 0) || (*accumtime >= host_netinterval))
 	{
 		float realframetime = host_frametime;
 		if (host_netinterval && isDedicated == 0)
 		{
-			host_frametime = sv.active ? (listening ? q_min (accumtime, 0.017) : host_netinterval) : accumtime;
-			accumtime -= host_frametime;
+			host_frametime = sv.active ? (listening ? q_min (*accumtime, 0.017) : host_netinterval) : *accumtime;
+			*accumtime -= host_frametime;
 			if (host_timescale.value > 0)
 				host_frametime *= host_timescale.value;
 			else if (host_framerate.value)
@@ -1029,6 +1045,75 @@ void _Host_Frame (double time)
 		if (host_netinterval == 0 || isDedicated)
 			break;
 	}
+}
+
+static void Host_LaunchPostDrawTasks (void)
+{
+	if (Tasks_NumWorkers () > 1)
+	{
+		host_post_particles_task = Task_AllocateAndAssignFunc (Host_PostParticlesTask, NULL, 0);
+		host_post_fx_task = Task_AllocateAndAssignFunc (Host_PostWeaponAndSmokeTask, NULL, 0);
+		task_handle_t post_tasks[2] = {host_post_particles_task, host_post_fx_task};
+		Tasks_Submit (2, post_tasks);
+	}
+	else
+	{
+		Host_PostParticlesTask (NULL);
+		Host_PostWeaponAndSmokeTask (NULL);
+	}
+}
+
+static void Host_UpdateAudioAndSync (void)
+{
+	// update audio
+	BGM_Update (); // adds music raw samples and/or advances midi driver
+	if (cls.signon == SIGNONS)
+	{
+		S_Update (r_origin, vpn, vright, vup);
+		CL_DecayLights ();
+	}
+	else if (!isDedicated)
+		S_Update (vec3_origin, vec3_origin, vec3_origin, vec3_origin);
+
+	CDAudio_Update ();
+
+	Host_SynchronizePostDrawTasks ();
+}
+
+void _Host_Frame (double time)
+{
+	static double accumtime = 0;
+	static double time1 = 0;
+	static double time2 = 0;
+	static double time3 = 0;
+	double        pass1, pass2, pass3;
+
+	if (setjmp (host_abortserver))
+	{
+		Host_SynchronizePostDrawTasks ();
+		return; // something bad happened, or the server disconnected
+	}
+
+	// keep the random time dependent
+	COM_Rand ();
+
+	// decide the simulation time
+	accumtime += host_netinterval ? CLAMP (0, time, 0.2) : 0; // for renderer/server isolation
+	if (!Host_FilterTime (time))
+		return; // don't run too fast, or packets will flood out
+
+	time3 = Sys_DoubleTime ();
+
+	GL_SynchronizeEndRenderingTask ();
+	assert (Atomic_LoadUInt32 (&rt_end_task_running) == 0);
+	const double t_after_sync = Host_BenchMark ();
+
+	RT_Prof_Update ();
+
+	Host_PollInputAndCommands ();
+	const double t_after_cmd = Host_BenchMark ();
+
+	Host_RunServerAndNetworkLoop (&accumtime);
 
 	if (cl.qcvm.progs)
 	{
@@ -1054,25 +1139,11 @@ void _Host_Frame (double time)
 	SCR_UpdateScreen (false);
 	const double t_after_scr = Host_BenchMark ();
 
-	double prof_particles = RT_Prof_Begin ();
-	CL_RunParticles (); // johnfitz -- seperated from rendering
-	RT_WeaponFX_Update ();
-	R_SmokeUpdate ();
-	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof_particles);
+	Host_LaunchPostDrawTasks ();
 
 	time2 = Sys_DoubleTime ();
 
-	// update audio
-	BGM_Update (); // adds music raw samples and/or advances midi driver
-	if (cls.signon == SIGNONS)
-	{
-		S_Update (r_origin, vpn, vright, vup);
-		CL_DecayLights ();
-	}
-	else if (!isDedicated)
-		S_Update (vec3_origin, vec3_origin, vec3_origin, vec3_origin);
-
-	CDAudio_Update ();
+	Host_UpdateAudioAndSync ();
 
 	pass1 = (time1 - time3) * 1000;
 	const double frame_start_t = time3;
@@ -1256,7 +1327,8 @@ void Host_Shutdown (void)
 	// keep Con_Printf from trying to update the screen
 	scr_disabled_for_loading = true;
 
-	// drain any in-flight render task before tearing down ImGui/GPU state
+	// drain any in-flight render or post-draw tasks before tearing down ImGui/GPU state
+	Host_SynchronizePostDrawTasks ();
 	if (!isDedicated && cls.state != ca_dedicated)
 		GL_SynchronizeEndRenderingTask ();
 
@@ -1282,4 +1354,6 @@ void Host_Shutdown (void)
 	LOG_Close ();
 
 	LOC_Shutdown ();
+
+	Tasks_Shutdown ();
 }

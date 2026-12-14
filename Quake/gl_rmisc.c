@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_misc.c
 
 #include "quakedef.h"
+#include "tasks.h"
 #include "photocam.h"
 #include "observer.h"
 #include "rt_material.h"
@@ -400,7 +401,11 @@ R_NewMap
 */
 void R_NewMap (void)
 {
-	int      i;
+	int i;
+
+	assert (!Tasks_IsWorker ());
+	Host_SynchronizePostDrawTasks ();
+	GL_SynchronizeEndRenderingTask ();
 
 	PhotoCam_OnNewMap ();
 	Observer_OnNewMap ();

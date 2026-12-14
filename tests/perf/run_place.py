@@ -102,10 +102,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--ad-dir", default="", help="Source Arcane Dimensions directory")
     parser.add_argument("--ad-saves-dir", default="", help="Source directory containing canonical AD .sav files")
     parser.add_argument("--tag", default="", help="Output prefix tag (writes perf-<tag>-<mode>.log)")
+    parser.add_argument("--workers", type=int, default=0, help="Worker thread count override (0 = engine default)")
     parser.add_argument("--no-sound", action="store_true")
     args = parser.parse_args(argv)
-    if args.seconds < 1 or args.warmup < 0:
-        parser.error("--seconds must be >= 1 and --warmup >= 0")
+    if args.seconds < 1 or args.warmup < 0 or args.workers < 0:
+        parser.error("--seconds must be >= 1, --warmup >= 0, and --workers >= 0")
     return args
 
 
@@ -170,17 +171,128 @@ def _send_key_and_wait_marker(
     return win_id
 
 
+def _prepare_place_mode_cfg(
+    game_dir: Path, mode: str, save_name: str, console: Path, stderr_file: Path
+) -> tuple[Path, Path]:
+    template = PERF_DIR / f"qr_perf_{mode}.cfg"
+    if not template.is_file():
+        raise FileNotFoundError(f"Mode config not found: {template}")
+
+    mode_cfg = game_dir / f"qr_perf_{mode}.cfg"
+    common_cfg = game_dir / "qr_perf_common.cfg"
+    run_cfg = (
+        template.read_text(encoding="utf-8", errors="replace").rstrip("\r\n")
+        + f"\nload {save_name}\necho ==== SAVE_LOADED\n"
+        + f'bind F4 "load {save_name}; echo ==== RELOAD"\n'
+        + 'bind F10 "menu_main; toggleconsole; quit; echo ==== QUIT"\n'
+    )
+    mode_cfg.write_text(run_cfg, encoding="ascii")
+    shutil.copy2(PERF_DIR / "qr_perf_common.cfg", common_cfg)
+    for stale in (console, stderr_file):
+        if stale.is_file():
+            stale.unlink()
+    return mode_cfg, common_cfg
+
+
+def _run_place_capture_keys(
+    x11: X11Controller,
+    waiter: ConsoleWaiter,
+    proc: subprocess.Popen[bytes],
+    win_id: str,
+    args: argparse.Namespace,
+    stderr_file: Path,
+) -> str:
+    win_id = _send_key_and_wait_marker(
+        x11, waiter, proc, win_id, "F4", "==== RELOAD", 150.0, stderr_file,
+        ack_marker="Loading game from", retry_after_s=4.0, max_attempts=3,
+    )
+    time.sleep(args.warmup)
+    win_id = _send_key_and_wait_marker(
+        x11, waiter, proc, win_id, "F7", "==== BENCH_START", 30.0, stderr_file,
+        retry_after_s=3.0, max_attempts=3,
+    )
+    time.sleep(args.seconds)
+    win_id = _send_key_and_wait_marker(
+        x11, waiter, proc, win_id, "F8", "==== BENCH_STOP", 30.0, stderr_file,
+        retry_after_s=3.0, max_attempts=3,
+    )
+    time.sleep(1.0)
+    return win_id
+
+
+def _run_single_place_mode(
+    x11: X11Controller,
+    exe: Path,
+    basedir: Path,
+    game_dir: Path,
+    mode: str,
+    args: argparse.Namespace,
+) -> Path:
+    save_name = args.save.removesuffix(".sav")
+    bench = game_dir / "benchmark.log"
+    console = basedir / "qconsole.log"
+    stderr_file = basedir / "perf_stderr.log"
+    bench_from = len(bench.read_text(encoding="utf-8", errors="replace").splitlines()) if bench.is_file() else 0
+    mode_cfg, common_cfg = _prepare_place_mode_cfg(game_dir, mode, save_name, console, stderr_file)
+
+    proc: subprocess.Popen[bytes] | None = None
+    try:
+        cmd = [str(exe), "-basedir", str(basedir), "-game", "ad", "-condebug", "+exec", f"qr_perf_{mode}.cfg"]
+        if getattr(args, "workers", 0) > 0:
+            cmd.extend(["-workers", str(args.workers)])
+        if args.no_sound:
+            cmd.append("-nosound")
+
+        with stderr_file.open("wb") as err_f:
+            proc = subprocess.Popen(cmd, cwd=str(basedir), env=display_env(), stdout=subprocess.DEVNULL, stderr=err_f)
+        print(f"[{mode}] started pid {proc.pid}")
+
+        waiter = ConsoleWaiter(console)
+        waiter.wait_for_marker(proc, "==== SAVE_LOADED", time.monotonic() + 150.0, stderr_file)
+        print(f"[{mode}] save loaded: True")
+        win_id = x11.wait_for_window(proc, timeout_s=150.0)
+        x11.force_focus(win_id, proc.pid, retries=10, sleep_s=0.25)
+        time.sleep(2 + args.warmup)
+        win_id = _run_place_capture_keys(x11, waiter, proc, win_id, args, stderr_file)
+
+        x11.force_focus(win_id, proc.pid, retries=3, sleep_s=0.15)
+        x11.send_key(win_id, proc.pid, "F10")
+        try:
+            proc.wait(timeout=10.0)
+        except subprocess.TimeoutExpired:
+            kill_process_gracefully(proc)
+        time.sleep(1.0)
+    finally:
+        kill_process_gracefully(proc)
+        for tmp_cfg in (mode_cfg, common_cfg):
+            if tmp_cfg.is_file():
+                tmp_cfg.unlink()
+
+    if not bench.is_file():
+        raise RuntimeError(f"no benchmark.log found at {bench}")
+    all_lines = bench.read_text(encoding="utf-8", errors="replace").splitlines()
+    new_lines = all_lines[min(bench_from, len(all_lines)) :]
+    if not new_lines:
+        raise RuntimeError(f"no new benchmark blocks written for mode {mode}")
+
+    label = args.tag if args.tag else save_name
+    safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", f"{label}-{mode}")
+    out_log = game_dir / f"perf-{safe_name}.log"
+    out_log.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    print(f"blocks copied to {out_log}")
+    formatted = format_place_blocks(parse_place_blocks(new_lines))
+    if formatted:
+        print(formatted)
+    return out_log
+
+
 def run_place(args: argparse.Namespace) -> list[Path]:
     basedir = Path(args.basedir).resolve() if args.basedir else default_basedir().resolve()
     exe = basedir / "quakeray"
     if not exe.is_file():
         raise FileNotFoundError(f"Missing Linux runtime binary: {exe}")
 
-    stage_ad_assets(
-        basedir,
-        ad_dir=args.ad_dir or None,
-        saves_dir=args.ad_saves_dir or None,
-    )
+    stage_ad_assets(basedir, ad_dir=args.ad_dir or None, saves_dir=args.ad_saves_dir or None)
 
     save_name = args.save.removesuffix(".sav")
     game_dir = basedir / "ad"
@@ -190,9 +302,6 @@ def run_place(args: argparse.Namespace) -> list[Path]:
 
     cfg = game_dir / "config.cfg"
     cfg_bak = game_dir / "config.cfg.perf_bak"
-    bench = game_dir / "benchmark.log"
-    console = basedir / "qconsole.log"
-    stderr_file = basedir / "perf_stderr.log"
     modes = ["gpumax", "cpumax"] if args.mode == "both" else [args.mode]
     written_logs: list[Path] = []
     config_backed_up_here = False
@@ -207,131 +316,7 @@ def run_place(args: argparse.Namespace) -> list[Path]:
 
             with X11Controller() as x11:
                 for mode in modes:
-                    template = PERF_DIR / f"qr_perf_{mode}.cfg"
-                    if not template.is_file():
-                        raise FileNotFoundError(f"Mode config not found: {template}")
-
-                    bench_from = len(bench.read_text(encoding="utf-8", errors="replace").splitlines()) if bench.is_file() else 0
-                    mode_cfg = game_dir / f"qr_perf_{mode}.cfg"
-                    common_cfg = game_dir / "qr_perf_common.cfg"
-                    run_cfg = (
-                        template.read_text(encoding="utf-8", errors="replace").rstrip("\r\n")
-                        + f"\nload {save_name}\necho ==== SAVE_LOADED\n"
-                        + f'bind F4 "load {save_name}; echo ==== RELOAD"\n'
-                        + 'bind F10 "menu_main; toggleconsole; quit; echo ==== QUIT"\n'
-                    )
-                    mode_cfg.write_text(run_cfg, encoding="ascii")
-                    shutil.copy2(PERF_DIR / "qr_perf_common.cfg", common_cfg)
-
-                    for stale in (console, stderr_file):
-                        if stale.is_file():
-                            stale.unlink()
-
-                    proc: subprocess.Popen[bytes] | None = None
-                    try:
-                        cmd = [
-                            str(exe),
-                            "-basedir",
-                            str(basedir),
-                            "-game",
-                            "ad",
-                            "-condebug",
-                            "+exec",
-                            f"qr_perf_{mode}.cfg",
-                        ]
-                        if args.no_sound:
-                            cmd.append("-nosound")
-
-                        with stderr_file.open("wb") as err_f:
-                            proc = subprocess.Popen(
-                                cmd,
-                                cwd=str(basedir),
-                                env=display_env(),
-                                stdout=subprocess.DEVNULL,
-                                stderr=err_f,
-                            )
-                        print(f"[{mode}] started pid {proc.pid}")
-
-                        waiter = ConsoleWaiter(console)
-                        waiter.wait_for_marker(proc, "==== SAVE_LOADED", time.monotonic() + 150.0, stderr_file)
-                        print(f"[{mode}] save loaded: True")
-                        win_id = x11.wait_for_window(proc, timeout_s=150.0)
-                        x11.force_focus(win_id, proc.pid, retries=10, sleep_s=0.25)
-                        time.sleep(2 + args.warmup)
-
-                        for arm_key, reload_marker in (("F4", "==== RELOAD"),):
-                            win_id = _send_key_and_wait_marker(
-                                x11,
-                                waiter,
-                                proc,
-                                win_id,
-                                arm_key,
-                                reload_marker,
-                                150.0,
-                                stderr_file,
-                                ack_marker="Loading game from",
-                                retry_after_s=4.0,
-                                max_attempts=3,
-                            )
-
-                            time.sleep(args.warmup)
-                            win_id = _send_key_and_wait_marker(
-                                x11,
-                                waiter,
-                                proc,
-                                win_id,
-                                "F7",
-                                "==== BENCH_START",
-                                30.0,
-                                stderr_file,
-                                retry_after_s=3.0,
-                                max_attempts=3,
-                            )
-
-                            time.sleep(args.seconds)
-                            win_id = _send_key_and_wait_marker(
-                                x11,
-                                waiter,
-                                proc,
-                                win_id,
-                                "F8",
-                                "==== BENCH_STOP",
-                                30.0,
-                                stderr_file,
-                                retry_after_s=3.0,
-                                max_attempts=3,
-                            )
-                            time.sleep(1.0)
-
-                        x11.force_focus(win_id, proc.pid, retries=3, sleep_s=0.15)
-                        x11.send_key(win_id, proc.pid, "F10")
-                        try:
-                            proc.wait(timeout=10.0)
-                        except subprocess.TimeoutExpired:
-                            kill_process_gracefully(proc)
-                        time.sleep(1.0)
-                    finally:
-                        kill_process_gracefully(proc)
-                        for tmp_cfg in (mode_cfg, common_cfg):
-                            if tmp_cfg.is_file():
-                                tmp_cfg.unlink()
-
-                    if not bench.is_file():
-                        raise RuntimeError(f"no benchmark.log found at {bench}")
-                    all_lines = bench.read_text(encoding="utf-8", errors="replace").splitlines()
-                    new_lines = all_lines[min(bench_from, len(all_lines)) :]
-                    if not new_lines:
-                        raise RuntimeError(f"no new benchmark blocks written for mode {mode}")
-
-                    label = args.tag if args.tag else save_name
-                    safe_name = re.sub(r"[^a-zA-Z0-9_.-]", "_", f"{label}-{mode}")
-                    out_log = game_dir / f"perf-{safe_name}.log"
-                    out_log.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
-                    written_logs.append(out_log)
-                    print(f"blocks copied to {out_log}")
-                    formatted = format_place_blocks(parse_place_blocks(new_lines))
-                    if formatted:
-                        print(formatted)
+                    written_logs.append(_run_single_place_mode(x11, exe, basedir, game_dir, mode, args))
         finally:
             if config_backed_up_here and cfg_bak.is_file():
                 shutil.copy2(cfg_bak, cfg)

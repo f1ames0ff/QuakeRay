@@ -24,6 +24,7 @@
 #include "r_gpu_part.h"
 #include "r_pinned_nails.h"
 #include "qr_qcvm_guard.h"
+#include "rt_alias_instancing.h"
 
 #include <float.h>
 #include <math.h>
@@ -37,11 +38,9 @@ cvar_t rt_dismember_max_chunks = {"rt_dismember_max_chunks", "96", CVAR_ARCHIVE}
 
 extern cvar_t rt_model_rough;
 extern cvar_t rt_model_metal;
-extern cvar_t rt_alias_persistent;
+extern cvar_t rt_alias_instancing;
 
 static const float kDefaultMeatUvBox[4] = {0.14f, 0.25f, 0.36f, 0.75f};
-static uint32_t    s_static_chunk_covered_count = 0u;
-static uint64_t    s_static_chunk_covered_mut_gen = 0u;
 
 #define MAX_PENDING_KILLS  64
 #define MAX_EXPLOSION_HITS 16
@@ -1208,8 +1207,6 @@ void QR_Physics_Shutdown (void)
 		return;
 
 	QR_Physics_ClearRagdolls ();
-	s_static_chunk_covered_count = 0u;
-	s_static_chunk_covered_mut_gen = 0u;
 	s_meat_texture = NULL;
 	Mod_ClearAllRigs ();
 	QR_PhysicsCore_Shutdown ();
@@ -2283,7 +2280,7 @@ int QR_Ragdoll_GetSeveredCap (int entnum, const void *model_key, const QrVertex 
 }
 
 static void UploadChunkGeometry (const qr_chunk_surf_render_t *geom, const gltexture_t *tx, qboolean exact_normals,
-                                 QrGeometryType geom_type, uint64_t unique_id, const QrTransform *transform,
+                                 uint64_t unique_id, uint32_t frozen_slot_id, const QrTransform *transform,
                                  int cluster)
 {
 	if (geom == NULL || geom->vertices == NULL || geom->indices == NULL || geom->num_vertices == 0u ||
@@ -2300,7 +2297,7 @@ static void UploadChunkGeometry (const qr_chunk_surf_render_t *geom, const gltex
 	QrGeometryUploadInfo info = {
 		.uniqueID = unique_id,
 		.flags = flags,
-		.geomType = geom_type,
+		.geomType = QR_GEOMETRY_TYPE_DYNAMIC,
 		.passThroughType =
 		    tx->rtalphatest ? QR_GEOMETRY_PASS_THROUGH_TYPE_ALPHA_TESTED : QR_GEOMETRY_PASS_THROUGH_TYPE_OPAQUE,
 		.visibilityType = QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
@@ -2319,6 +2316,8 @@ static void UploadChunkGeometry (const qr_chunk_surf_render_t *geom, const gltex
 		.transform = *transform,
 		.clusterOverride = (cluster > 0) ? (uint32_t)cluster : 0u,
 	};
+	info.instancedMeshKey = RT_PhysicsChunkInstancedMeshKey (
+	    CVAR_TO_BOOL (rt_alias_instancing), frozen_slot_id, (uint32_t)(unique_id & 0xFFu), &info);
 	TexMgr_FillSubsurfaceUpload (tx, &info);
 
 	const QrResult r = qrUploadGeometry (vulkan_globals.instance, &info);
@@ -2338,7 +2337,7 @@ static const gltexture_t *PickChunkSurfaceTexture (const aliashdr_t *surf, int s
 	return (surf->numskins > 0) ? surf->gltextures[sk][0] : NULL;
 }
 
-static void UploadSingleChunkRender (const qr_chunk_render_t *cr, QrGeometryType geom_type, uint64_t base_id)
+static void UploadSingleChunkRender (const qr_chunk_render_t *cr, uint32_t frozen_slot_id, uint64_t base_id)
 {
 	if (cr == NULL || !cr->active)
 		return;
@@ -2360,20 +2359,14 @@ static void UploadSingleChunkRender (const qr_chunk_render_t *cr, QrGeometryType
 		if (cr->surfaces[s].num_indices == 0u)
 			continue;
 		const gltexture_t *tx = PickChunkSurfaceTexture (surf, cr->skinnum);
-		UploadChunkGeometry (&cr->surfaces[s], tx, false, geom_type, base_id | s, &cr->transform, cluster);
+		UploadChunkGeometry (&cr->surfaces[s], tx, false, base_id | s, frozen_slot_id, &cr->transform, cluster);
 	}
 
 	if (cr->meat_cap.num_indices >= 3u)
 	{
 		const gltexture_t *meat = r_lightmap_cheatsafe ? whitetexture : s_meat_texture;
-		UploadChunkGeometry (&cr->meat_cap, meat, true, geom_type, base_id | 0xFEULL, &cr->transform, cluster);
+		UploadChunkGeometry (&cr->meat_cap, meat, true, base_id | 0xFEULL, frozen_slot_id, &cr->transform, cluster);
 	}
-}
-
-static qboolean CanUseStaticChunks (void)
-{
-	return s_host_initialized && CVAR_TO_BOOL (rt_alias_persistent) && CVAR_TO_BOOL (r_drawentities) &&
-	       !r_lightmap_cheatsafe && (CVAR_TO_BOOL (rt_ragdoll) || CVAR_TO_BOOL (rt_dismember));
 }
 
 static qboolean CanDrawChunksFrame (void)
@@ -2384,64 +2377,17 @@ static qboolean CanDrawChunksFrame (void)
 
 int QR_Physics_StaticChunksNeedsSubmit (void)
 {
-	if (!CanUseStaticChunks ())
-		return (s_static_chunk_covered_count > 0u) ? 1 : 0;
-
-	uint32_t promoted = 0u;
-	uint32_t pending = 0u;
-	uint64_t mut_gen = 0u;
-	QR_PhysicsCore_GetFrozenStaticState (&promoted, &pending, &mut_gen);
-	if (mut_gen != s_static_chunk_covered_mut_gen || promoted != s_static_chunk_covered_count)
-		return 1;
-	const uint32_t dyn = QR_PhysicsCore_GetDynamicChunkCount ();
-	return (pending > 0u && (dyn == 0u || pending >= 24u)) ? 1 : 0;
+	return 0;
 }
 
 void QR_Physics_StaticChunksPrepare (void)
 {
-	if (!CanUseStaticChunks ())
-	{
+	if (s_host_initialized)
 		QR_PhysicsCore_ResetFrozenStaticPromotion ();
-		uint64_t mut_gen = 0u;
-		QR_PhysicsCore_GetFrozenStaticState (NULL, NULL, &mut_gen);
-		s_static_chunk_covered_count = 0u;
-		s_static_chunk_covered_mut_gen = mut_gen;
-		return;
-	}
-
-	QR_PhysicsCore_PromoteFrozenChunksToStatic ();
-	const uint32_t frozen = QR_PhysicsCore_GetFrozenChunkCount ();
-	for (uint32_t i = 0u; i < frozen; i++)
-	{
-		qr_chunk_render_t cr;
-		if (QR_PhysicsCore_GetFrozenChunkRender (i, &cr) && cr.promoted_to_static && cr.cluster <= 0 &&
-		    cl.worldmodel != NULL)
-		{
-			vec3_t pos = {cr.curr_pos_qu[0], cr.curr_pos_qu[1], cr.curr_pos_qu[2]};
-			QR_PhysicsCore_SetFrozenChunkCluster (i, RT_ResolvePointCluster (pos));
-		}
-	}
-	uint32_t promoted = 0u;
-	uint64_t mut_gen = 0u;
-	QR_PhysicsCore_GetFrozenStaticState (&promoted, NULL, &mut_gen);
-	s_static_chunk_covered_count = promoted;
-	s_static_chunk_covered_mut_gen = mut_gen;
 }
 
 void QR_Physics_StaticChunksUpload (void)
 {
-	if (!CanDrawChunksFrame () || !CanUseStaticChunks ())
-		return;
-
-	const uint32_t frozen = QR_PhysicsCore_GetFrozenChunkCount ();
-	for (uint32_t i = 0u; i < frozen; i++)
-	{
-		qr_chunk_render_t cr;
-		if (!QR_PhysicsCore_GetFrozenChunkRender (i, &cr) || !cr.active || !cr.promoted_to_static)
-			continue;
-		const uint64_t base_id = 0x5343484B00000000ULL | (((uint64_t)cr.slot_id & 0xFFFFFFULL) << 8);
-		UploadSingleChunkRender (&cr, QR_GEOMETRY_TYPE_STATIC, base_id);
-	}
 }
 
 void QR_Physics_UploadChunks (void)
@@ -2451,9 +2397,7 @@ void QR_Physics_UploadChunks (void)
 
 	const uint32_t dyn = QR_PhysicsCore_GetDynamicChunkCount ();
 	const uint32_t frozen = QR_PhysicsCore_GetFrozenChunkCount ();
-	uint32_t       static_promoted = 0u;
-	QR_PhysicsCore_GetFrozenStaticState (&static_promoted, NULL, NULL);
-	if (dyn == 0u && frozen <= static_promoted)
+	if (dyn == 0u && frozen == 0u)
 		return;
 
 	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_ALIAS);
@@ -2465,17 +2409,27 @@ void QR_Physics_UploadChunks (void)
 			if (QR_PhysicsCore_GetChunkRender (slot, &cr) && cr.active)
 			{
 				const uint64_t base_id = 0x43484E4B00000000ULL | ((uint64_t)slot << 8);
-				UploadSingleChunkRender (&cr, QR_GEOMETRY_TYPE_DYNAMIC, base_id);
+				UploadSingleChunkRender (&cr, 0u, base_id);
 			}
 		}
 	}
 	for (uint32_t i = 0u; i < frozen; i++)
 	{
 		qr_chunk_render_t cr;
-		if (QR_PhysicsCore_GetFrozenChunkRender (i, &cr) && cr.active && !cr.promoted_to_static)
+		if (QR_PhysicsCore_GetFrozenChunkRender (i, &cr) && cr.active)
 		{
+			if (cr.cluster <= 0 && cl.worldmodel != NULL)
+			{
+				vec3_t    pos = {cr.curr_pos_qu[0], cr.curr_pos_qu[1], cr.curr_pos_qu[2]};
+				const int cluster = RT_ResolvePointCluster (pos);
+				if (cluster > 0)
+				{
+					QR_PhysicsCore_SetFrozenChunkCluster (i, cluster);
+					cr.cluster = cluster;
+				}
+			}
 			const uint64_t base_id = 0x5343484B00000000ULL | (((uint64_t)cr.slot_id & 0xFFFFFFULL) << 8);
-			UploadSingleChunkRender (&cr, QR_GEOMETRY_TYPE_DYNAMIC, base_id);
+			UploadSingleChunkRender (&cr, cr.slot_id, base_id);
 		}
 	}
 	qrUploadLanePop (vulkan_globals.instance);

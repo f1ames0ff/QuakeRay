@@ -37,6 +37,7 @@ void          GL_CaptureEndRenderingSnapshot (gl_end_rendering_context_t *contex
 task_handle_t GL_EndRendering (gl_end_rendering_context_t *context);
 void          GL_AcquireRenderingTask (void *unused);
 void          GL_SynchronizeEndRenderingTask (void);
+void          Host_SynchronizePostDrawTasks (void);
 
 extern int glx, gly, glwidth, glheight;
 
@@ -159,6 +160,7 @@ typedef enum
 	CBX_ENTITIES_4,
 	CBX_ENTITIES_5,
 	CBX_SKY_AND_WATER,
+	CBX_WATER_ANIM,
 	CBX_ALPHA_ENTITIES,
 	CBX_PARTICLES,
 	CBX_VIEW_MODEL,
@@ -190,6 +192,8 @@ typedef struct
 	qboolean     debug_utils;
 	cb_context_t primary_cb_context;
 	cb_context_t secondary_cb_contexts[CBX_NUM];
+	cb_context_t worker_cb_contexts[MAX_TASK_WORKERS];
+	int          num_worker_cb_contexts;
 	qboolean     supersampling;
 	qboolean     non_solid_fill;
 	qboolean     screen_effects_sops;
@@ -354,9 +358,11 @@ void R_TranslatePlayerSkin (int playernum);
 void R_TranslateNewPlayerSkin (int playernum); // johnfitz -- this handles cases when the actual texture changes
 
 void R_DrawWorld (cb_context_t *cbx);
+void R_AdvanceAliasEntityLerp (entity_t *e);
 void R_DrawAliasModel (cb_context_t *cbx, entity_t *e, int entuniqueid);
 void R_DrawBrushModel (cb_context_t *cbx, entity_t *e, int chain, int entuniqueid);
 void R_DrawSpriteModel (cb_context_t *cbx, entity_t *e, int entuniqueid);
+void R_ReportFrameSpeeds (void);
 
 void R_DrawTextureChains_Water (cb_context_t *cbx, qmodel_t *model, entity_t *ent, texchain_t chain, int entuniqueid);
 
