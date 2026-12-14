@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.79.0
+
+### Fixed & Changed
+- **Volumetric fog wall-leak elimination, isolated light shafts, & DTAL spotlight polish (`QuakeRaySDK 0.85.0`)** — updated the `renderer` submodule to [`QuakeRaySDK 0.85.0`](https://github.com/f1ames0ff/QuakeRaySDK):
+  - **Isolated local light shafts:** enabling **Light Shafts** without explicit **Level Fog** keeps ambient medium density at zero so dark rooms are no longer filled with global haze.
+  - **Volumetric fog wall/corner leak & discrete froxel dot fixes:** upgraded volumetric depth bounds to min/max `RG32F` intervals wired to 4-tap bilateral XY accum lookup across arch silhouettes, added boundary-band opaque wall clipping and `WORLD_2` sky-brush enforcement on hollow BSP sun rays, added 4-tap depth-aware temporal history rejection, decoupled coarser transparency froxels when sun or wall boundaries are active, clamped probe/froxel low-weight normalization spikes, and added near-field LightGrid soft-core regularization.
+  - **Soft rounded & compound DTAL spotlights + editor Group Edit fixes:** smoothed DTAL spotlight falloff across all polygon edges, merged contiguous compound DTAL fixtures into one area-weighted directional spotlight in **Spotlight** mode, gated nested DTAL options on **Cast Area Light**, normalized `detail_*` system labels, and synchronized `Heat Haze` / `Light Shafts` across entity **Group Edit** and multi-selections.
+
 ## v0.78.0
 
 ### Added & Changed
