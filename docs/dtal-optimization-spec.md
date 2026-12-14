@@ -197,7 +197,7 @@ If a singleton test exceeds those limits, use the CPU/numerical reference or a b
 
 ## 8. Build, publication and lifetime
 
-Keep rebuild work at the existing safe world preparation boundary. Cvar/editor callbacks only mark invalidation; coalesce slider changes.
+Keep rebuild work at the existing safe world preparation boundary. Cvar/editor callbacks only mark invalidation; coalesce slider changes (note: the legacy in-game `qr_editor.c` Light Editor UI was removed in v0.71.0; DTAL settings remain available via cvars and standalone `quakerayeditor`).
 
 Initial implementation:
 
@@ -255,7 +255,7 @@ Keep UID-to-current-index resolution in existing publication. A does not add ano
 
 ### A3. Controls, measurement and acceptance
 
-- [x] Add global Light Editor controls and light-only coalesced rebuild requests.
+- [x] Add global Light Editor controls and light-only coalesced rebuild requests *(legacy in-game `qr_editor.c` UI removed in v0.71.0; controls remain via cvars and standalone `quakerayeditor`)*.
 - [ ] Add group/member debug views and counts/time/memory/upload diagnostics.
       (Parent/member/budget/coverage counts and the member memory budget are reported;
       no per-group/member debug view was added and no GPU timing was measured.)
@@ -278,7 +278,7 @@ branch is not a numerical reference for member sampling.
 | `Quake/rt_dtal_groups.c`, `.h` (new), CMake | Plain builder/cache and tests |
 | `Quake/r_world.c`, `glquake.h` | Static collector, current emission helpers, source-domain adapter |
 | `Quake/gl_texmgr.c`, `.h` if needed | Conservative support and estimate metadata |
-| `Quake/gl_vidsdl.c`, `qr_editor.c`, `rt_dtal_debug.*` | Settings, coalescing, diagnostic views |
+| `Quake/gl_vidsdl.c`, `rt_dtal_debug.*` *(legacy `qr_editor.c` removed in v0.71.0)* | Settings, coalescing, diagnostic views |
 | `Quake/gl_rlight.c` only for group adapter | Group bounds/coverage registration and reporting; capacity/ranking overhaul is B |
 | `qray.h`, `qray.cpp`, `VulkanDevice.*`, `Scene.*`, `LightManager.*` | New source type, buffers, parameters and existing publication |
 | `ClusterLightLists.*` only for group-domain adapter | Bounds/multi-cluster eligibility; no fast/tail redesign |

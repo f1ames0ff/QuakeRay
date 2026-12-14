@@ -216,7 +216,7 @@ if (-not (Test-Path $gameDir)) { New-Item -ItemType Directory -Path $gameDir -Fo
 
 # The engine assets live in one qray.pkz; loose copies left by earlier builds
 # would shadow it and are removed first.
-foreach ($stale in @("materials", "textures", "progs", "mdl_skins", "shaders", "gfx")) {
+foreach ($stale in @("materials", "textures", "progs", "mdl_skins", "shaders", "gfx", "rigs")) {
     $stalePath = Join-Path $gameDir $stale
     if (Test-Path $stalePath) { Remove-Item $stalePath -Recurse -Force }
 }
@@ -226,9 +226,16 @@ if (Test-Path $staleGfx) { Remove-Item $staleGfx -Recurse -Force }
 $stalePak = Join-Path $BuildDir "vkquake.pak"
 if (Test-Path $stalePak) { Remove-Item $stalePak -Force }
 
-# The material definitions are the one engine file the editor rewrites, so they
-# stay loose as the gamedir's qray.materials.yaml.
+# The material definitions stay loose as the gamedir's qray.materials.yaml so
+# the standalone editor can modify them.
 Copy-Item (Join-Path $srcRoot "materials.yaml") (Join-Path $gameDir "qray.materials.yaml") -Force
+
+$hrtfSrc = Join-Path $PSScriptRoot "renderer\Assets\audio\quakeray-neutral.mhr"
+if (Test-Path $hrtfSrc) {
+    $hrtfDir = Join-Path $BuildDir "hrtf"
+    if (-not (Test-Path $hrtfDir)) { New-Item -ItemType Directory -Path $hrtfDir -Force | Out-Null }
+    Copy-Item $hrtfSrc (Join-Path $hrtfDir "quakeray-neutral.mhr") -Force
+}
 
 $stage = Join-Path $BuildDir "qray_stage"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -274,6 +281,12 @@ foreach ($f in @("textures/BlueNoise_LDR_RGBA_128.png", "textures/WaterNormal_n.
 $stageGfx = Join-Path $stage "gfx"
 New-Item -ItemType Directory -Path $stageGfx -Force | Out-Null
 Get-ChildItem -Path $assetRoot -File | Copy-Item -Destination $stageGfx -Force
+$rigsSrc = Join-Path $assetRoot "rigs"
+if (Test-Path $rigsSrc) {
+    $stageRigs = Join-Path $stage "rigs"
+    New-Item -ItemType Directory -Path $stageRigs -Force | Out-Null
+    Get-ChildItem -Path $rigsSrc -Filter "*.qrig" -File | Copy-Item -Destination $stageRigs -Force
+}
 Copy-Item (Join-Path $PSScriptRoot "third_party\imgui\fonts\Roboto-Regular.ttf") (Join-Path $stageGfx "Roboto-Regular.ttf") -Force
 
 # The engine's own UI pack: its menu artwork reaches the game through qray.pkz.

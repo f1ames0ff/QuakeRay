@@ -1,5 +1,95 @@
 # Changelog
 
+## v0.79.0
+
+### Fixed & Changed
+- **Volumetric fog wall-leak elimination, isolated light shafts, & DTAL spotlight polish (`QuakeRaySDK 0.85.0`)** — updated the `renderer` submodule to [`QuakeRaySDK 0.85.0`](https://github.com/f1ames0ff/QuakeRaySDK):
+  - **Isolated local light shafts:** enabling **Light Shafts** without explicit **Level Fog** keeps ambient medium density at zero so dark rooms are no longer filled with global haze.
+  - **Volumetric fog wall/corner leak & discrete froxel dot fixes:** upgraded volumetric depth bounds to min/max `RG32F` intervals wired to 4-tap bilateral XY accum lookup across arch silhouettes, added boundary-band opaque wall clipping and `WORLD_2` sky-brush enforcement on hollow BSP sun rays, added 4-tap depth-aware temporal history rejection, decoupled coarser transparency froxels when sun or wall boundaries are active, clamped probe/froxel low-weight normalization spikes, and added near-field LightGrid soft-core regularization.
+  - **Soft rounded & compound DTAL spotlights + editor Group Edit fixes:** smoothed DTAL spotlight falloff across all polygon edges, merged contiguous compound DTAL fixtures into one area-weighted directional spotlight in **Spotlight** mode, gated nested DTAL options on **Cast Area Light**, normalized `detail_*` system labels, and synchronized `Heat Haze` / `Light Shafts` across entity **Group Edit** and multi-selections.
+
+## v0.78.0
+
+### Added & Changed
+- **Stage-2 multithreaded host runtime & work-stealing (`QuakeRaySDK 0.84.0`)** — updated the `renderer` submodule to [`QuakeRaySDK 0.84.0`](https://github.com/f1ames0ff/QuakeRaySDK), parallelizing entity snapshot/model traversal, visibility marking, light submission, GPU particle simulation/upload, audio acoustics, and multi-worker RHI command-list recording with async frame-preparation overlap.
+- **Persistent ragdoll corpse geometry & DTAL stabilization** — settled ragdoll corpses now keep separate GPU geometry updates instead of triggering full static world AS rebuilds (`Mod_BuildStaticWorldGeometry`), eliminating 100–200 ms frame hitches on monster deaths and preserving accumulated blood stains and surface decals; DTAL source grouping and stress/chaos validation suites are enabled and verified under multi-worker contention.
+
+## v0.77.0
+
+### Added & Changed
+- **AMD FSR SDK 2.4, FSR 4.1.2 & Frame Generation 4.0.2 / 3.1.6 (`QuakeRaySDK 0.83.0`)** — updated the `renderer` submodule to [`QuakeRaySDK 0.83.0`](https://github.com/f1ames0ff/QuakeRaySDK) (`QR_API_VERSION 1.11.0000`), integrating runtime-loaded **AMD FSR 4 (`4.1.2`)** ML upscaling and **AMD FSR Frame Generation (`4.0.2` ML / `3.1.6` analytical)** via optional side-by-side signed Windows AMD add-on DLLs (`ffx/` or next to `quakeray.exe`), alongside source-built FSR 3.1 (`3.1.6`) on Windows and Linux.
+- **Explicit availability states, context recreation, & strict VSync pacing** — Video Options now show explicit `Not available` / `Not supported on Linux` states for FSR 4 / Frame Generation without silent fallback, cleanly recreate upscaler/FG contexts across mode switches, report generated presented FPS in the performance HUD, and enforce VSync (`vsync (Frame Gen)`) while Frame Generation is active.
+
+## v0.76.0
+
+### Added & Changed
+- **Standalone editor dismemberment authoring & shared 3D gizmo (`QuakeRaySDK 0.74.0`)** — updated the `renderer` submodule to `QuakeRaySDK 0.74.0`, adding the **Physics** tab in `quakerayeditor` for visual `.mdl`/`.qrig` dismemberment cut-plane authoring, live capped mesh slicing preview, cut-preset copy/paste, `qray.dismember.yaml` persistence, and a shared 3D translate/rotate gizmo across lights and cut planes.
+
+## v0.75.0
+
+### Added
+- **Jolt Physics articulated ragdolls & procedural dismemberment** — integrated **Jolt Physics** through [`QuakeRaySDK 0.73.0`](https://github.com/f1ames0ff/QuakeRaySDK) (`qray::dismember` and `qray::physics`), adding jointed ragdolls, capped bounded-plane dismemberment, full-weapon collision/dismemberment against fallen corpses, embedded nails on corpses with severed-limb ejection, and a new **Options → Physics** menu (`rt_ragdoll`, `rt_dismember`).
+- **Supernailgun wall-pinning** — fatal Supernailgun hits within 45° of geometry pin the impacted ragdoll limb permanently to the wall with a 1–3 second bleeding stream while keeping both the nail and red blood mark locked in place.
+- **Prebaked monster rigs & `qrig_baker`** — added the offline SSDR rig baker (`qrig_baker`), `73` prebaked `.qrig` skeletons, and `gfx/qray.dismember.yaml` / `gfx/qray.physics.yaml` configurations across base Quake and expansion monsters.
+
+## v0.74.0
+
+### Added
+- **Moving-brush local-space surface stains** — GPU particle impacts now stamp blood, acid, and molten stains into per-object local coordinates on doors, lifts, and movable brush entities via [`QuakeRaySDK 0.72.0`](https://github.com/f1ames0ff/QuakeRaySDK) (`QR_API_VERSION 1.10.0000`) so stains travel accurately with the brush.
+- **Exact air-free BSP map liquid medium extractor** — added a pure C BSP half-space polyhedron clipper (`r_map_media`) that builds tight air-free medium boxes from `cl.worldmodel` (ignoring inflated `qbsp` leaf bounds and teleporter-only volumes) so blood and surface stains behave consistently around water and slime pools (including `E3M1`).
+- **Dynamic-only blood nail decals on monsters** — embedded nails stamp dynamic-only red blood entry decals aligned to the impacted triangle surface without bleeding onto walls behind the target.
+
+### Changed & Fixed
+- **Liquid blood optics & decal-floor pass-through guard** — tuned GPU blood velocity/radius/absorption response in air and underwater, enabled screen-space blood splats on both classic and liquid modes, and prevented `PASS_THROUGH` medium volumes beneath solid decal-receiving floors from suppressing surface stains.
+
+## v0.73.0
+
+### Added
+- **Viewmodel-scale weapon heat haze** — sustained fire on supported weapons emits compact near-barrel thermal refraction primitives through [`QuakeRaySDK 0.71.0`](https://github.com/f1ames0ff/QuakeRaySDK) while masking out the first-person weapon itself so background geometry shimmers cleanly without distorting the gun model.
+
+### Changed
+- **Weapon barrel heat glow & cooling curves** — refined heating/cooling response across shotguns, super nailgun, and lightning gun with a smooth emissive activation ramp in shaders for gradual barrel warm-up instead of abrupt color pop.
+- **Underwater barrel smoke suppression** — viewmodel barrel smoke wisps no longer spawn or linger while submerged in water, slime, or lava.
+
+## v0.72.0
+
+### Added
+- **Neutral bass-flat HRTF profile (`quakeray-neutral.mhr`)** — generated a diffuse-field-equalized HRTF dataset shipped via `QuakeRaySDK` that preserves sub-bass weight without manual EQ while retaining accurate binaural localization; selectable alongside `kemar` and `off` via `s_openal_hrtf_profile` and **Sound Options → Spatial sound**.
+- **Geometry-aware OpenAL EFX room acoustics** — added real-time BSP ray probing around the listener (`Quake/snd_acoustics.c`) driving OpenAL EFX `EAXReverb` room presets, wall/obstacle occlusion, underwater filtering, and sky-cone detection so open courtyards vent sound upward instead of echoing like indoor halls; controlled via **Sound Options → Room acoustics** (`off` / `subtle` / `normal`).
+- **Smooth exponential distance attenuation** — replaced abrupt linear distance cutoffs with smooth exponential falloff and extended dynamic range for explosions and heavy weapon fire.
+- **Reusable `qray::audio` module in `QuakeRaySDK`** — extracted the OpenAL Soft device/HRTF/resampler selection, EFX reverb/filter routing, and acoustics math into `QuakeRaySDK`'s `qray::audio` library alongside dedicated SDK audio unit tests (`qray_audio_tests`).
+
+### Changed
+- **Direct stereo bypass & native-rate Sinc resampling** — first-person weapon/player sounds, ambient tracks, UI sounds, and music bypass binaural coloration as uncolored stereo (`AL_DIRECT_CHANNELS_SOFT`), while OpenAL Soft runs at native 48 kHz / 23rd-order Sinc resampling for crisp, unaliased playback across 11–48 kHz assets.
+
+### Removed
+- **5-band graphic equalizer removed** — removed `equalizer`, `s_eq_60`, `s_eq_230`, `s_eq_910`, `s_eq_3600`, `s_eq_14000`, the Sound Options entry, and `Quake/snd_eq.{h,c}` / `Quake/snd_eq_gui.c`, which are no longer needed with the neutral bass-flat HRTF profile.
+
+## v0.71.1
+
+### Fixed
+- **Eliminated CPU write-combined staging readback regression (`QuakeRaySDK 0.70.1`)** — switched CPU-read staging and GPU readback allocations (`GeomInfoManager`, `LightManager` light/grid staging, static `VertexCollector` vertex staging, `Tonemapping`, and `RayStats`) to `HOST_CACHED` coherent system memory while keeping streaming uploads write-combined, and added a stationary fast-path for instanced dirty-AABB checks (cutting `RHI_setup` CPU overhead from ~9.0 ms to ~0.6 ms and `prepare` from ~1.1 ms to ~0.14 ms on `ad_tears`).
+- **Eliminated BLAS/TLAS frame spikes on breakable props and 3D debris** — added resident instanced alias BLAS caching, decoupled movable brush in-place refit, and monotonic dynamic BLAS headroom (merged in `v0.71.0` hotfix).
+
+## v0.71.0
+
+### Removed
+- **Legacy in-game visual editor removed** — deleted the legacy coupled in-game editor (`qr_editor`, `qr_editor_stop`, `qr_lights_regen`, `qr_material_editor_debug`, `qr_devmode`, `rt_sky_sun_edit`, `dlightspot`, and `Quake/qr_editor.c`/`.h`) from the game binary. All visual authoring now lives in the standalone `quakerayeditor` application, while the QuakeRay engine retains runtime `qray.materials.yaml` / `qray.lights.yaml` loading and Dear ImGui host dialogs and telemetry HUD.
+
+### Changed
+- **`-developer` launch flag & standalone `camera_observer`** — replaced the retired `qr_devmode` cvar with the `-developer` command-line flag (`developer 1`) and promoted `camera_observer` to a standalone developer-mode console command (while keeping `photocam` available for normal play).
+
+### Fixed
+- **Unpaused animation and dynamic entities in `camera_observer` / `photocam`** — unpausing world simulation with `Space` inside free-camera modes now advances renderer shader time (`currentTime`) so lava/teleporter warps and procedural sky/clouds animate normally, and continues sending FTE entity-delta frame acknowledgments (`CL_SendMove(NULL)`) so dynamic entities such as lava balls no longer flicker or drop.
+
+## v0.70.0
+
+### Added
+- **Synchronized `0.70.0` engine and `QuakeRaySDK` release with id Tech 8 real-time lighting** — integrates the cascaded world-space GPU Light Grid (15-axis SAT oriented bounding-box culling + power-weighted tail reservoir), 2-pass temporal/spatial Direct ReSTIR (`rt_restir 1` by default), cascaded and active-streaming local Irradiance Volumes, 16-byte hash World Radiance Cache with same-frame warmup, 3-tier Final Gather GI (`rt_final_gather 1` with `rt_final_gather_quality` half/quarter toggle in the Lighting menu), Relief POM SSDO + contact shadows, merged single-pass Wronski transparency froxels, and multi-window Async Compute overlap.
+
+### Changed
+- **id Tech 8 lighting enabled by default; legacy cluster light-list and light-statistics subsystems removed** — `rt_restir`, `rt_light_grid`, `rt_light_volume`, `rt_radiance_cache`, `rt_radiance_cache_split`, `rt_final_gather`, `rt_ssdo`, `rt_transparency_froxel`, and `rt_async_compute` default ON, while the legacy Q2RTX per-cluster light lists, compressed cluster PVS uploads, per-cluster light statistics, and their cvars/commands/telemetry have been completely removed across both engine and `QuakeRaySDK` (retaining only the cluster sky-visibility map and room cluster bounds/flags).
+
 ## v0.60.1
 
 ### Changed

@@ -33,8 +33,6 @@ extern cvar_t rt_brush_metal, rt_brush_rough, rt_enable_pvs;
 
 #define MAX_EXTENT 18
 
-#define RT_ANIM_FRAME_STEP 2
-
 struct lightmap_s *lightmaps;
 int                lightmap_count;
 int                last_lightmap_allocated;
@@ -176,52 +174,40 @@ texture_t *R_TextureAnimation (texture_t *base, int frame)
 	return base;
 }
 
-static texture_t *R_AnimationFrameTexture (texture_t *base, int selector, int frame)
-{
-	texture_t *start, *t;
-
-	if (selector && base->alternate_anims)
-		base = base->alternate_anims;
-
-	start = base;
-
-	for (t = start; t != NULL; t = t->anim_next)
-	{
-		if (t->anim_min / RT_ANIM_FRAME_STEP == frame)
-			return t;
-
-		if (t->anim_next == NULL || t->anim_next == start)
-			break;
-	}
-
-	return NULL;
-}
-
-static const entity_t *rt_texture_frame_ent;
-static int             rt_texture_frame = -1;
-
-void R_SetTextureFrameOverride (const entity_t *ent, int frame)
-{
-	rt_texture_frame_ent = (ent != NULL && frame >= 0) ? ent : NULL;
-	rt_texture_frame = (ent != NULL && frame >= 0) ? frame : -1;
-}
-
-texture_t *R_TextureForEntityFrame (texture_t *base, const entity_t *ent)
-{
-	if (ent != NULL && ent == rt_texture_frame_ent && rt_texture_frame >= 0)
-	{
-		texture_t *pinned = R_AnimationFrameTexture (base, ent->frame, rt_texture_frame);
-
-		if (pinned)
-			return pinned;
-	}
-
-	return R_TextureAnimation (base, ent != NULL ? ent->frame : 0);
-}
-
 static QrGeometryUploadFlags RT_PolyDecalUploadFlag (qboolean is_sky)
 {
 	return is_sky ? 0u : QR_GEOMETRY_UPLOAD_RECEIVE_DECALS_BIT;
+}
+
+static void RT_UploadSkyDepthOccluder (
+	qboolean is_sky, const QrVertex *vertices, uint32_t vertex_count,
+	const uint32_t *indices, uint32_t index_count, const QrTransform *transform)
+{
+	if (!is_sky || index_count == 0u || indices == NULL)
+		return;
+
+	QrRasterizedGeometryUploadInfo depth_info = {
+		.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
+		.vertexCount = vertex_count,
+		.pVertices = vertices,
+		.indexCount = index_count,
+		.pIndices = indices,
+		.transform = *transform,
+		.color = {{1.0f, 1.0f, 1.0f, 1.0f}},
+		.texCoordScale = {1.0f, 1.0f},
+		.texCoordOffset = {0.0f, 0.0f},
+		.material = QR_NO_MATERIAL,
+		.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
+		                 QR_RASTERIZED_GEOMETRY_STATE_DEPTH_WRITE |
+		                 QR_RASTERIZED_GEOMETRY_STATE_DEPTH_ONLY,
+		.blendFuncSrc = 0,
+		.blendFuncDst = 0,
+	};
+
+	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_SKY);
+	QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &depth_info, NULL, NULL);
+	qrUploadLanePop (vulkan_globals.instance);
+	QR_CHECK (r);
 }
 
 /*
@@ -306,6 +292,9 @@ void DrawGLPoly (
 	}
 	else
 	{
+		const uint32_t  index_count = (uint32_t)RT_GetFanIndexCount (numverts);
+		const uint32_t *indices = RT_GetFanIndices (numverts);
+
 		QrGeometryUploadInfo info = {
 			.uniqueID = uniqueid,
 			.flags = QR_GEOMETRY_UPLOAD_GENERATE_NORMALS_BIT |
@@ -316,8 +305,8 @@ void DrawGLPoly (
 			.visibilityType = is_sky ? QR_GEOMETRY_VISIBILITY_TYPE_SKY : QR_GEOMETRY_VISIBILITY_TYPE_WORLD_0,
 			.vertexCount = numverts,
 			.pVertices = vertices,
-			.indexCount = RT_GetFanIndexCount (numverts),
-			.pIndices = RT_GetFanIndices (numverts),
+			.indexCount = index_count,
+			.pIndices = indices,
 			.layerColors = {{color[0], color[1], color[2], alpha}},
 			.layerBlendingTypes = {QR_GEOMETRY_MATERIAL_BLEND_TYPE_OPAQUE},
 			.texCoordScale = {tex ? tex->rtuvscale[0] : 1.0f, tex ? tex->rtuvscale[1] : 1.0f},
@@ -335,6 +324,8 @@ void DrawGLPoly (
 		QrResult r = qrUploadGeometry (vulkan_globals.instance, &info);
 		qrUploadLanePop (vulkan_globals.instance);
 		QR_CHECK (r);
+
+		RT_UploadSkyDepthOccluder (is_sky, vertices, (uint32_t)numverts, indices, index_count, transform);
 	}
 }
 
@@ -353,17 +344,22 @@ R_DrawBrushModel
 */
 void R_DrawBrushModel (cb_context_t *cbx, entity_t *e, int chain, int entuniqueid)
 {
-	int         i;
-	msurface_t *psurf;
-	float       dot;
-	mplane_t   *pplane;
-	qmodel_t   *clmodel;
+	qmodel_t      *clmodel;
 	vec3_t         modelorg = {0.0f, 0.0f, 0.0f};
 	const qboolean use_pvs = CVAR_TO_BOOL (rt_enable_pvs);
+
+	(void)chain;
 
 	if (use_pvs)
 	{
 		if (R_CullModelForEntity (e))
+			return;
+	}
+	else
+	{
+		if (RT_StaticMovableTryFastDraw (e, entuniqueid))
+			return;
+		if (RT_StaticBrushTryFastDraw (e, entuniqueid))
 			return;
 	}
 
@@ -385,31 +381,7 @@ void R_DrawBrushModel (cb_context_t *cbx, entity_t *e, int chain, int entuniquei
 		}
 	}
 
-	psurf = &clmodel->surfaces[clmodel->firstmodelsurface];
-
-	const double prof_chain = RT_Prof_Begin ();
-	R_ClearTextureChains (clmodel, chain);
-	uint32_t brushpolys = 0;
-	for (i = 0; i < clmodel->nummodelsurfaces; i++, psurf++)
-	{
-		if (use_pvs)
-		{
-			pplane = psurf->plane;
-			dot = DotProduct (modelorg, pplane->normal) - pplane->dist;
-			if ((!(psurf->flags & SURF_PLANEBACK) || dot >= -BACKFACE_EPSILON) && (psurf->flags & SURF_PLANEBACK || dot <= BACKFACE_EPSILON))
-				continue;
-		}
-
-        R_ChainSurface (psurf, chain);
-        brushpolys++;
-    }
-
-	if (brushpolys != 0)
-		Atomic_AddUInt32 (&rs_brushpolys, brushpolys);
-
-	RT_Prof_End (RT_PROF_BRUSH_CHAIN, prof_chain);
-	R_DrawTextureChains (cbx, clmodel, e, chain, entuniqueid);
-	R_DrawTextureChains_Water (cbx, clmodel, e, chain, entuniqueid);
+	RT_DrawBrushModelLocal (cbx, clmodel, e, entuniqueid, use_pvs, modelorg);
 }
 
 /*

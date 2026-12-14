@@ -24,7 +24,7 @@
     (qray.pkz -- the shaders, textures with the material textures and the model
     skins, luma and gloss maps among them, the axe cursor artwork, the GUI font
     and the BlueNoise / WaterNormal tables -- and the loose qray.materials.yaml
-    the editor rewrites), the standard config as id1/config.cfg, and the
+    edited by the standalone editor), the standard config as id1/config.cfg, and the
     documentation into a single ZIP ready for distribution.
 
     The engine binary is taken from the Release configuration, which is built
@@ -135,6 +135,18 @@ if (-not (Test-Path $standardConfig)) {
 Copy-Item $standardConfig (Join-Path $stageId1 "config.cfg") -Force
 Write-Host "Added id1\config.cfg"
 
+# 3b) Neutral HRTF dataset next to the executable.
+$hrtfSrc = Join-Path $BuildDir "hrtf\quakeray-neutral.mhr"
+if (-not (Test-Path $hrtfSrc)) {
+    $hrtfSrc = Join-Path $repoRoot "renderer\Assets\audio\quakeray-neutral.mhr"
+}
+if (Test-Path $hrtfSrc) {
+    $stageHrtf = Join-Path $stage "hrtf"
+    New-Item -ItemType Directory -Path $stageHrtf -Force | Out-Null
+    Copy-Item $hrtfSrc (Join-Path $stageHrtf "quakeray-neutral.mhr") -Force
+    Write-Host "Added hrtf\quakeray-neutral.mhr"
+}
+
 # 4) Documentation / license.
 foreach ($d in @("readme.md", "changelog.md", "LICENSE.txt")) {
     $src = Join-Path $repoRoot $d
@@ -161,6 +173,14 @@ foreach ($notice in $openalNotices.GetEnumerator()) {
     else {
         Write-Warning "Skipped licenses\$($notice.Value) (not found in third_party\openal-soft)"
     }
+}
+
+$joltLicense = Join-Path $repoRoot "third_party\JoltPhysics\LICENSE"
+if (Test-Path $joltLicense) {
+    Copy-Item $joltLicense (Join-Path $licenseDir "JoltPhysics-MIT.txt") -Force
+    Write-Host "Added licenses\JoltPhysics-MIT.txt"
+} else {
+    Write-Warning "Skipped licenses\JoltPhysics-MIT.txt (not found in third_party\JoltPhysics)"
 }
 
 # 5) Create the ZIP with a top-level QuakeRay-v<version>-win64 folder.

@@ -25,17 +25,18 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "gl_heap.h"
 #include "rt_lights.h"
+#include "rt_phase12_helpers.h"
+#include "rt_effects.h"
 
 extern cvar_t rt_model_metal, rt_model_rough;
 extern cvar_t rt_dlight_intensity, rt_dlight_radius;
-extern cvar_t rt_cluster_dlights;
 
 /*
 ================
 R_GetSpriteFrame
 ================
 */
-mspriteframe_t *R_GetSpriteFrame (entity_t *currentent)
+static mspriteframe_t *R_GetSpriteFrame (entity_t *currentent)
 {
 	msprite_t      *psprite;
 	mspritegroup_t *pspritegroup;
@@ -86,8 +87,7 @@ mspriteframe_t *R_GetSpriteFrame (entity_t *currentent)
 R_CreateSpriteVertices
 ================
 */
-// The axes a sprite's quad is built on, by sprite type: R_CreateSpriteVertices
-// and the editor's picking and outline share this one switch.
+// The axes a sprite's quad is built on, by sprite type.
 static qboolean R_SpriteQuadAxes (entity_t *e, vec3_t out_up, vec3_t out_right)
 {
 	msprite_t *psprite = (msprite_t *)e->model->extradata;
@@ -131,29 +131,6 @@ static qboolean R_SpriteQuadAxes (entity_t *e, vec3_t out_up, vec3_t out_right)
 		return false;
 	}
 	return true;
-}
-
-// The four corners of the quad R_CreateSpriteVertices draws (down-left, up-left,
-// up-right, down-right): the editor's picking and outline use them, so they hit
-// and draw the sprite where it is.
-void R_GetSpriteQuadCorners (entity_t *e, mspriteframe_t *frame, vec3_t corners[4])
-{
-	vec3_t up, right;
-
-	if (!e || !e->model || !frame || !R_SpriteQuadAxes (e, up, right))
-		return;
-
-	VectorMA (e->origin, frame->down, up, corners[0]);
-	VectorMA (corners[0], frame->left, right, corners[0]);
-
-	VectorMA (e->origin, frame->up, up, corners[1]);
-	VectorMA (corners[1], frame->left, right, corners[1]);
-
-	VectorMA (e->origin, frame->up, up, corners[2]);
-	VectorMA (corners[2], frame->right, right, corners[2]);
-
-	VectorMA (e->origin, frame->down, up, corners[3]);
-	VectorMA (corners[3], frame->right, right, corners[3]);
 }
 
 static void R_CreateSpriteVertices (entity_t *e, mspriteframe_t *frame, QrVertex vertices[4])
@@ -251,23 +228,186 @@ static void R_FillSpriteRasterInfo (QrRasterizedGeometryUploadInfo *info, const 
 	info->blendFuncDst = QR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
 }
 
-void R_DrawSpriteModel (cb_context_t *cbx, entity_t *e, int entuniqueid)
+#define RT_SPRITE_BATCH_MAX_QUADS   512
+#define RT_SPRITE_BATCH_MAX_BUCKETS 32
+
+typedef struct rt_sprite_bucket_s
 {
-	msprite_t      *psprite = (msprite_t *)e->model->extradata;
-	mspriteframe_t *frame = R_GetSpriteFrame (e);
-	gltexture_t    *tx = frame->gltexture;
+	rt_sprite_batch_key_t key;
+	int                   head;
+	int                   tail;
+	int                   count;
+} rt_sprite_bucket_t;
 
-    QrVertex vertices[4] = {0};
-	R_CreateSpriteVertices (e, frame, vertices);
+typedef struct rt_sprite_batch_s
+{
+	QrVertex           quad_verts[RT_SPRITE_BATCH_MAX_QUADS * 4];
+	int                quad_next[RT_SPRITE_BATCH_MAX_QUADS];
+	QrVertex           flush_verts[RT_SPRITE_BATCH_MAX_QUADS * 4];
+	uint32_t           indices[RT_SPRITE_BATCH_MAX_QUADS * 6];
+	rt_sprite_bucket_t buckets[RT_SPRITE_BATCH_MAX_BUCKETS];
+	int                quad_count;
+	int                bucket_count;
+	qboolean           active;
+	qboolean           indices_ready;
+} rt_sprite_batch_t;
 
-	const qboolean is_decal = psprite->type == SPR_ORIENTED;
-	const qboolean is_rasterized = !(tx && (tx->rtglass || tx->rtwater));
+static THREAD_LOCAL rt_sprite_batch_t rt_sprite_batch;
+
+static void R_SpriteBatchFlushInternal (rt_sprite_batch_t *batch)
+{
+	if (batch->quad_count <= 0)
+	{
+		batch->bucket_count = 0;
+		return;
+	}
+
+	for (int b = 0; b < batch->bucket_count; b++)
+	{
+		const rt_sprite_bucket_t *const bucket = &batch->buckets[b];
+		if (bucket->count <= 0)
+			continue;
+
+		int out_q = 0;
+		for (int q = bucket->head; q >= 0; q = batch->quad_next[q], out_q++)
+		{
+			for (int k = 0; k < 4; k++)
+				batch->flush_verts[out_q * 4 + k] = batch->quad_verts[q * 4 + k];
+		}
+
+		QrRasterizedGeometryUploadInfo info = {
+			.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
+			.vertexCount = (uint32_t)(out_q * 4),
+			.pVertices = batch->flush_verts,
+			.indexCount = (uint32_t)(out_q * 6),
+			.pIndices = batch->indices,
+			.transform = RT_TRANSFORM_IDENTITY,
+			.color = RT_COLOR_WHITE,
+			.texCoordScale = {bucket->key.texCoordScale[0], bucket->key.texCoordScale[1]},
+			.texCoordOffset = {bucket->key.texCoordOffset[0], bucket->key.texCoordOffset[1]},
+			.material = bucket->key.material,
+			.pipelineState = bucket->key.pipelineState,
+			.blendFuncSrc = bucket->key.blendFuncSrc,
+			.blendFuncDst = bucket->key.blendFuncDst,
+		};
+
+		QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
+		QR_CHECK (r);
+	}
+
+	batch->quad_count = 0;
+	batch->bucket_count = 0;
+}
+
+void R_SpriteBatchBegin (void)
+{
+	rt_sprite_batch_t *const batch = &rt_sprite_batch;
+	if (!batch->indices_ready)
+	{
+		RT_SpriteBuildQuadIndices (RT_SPRITE_BATCH_MAX_QUADS, batch->indices);
+		batch->indices_ready = true;
+	}
+	batch->quad_count = 0;
+	batch->bucket_count = 0;
+	batch->active = true;
+}
+
+void R_SpriteBatchFlush (void)
+{
+	rt_sprite_batch_t *const batch = &rt_sprite_batch;
+	R_SpriteBatchFlushInternal (batch);
+	batch->active = false;
+}
+
+static qboolean R_SpriteBatchTryAdd (const QrRasterizedGeometryUploadInfo *info)
+{
+	rt_sprite_batch_t *const batch = &rt_sprite_batch;
+	if (!batch->active || info->vertexCount != 4u || info->indexCount != 6u)
+		return false;
+
+	const rt_sprite_batch_key_t key = {
+		.material = info->material,
+		.pipelineState = info->pipelineState,
+		.blendFuncSrc = info->blendFuncSrc,
+		.blendFuncDst = info->blendFuncDst,
+		.texCoordScale = {info->texCoordScale[0], info->texCoordScale[1]},
+		.texCoordOffset = {info->texCoordOffset[0], info->texCoordOffset[1]},
+	};
+
+	int bidx = -1;
+	for (int b = 0; b < batch->bucket_count; b++)
+	{
+		if (RT_SpriteBatchKeyMatch (&batch->buckets[b].key, &key))
+		{
+			bidx = b;
+			break;
+		}
+	}
+
+	if (batch->quad_count >= RT_SPRITE_BATCH_MAX_QUADS ||
+	    (bidx < 0 && batch->bucket_count >= RT_SPRITE_BATCH_MAX_BUCKETS))
+	{
+		R_SpriteBatchFlushInternal (batch);
+		bidx = -1;
+	}
+
+	if (bidx < 0)
+	{
+		bidx = batch->bucket_count++;
+		batch->buckets[bidx].key = key;
+		batch->buckets[bidx].head = -1;
+		batch->buckets[bidx].tail = -1;
+		batch->buckets[bidx].count = 0;
+	}
+
+	const int                 q = batch->quad_count++;
+	rt_sprite_bucket_t *const bucket = &batch->buckets[bidx];
+	for (int k = 0; k < 4; k++)
+		batch->quad_verts[q * 4 + k] = info->pVertices[k];
+	batch->quad_next[q] = -1;
+	if (bucket->tail >= 0)
+		batch->quad_next[bucket->tail] = q;
+	else
+		bucket->head = q;
+	bucket->tail = q;
+	bucket->count++;
+	return true;
+}
+
+static void R_UploadSpriteRasterized (const gltexture_t *tx, qboolean is_decal, const QrVertex vertices[4])
+{
+	QrRasterizedGeometryUploadInfo info = {
+		.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
+		.vertexCount = 4u,
+		.pVertices = vertices,
+		.indexCount = RT_GetFanIndexCount (4u),
+		.pIndices = RT_GetFanIndices (4u),
+		.transform = RT_TRANSFORM_IDENTITY,
+		.color = RT_COLOR_WHITE,
+		.texCoordScale = {tx ? tx->rtuvscale[0] : 1.0f, tx ? tx->rtuvscale[1] : 1.0f},
+		.texCoordOffset = {tx ? tx->rtuvoffset[0] : 0.0f, tx ? tx->rtuvoffset[1] : 0.0f},
+		.material = tx ? RT_RASTER_MATERIAL (tx) : QR_NO_MATERIAL,
+	};
+	R_FillSpriteRasterInfo (&info, tx, is_decal);
+
+	if (R_SpriteBatchTryAdd (&info))
+		return;
+
+	QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
+	QR_CHECK (r);
+}
+
+static qboolean R_HandleSpriteEffectsAndLight (const entity_t *e, int entuniqueid, const gltexture_t *tx, const QrVertex vertices[4])
+{
+	qboolean keep_light = false;
+	const qboolean replaced = RT_Effects_ShouldHideSprite (e, entuniqueid, &keep_light);
+	if (replaced && !keep_light)
+		return true;
 
 	if (tx && tx->rthaslightcolor && tx->rtislight && RT_AllowFakeLights ())
 	{
-		rt_emitter_light_t light;
+		rt_emitter_light_t light = {0};
 
-		memset (&light, 0, sizeof (light));
 		light.name = tx->name;
 		light.uniqueID = RT_GetSpriteModelUniqueId (entuniqueid);
 		light.kind = RT_LIGHT_KIND_MATERIAL;
@@ -288,24 +428,30 @@ void R_DrawSpriteModel (cb_context_t *cbx, entity_t *e, int entuniqueid)
 		RT_LIGHT_Emit (&light);
 	}
 
+	return replaced;
+}
+
+void R_DrawSpriteModel (cb_context_t *cbx, entity_t *e, int entuniqueid)
+{
+	msprite_t      *psprite = (msprite_t *)e->model->extradata;
+	mspriteframe_t *frame = R_GetSpriteFrame (e);
+	gltexture_t    *tx = frame->gltexture;
+
+    QrVertex vertices[4] = {0};
+	R_CreateSpriteVertices (e, frame, vertices);
+
+	const qboolean is_decal = psprite->type == SPR_ORIENTED;
+	const qboolean is_rasterized = !(tx && (tx->rtglass || tx->rtwater));
+
+	// Level effects (`<level>: effects:` in qray.lights.yaml) can replace this sprite by
+	// volumetric smoke and GPU particles (rt_effects.c): the quad is skipped, and its
+	// material light stays unless `keep_sprite_light: false`.
+	if (R_HandleSpriteEffectsAndLight (e, entuniqueid, tx, vertices))
+		return;
+
 	if (is_rasterized)
 	{
-		QrRasterizedGeometryUploadInfo info = {
-			.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
-			.vertexCount = countof (vertices),
-			.pVertices = vertices,
-			.indexCount = RT_GetFanIndexCount (countof (vertices)),
-			.pIndices = RT_GetFanIndices (countof (vertices)),
-			.transform = RT_TRANSFORM_IDENTITY,
-			.color = RT_COLOR_WHITE,
-			.texCoordScale = {tx ? tx->rtuvscale[0] : 1.0f, tx ? tx->rtuvscale[1] : 1.0f},
-			.texCoordOffset = {tx ? tx->rtuvoffset[0] : 0.0f, tx ? tx->rtuvoffset[1] : 0.0f},
-			.material = tx ? RT_RASTER_MATERIAL (tx) : QR_NO_MATERIAL,
-		};
-		R_FillSpriteRasterInfo (&info, tx, is_decal);
-
-		QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
-		QR_CHECK (r);
+		R_UploadSpriteRasterized (tx, is_decal, vertices);
 	}
 	else
 	{

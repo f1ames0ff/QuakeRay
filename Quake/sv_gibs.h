@@ -25,5 +25,9 @@ void SV_Gibs_OnCall (dfunction_t *callee, dfunction_t *caller);
 void SV_Gibs_OnSpawn (edict_t *ed);
 void SV_Gibs_Apply (edict_t *ent);
 void SV_Gibs_OnNewMap (void);
+int  SV_Gibs_ShouldBlockRemove (edict_t *ed);
+int  SV_Gibs_ShouldSuppressSound (const edict_t *ed, int channel, const char *sample);
+int  SV_Gibs_CrushCorpse (int entnum, const float pos_qu[3], int had_custom_chunks, int play_crush_audio);
+int  SV_Gibs_TryProjectileRagdollHit (edict_t *ent, const vec3_t start, trace_t *io_trace);
 
 #endif /* SV_GIBS_H */

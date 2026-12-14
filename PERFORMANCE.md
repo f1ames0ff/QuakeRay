@@ -474,6 +474,26 @@ Use C2's Bogbottom Balanced capture for the next CPU investigation, not a stale 
 
 **Workstream boundary, updated 2026-10-10:** the staged cluster pipeline (`renderer/Source/ClusterLightLists.*`, `LightManager` publication, `gl_rlight.c`/`gl_rmain.c` cluster calls) is edited by the particle workstream (`calm-eagle`) with the owner's approval; the 2026-10-08 note that put cluster implementation with `crisp-pixel-2` is superseded for this path. Further parallel edits to the same functions still need coordination. The staged-split measurements are in [perf/stage0/cluster-split-2026-10-10.md](perf/stage0/cluster-split-2026-10-10.md); `clusters` and `clust topup` changed meaning there (pipeline wall incl. the task wait; the top-up row is the merge-complete wall).
 
+## Breakable props, instanced alias BLAS, and movable refit (2026-12-06)
+
+Measured in Linux Debug (`x86_64` RADV, `3840x2160` borderless, FSR 3.1 Balanced, `qr_audit_max.cfg`, `rt_dyn_blas_update 0`, `rt_movable_blas_refit 1`, `rt_alias_instancing 1`) comparing untouched baseline against the branch binary:
+
+- **`ad_tears_pots`** (AD pot/vase destruction + 3D debris bursts, 93 frames):
+  - `interval_ms`: mean `22.039 → 20.524 ms`, p99 `38.762 → 24.399 ms`, max **`160.979 → 25.667 ms`** (`FPS 45.4 → 48.7`).
+  - `cpu.frame_ms` max **`144.167 → 10.194 ms`**; `cpu.slot world` max `133.49 → 0.01 ms`.
+  - `gpu.setup_blas_ms` max **`5.921 → 1.068 ms`** (p95 `0.000 ms`, mean `0.064 → 0.013 ms`).
+  - `gpu.setup_tlas_ms`: mean `0.973 → 0.807 ms`, max `1.240 → 1.028 ms`.
+  - `as.static`: `world_rebuilds=0`, `movable_rebuilds=0`, `tlas_recreations=0`, `instanced_meshes=88`, `instanced_instances_avg=356.16`.
+- **`ad_swampy_brk`** (AD courtyard breakables + movable brushes, 104 frames):
+  - `interval_ms`: max **`74.440 → 29.442 ms`** (`FPS 43.9 → 45.3`).
+  - `gpu.setup_blas_ms`: mean **`0.193 → 0.040 ms`**, p50 **`0.188 → 0.038 ms`**, p99 **`0.275 → 0.049 ms`**, max `0.283 → 0.217 ms`.
+  - `gpu.setup_tlas_ms`: mean `1.986 → 1.856 ms`, max `2.198 → 2.097 ms`.
+  - `as.static`: `world_rebuilds=0`, `movable_rebuilds=0`, `movable_refits=208`, `tlas_recreations=0`, `instanced_meshes=182`, `instanced_instances_avg=422.33`.
+- **`qr_fuma_start`** (600 frames): `60.2 → 60.2 FPS` (mean `16.621 → 16.622 ms`, max `22.522 → 22.132 ms`), `gpu.setup_blas_ms` mean **`0.175 → 0.037 ms`**, `gpu.setup_tlas_ms` mean `1.025 → 0.905 ms`, `world_rebuilds=0`, `movable_rebuilds=0`, `tlas_recreations=0`.
+- **`qr_gpu_heavy`** (600 frames): `54.0 → 53.4 FPS` (`-1.1%`, mean `18.522 → 18.711 ms`, max `25.959 → 25.890 ms`), `gpu.setup_blas_ms` mean **`0.191 → 0.039 ms`**, max `0.279 → 0.057 ms`, `gpu.setup_tlas_ms` mean `2.017 → 1.886 ms`, `world_rebuilds=0`, `movable_rebuilds=0`, `tlas_recreations=0`.
+
+Automated regression coverage: `qray_accel_struct_spike_tests` (CTest + `VK_LAYER_KHRONOS_validation`, covering monotonic peak headroom, double-buffered movable BLAS refit, resident instanced BLAS scaling to 60 instances, burst-quiet-burst retention, and post-reset rebuild) and `rt_alias_instancing_tests` (`Quake/rt_alias_instancing.h`). Note: live `quakeray` MCP server session was bound to the main repo checkout rather than this worktree, so worktree CSV verification used `python -B -m quakeray_mcp --root . --import-root build/linux-debug --inspect` alongside `tests/perf/analyze_stress.py`.
+
 ## Capture index
 
 Raw captures are **local build artifacts, not tracked Git files**. The curated numbers and identities above remain in Git, but if raw data is absent in another checkout, obtain the archive or rerun only the required save/preset. Do not invent a missing capture or treat a narrative report as a new measurement.
@@ -575,3 +595,64 @@ Index validation on 2026-10-08 reanalyzed all 12 B0 and 10 integration captures 
 ### Next-agent task packet
 
 > Read ARCHITECTURE.md, PERFORMANCE.md and the chosen C2 capture. Do not survey the repository again unless the mapped route is insufficient. Form three bottleneck hypotheses with specific functions, counter scope, expected work-elimination mechanism, a falsifying observation and quality/lifetime risks. Pick the highest measured CPU opportunity, run the smallest discriminating experiment, then implement only a supported hypothesis on its own branch. Record binary/settings identities and per-frame before/after results. Do not claim 60/45 FPS or all-map coverage from these short saves.
+
+## Phase 1.1 & Phase 1.2 Linux Debug 4K Evidence (2026-12-08)
+
+- **Instrumentation additions:** `rt_stats` now presents a compact 6-tab HUD overlay (`Ctrl+Shift+Left`/`Right` or console toggle); `rt_bench` additionally logs `host.detail`, `cpu.critpath`, `gpu.subpass` (`compose_*`, `post_*`), and `churn.*` (`entities`, `world`, `lights`), plus optional `rt_upload_trace` mutex contention stats.
+- **Conditions:** Linux Debug (`v0.71.1` post-merge, exe SHA-256 `C29B319570A2AAEE6442EA9EE148511D0DB23F79A966627DF7AECCA5B6B21BA8`, `id1/qray.pkz` `61CAB8E9691B294E02E7A92A5204EE91B8D2EFD8C04651CFE3D0366B51706F5C`), `tests/perf/run_stress.py`, `3840x2160 @ 144 Hz` (Phase 1.1 baseline was `165 Hz`), `--fullscreen 2`, `--preset balanced` (`rt_upscale_fsr31 3`), `--rt-profile medium`, `vid_vsync 1`, `vid_maxframelatency 1`, `--seconds 6`, `--warmup 4`, `--stats-level 0`, `--no-sound`, `FocusVerified=true`, `FocusLosses=0`, 0 Vulkan validation errors, `46/46` CTest passing:
+  - `id1 / start`: **42.96 → 50.01 → 50.65 FPS** (`19.74 ms` mean, `cpu.frame_ms=1.49`, `gpu.frame_ms=19.54`; capture `audit-p12m_id1-20261208-053450-1ecf37`)
+  - `ad / qr_fuma_start`: **44.88 → 44.88 → 55.28 FPS** (`18.09 ms` mean, `cpu.frame_ms=4.37`, `gpu.frame_ms=17.79`; capture `audit-p12m_fuma-20261208-053510-482516`)
+  - `ad / qr_ad_swamp`: **30.53 → 30.14 → 51.12 FPS** (`19.56 ms` mean, `cpu.frame_ms=7.67`, `gpu.frame_ms=19.13`; capture `audit-p12m_swamp-20261208-053535-e1e323`)
+  - `ad / qr_ad_dpsdrop_1`: **45.29 → 44.10 → 44.03 FPS** (`22.71 ms` mean, `cpu.frame_ms=4.19`, `gpu.frame_ms=22.41`, `calls_raster` `838.4 → 356.2`, `ents_sprite` `3.36 → 0.09 ms`; capture `audit-p12m_tears-20261208-053730-049a3b`)
+
+## Stage 2 Multithreading & M6 Linux Release 4K Evidence (2026-12-11)
+
+- **Environment & Binary Identity:** Linux `Release` (`build/linux-release/quakeray` SHA-256 `723E60D69AAB4ED7285383E52EE925F63FA2C30C8DA2C24108F3EE98A1C0AE53`, `id1/qray.pkz` SHA-256 `B183626506B6752A06F0174B683A9377B9C1029AEAB6184B31F905CA1A34F708`), `AMD Ryzen 9 7950X` (16C/32T), `AMD Radeon RX 9070 XT` (`radv Mesa 26.3.1`, Vulkan `1.4.363`), `3840x2160 @ 144 Hz` (`--fullscreen 2`), uncapped `vid_vsync 3`, `--stats-level 3`, `--warmup 4 --seconds 8`, `--no-sound`, `FocusVerified=true`, `FocusLosses=0`, `21/21` Release CTest passing. Note: frozen ragdoll/dismemberment chunks now use cached instanced BLAS (`RT_PhysicsChunkInstancedMeshKey`) instead of full world static BLAS rebuilds, eliminating combat settle freezes.
+
+### M6-A: CPU Worker Scaling (`cpumax`, 1280x720, `vid_vsync 3`, `--warmup 3 --seconds 8`)
+
+| Scenario | Workers | FPS | `cpu.frame` avg (ms) | `cpu.qrDrawFrame` avg (ms) | `wave_avg_ms` | `host.pass tot` (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `qr_ad_swamp` (Bogbottom) | 1 | 67.0 | 4.46 | 1.98 | 3.565 | 5.63 |
+| `qr_ad_swamp` (Bogbottom) | 4 | 238.5 | 2.12 | 1.86 | 1.119 | 4.20 |
+| `qr_ad_swamp` (Bogbottom) | 32 | 238.5 | 1.99 | 1.95 | 1.006 | 4.20 |
+| `qr_fuma_start` (Fuma) | 1 | 274.8 | 2.12 | 1.39 | 1.550 | 3.65 |
+| `qr_fuma_start` (Fuma) | 4 | 293.9 | 1.86 | 1.40 | 0.560 | 3.41 |
+| `qr_fuma_start` (Fuma) | 32 | 204.7 | 1.68 | 1.51 | 0.615 | 3.24 |
+
+- In entity-heavy `Bogbottom`, parallelizing Wave 2 + M3 (`CL_RelinkEntities`, flat particles, post-draw overlap) cuts `cpu.frame` from `4.46 ms` to `1.99 ms`, Wave 2 critical path (`wave_avg_ms`) from `3.565 ms` to `1.006 ms` (**3.54x**), and lifts `cpumax` throughput from `67.0` to **`238.5 FPS`** (**3.56x**).
+- In light-entity `Fuma` at sub-4 ms `cpumax` frames, `-workers 4` peaks at **`293.9 FPS`** (`wave_avg_ms` `1.550 → 0.560 ms`); at `-workers 32` across 32 SMT threads, wakeup/shared-mutex contention lowers wall `cpumax` FPS to `204.7` even though `cpu.frame` improves from `2.12` to `1.68 ms`.
+
+### M6-B: 4K FSR Resolution-Driven Scaling Sweep (`3840x2160`, `--rt-profile medium`, `vid_vsync 3`)
+
+| FSR Preset (render share of 4K) | `Fuma` 2026-10-14 | `Fuma` M6 Now | `Fuma` `cpu.frame` / `gpu.frame` (ms) | `Bogbottom` 2026-10-14 | `Bogbottom` M6 Now | `Bogbottom` `cpu.frame` / `gpu.frame` (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Quality (`44.4%`) | 48.4 FPS (`20.66 ms`) | **59.60 FPS** (`16.78 ms`) | 12.25 / 16.39 | 45.6 FPS (`21.92 ms`) | **51.53 FPS** (`19.41 ms`) | 13.04 / 19.16 |
+| Balanced (`34.6%`) | 60.8 FPS (`16.43 ms`) | **72.29 FPS** (`13.83 ms`) | 9.43 / 13.55 | 52.8 FPS (`18.94 ms`) | **63.27 FPS** (`15.80 ms`) | 9.60 / 15.54 |
+| Performance (`25.0%`) | 74.2 FPS (`13.47 ms`) | **89.60 FPS** (`11.16 ms`) | 6.92 / 10.89 | 64.6 FPS (`15.49 ms`) | **79.26 FPS** (`12.62 ms`) | 6.46 / 12.33 |
+| Ultra Perf. (`11.1%`) | 105.8 FPS (`9.45 ms`) | **140.99 FPS** (`7.09 ms`) | 3.06 / 6.93 | 73.2 FPS (`13.66 ms`) | **124.79 FPS** (`8.01 ms`) | 2.11 / 7.45 |
+
+- Unweighted linear fit (`interval_ms ≈ a + b * p`, `p = (1/divisor)^2`):
+  - **`Fuma`:** `interval ≈ 3.88 + 28.96 * p ms`, **`R² = 0.9999`** (max residual `0.07 ms`).
+  - **`Bogbottom`:** `interval ≈ 4.16 + 34.04 * p ms`, **`R² = 0.9994`** (max residual `0.13 ms`).
+- Every tested resolution step remains strictly GPU-limited (`cpu.frame_ms < gpu.frame_ms` down to `1280x720` internal render at Ultra Performance), eliminating the historical CPU ceiling (`Bogbottom` Ultra Perf. `73.2 → 124.79 FPS`).
+
+### M6-C: 4K Scene Acceptance Matrix (`3840x2160`, `vid_vsync 3`)
+
+| Scene | Profile | Preset | FPS | Mean (ms) | p95 (ms) | p99 (ms) | Max (ms) | `cpu.frame` (ms) | `cpu.draw` (ms) | `fence_wait` (ms) | `gpu.frame` (ms) | Target Status |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `qr_fuma_start` | `medium` | Quality | 59.60 | 16.78 | 17.39 | 17.75 | 18.12 | 12.25 | 3.47 | 10.59 | 16.39 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_fuma_start` | `medium` | Balanced | 72.29 | 13.83 | 14.48 | 14.83 | 15.15 | 9.43 | 3.48 | 7.81 | 13.55 | PASS (`>=60 FPS`, `0.0%` over `16.67`) |
+| `qr_fuma_start` | `audit` | Quality | 61.47 | 16.27 | 16.93 | 17.11 | 17.32 | 11.97 | 3.40 | 10.50 | 16.08 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_fuma_start` | `audit` | Balanced | 73.51 | 13.60 | 14.14 | 14.26 | 14.40 | 9.33 | 3.44 | 7.82 | 13.28 | PASS (`>=60 FPS`, `0.0%` over `16.67`) |
+| `qr_ad_swamp` | `medium` | Quality | 51.53 | 19.41 | 20.14 | 20.34 | 20.68 | 13.04 | 4.91 | 10.74 | 19.16 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_ad_swamp` | `medium` | Balanced | 63.27 | 15.80 | 16.46 | 16.76 | 17.67 | 9.60 | 4.88 | 7.32 | 15.54 | PASS (`>=60 FPS`, `1.6%` over `16.67`) |
+| `qr_ad_swamp` | `audit` | Quality | 52.03 | 19.22 | 19.83 | 19.95 | 20.08 | 13.11 | 4.84 | 10.97 | 19.03 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_ad_swamp` | `audit` | Balanced | 64.02 | 15.62 | 16.27 | 16.41 | 16.86 | 9.60 | 4.86 | 7.50 | 15.42 | PASS (`>=60 FPS`, `0.2%` over `16.67`) |
+| `qr_ad_start` (AD hub)* | `medium` | Quality | 49.09 | 20.37 | 21.14 | 21.39 | 21.93 | 17.39 | 2.48 | 15.61 | 20.01 | PASS (`>=45 FPS`, `p95<=22.22`) |
+| `qr_ad_start` (AD hub)* | `medium` | Balanced | 60.41 | 16.55 | 17.29 | 17.56 | 18.08 | 13.70 | 2.42 | 12.11 | 16.36 | Mean `>=60 FPS` (`38.7%` over `16.67`) |
+| `ad_tears` (`--map`) | `medium` | Quality | 45.31 | 22.07 | 23.45 | 23.77 | 24.31 | 18.03 | 2.93 | 16.35 | 21.87 | GPU-bound gap (`p95 23.45 > 22.22`) |
+| `ad_tears` (`--map`) | `medium` | Balanced | 56.79 | 17.61 | 18.99 | 19.58 | 19.84 | 13.71 | 2.91 | 12.05 | 17.40 | GPU-bound gap (`56.79 < 60 FPS`) |
+
+- \*`qr_ad_start` ran with `--allow-profile-overrides` because `ad/qray.lights.yaml` defines authored sky settings for map `start` (`rt_sky_clouds=0`, `rt_physical_sky=0`, `rt_physical_sun=0`).
+- **Remaining M6 gap:** `ad_tears` (`--map ad_tears`) reaches `45.31 FPS` mean in Quality (`p95 = 23.45 ms`) and `56.79 FPS` in Balanced; `cpu.draw` is only `2.91–2.93 ms` while `gpu.frame` (`17.40–21.87 ms`) dominates `frame_fence_wait` (`12.05–16.35 ms`). Closing that tail requires GPU shader/ray-budget work rather than additional CPU worker threads.

@@ -23,12 +23,16 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "bgmusic.h"
-#include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
+#include "rt_light_volume_local.h"
 #include "r_gpu_part.h"
 #include "r_pinned_nails.h"
+#include "r_fluid_fx.h"
 #include "r_water_splash_math.h"
+#include "qr_physics.h"
+#include "tasks.h"
+#include "../shared/rt_frame_policy.h"
 
 extern int SV_HullPointContents (hull_t *hull, int num, vec3_t p);
 
@@ -101,7 +105,6 @@ void CL_ClearTrailStates (void)
 void CL_FreeState (void)
 {
 	int i;
-	QR_Editor_OnNewMap ();
 	for (i = 0; i < MAX_CL_STATS; i++)
 		Mem_Free (cl.statss[i]);
 	PR_ClearProgs (&cl.qcvm);
@@ -138,7 +141,7 @@ CL_ClearState
 */
 void CL_ClearState (void)
 {
-	QR_Editor_OnNewMap ();
+	RT_LightVolumeLocalReset ();
 	if (!sv.active)
 		Host_ClearMemory ();
 
@@ -158,7 +161,9 @@ void CL_ClearState (void)
 	memset (cl_beams, 0, sizeof (cl_beams));
 
 	CL_ResetRtViewState ();
-	R_PinnedNails_Clear ();
+	R_GpuParticles_Clear ();
+	R_FluidFX_Clear ();
+	QR_Physics_ClearRagdolls ();
 
 	// johnfitz -- cl_entities is now dynamically allocated
 	cl.max_edicts = CLAMP (MIN_EDICTS, (int)max_edicts.value, MAX_EDICTS);
@@ -183,7 +188,7 @@ This is also called on Host_Error, so it shouldn't cause any errors
 */
 void CL_Disconnect (void)
 {
-	QR_Editor_OnNewMap ();
+	RT_LightVolumeLocalReset ();
 	if (key_dest == key_message)
 		Key_EndChat (); // don't get stuck in chat mode
 
@@ -222,7 +227,9 @@ void CL_Disconnect (void)
 	cl.sendprespawn = false;
 
 	CL_ResetRtViewState ();
-	R_PinnedNails_Clear ();
+	R_GpuParticles_Clear ();
+	R_FluidFX_Clear ();
+	QR_Physics_ClearRagdolls ();
 }
 
 void CL_Disconnect_f (void)
@@ -376,13 +383,10 @@ void CL_PrintEntities_f (void)
 
 /*
 ===============
-CL_AllocDlightOfType
-
-The slot a light of this key takes: the one that key already owns, else a free one, else the
-first. What the slot held before is wiped, so a spot never inherits a sphere's leftovers.
+CL_AllocDlight
 ===============
 */
-static dlight_t *CL_AllocDlightOfType (int key, dlight_type_t type)
+dlight_t *CL_AllocDlight (int key)
 {
 	int       i;
 	dlight_t *dl;
@@ -397,7 +401,6 @@ static dlight_t *CL_AllocDlightOfType (int key, dlight_type_t type)
 			{
 				memset (dl, 0, sizeof (*dl));
 				dl->key = key;
-				dl->type = type;
 				RT_INIT_DEFAULT_LIGHT_COLOR (dl->color);
 				return dl;
 			}
@@ -412,60 +415,16 @@ static dlight_t *CL_AllocDlightOfType (int key, dlight_type_t type)
 		{
 			memset (dl, 0, sizeof (*dl));
 			dl->key = key;
-			dl->type = type;
 			RT_INIT_DEFAULT_LIGHT_COLOR (dl->color);
 			return dl;
 		}
 	}
 
-	/* Every slot is live: an emitter's light takes the one that dies first among the
-	   emitter's own, so a muzzle flash does not destroy the engine's lights (the test one
-	   and the authored ones). A pool that is all engine falls back to the first slot, as
-	   the allocator always has. */
-	dlight_t *candidate = NULL;
-
-	dl = cl_dlights;
-	for (i = 0; i < MAX_DLIGHTS; i++, dl++)
-	{
-		if (DLIGHT_KEY_IS_ENGINE (dl->key))
-		{
-			continue;
-		}
-
-		if (candidate == NULL || dl->die < candidate->die)
-		{
-			candidate = dl;
-		}
-	}
-
-	dl = candidate != NULL ? candidate : &cl_dlights[0];
+	dl = &cl_dlights[0];
 	memset (dl, 0, sizeof (*dl));
 	dl->key = key;
-	dl->type = type;
 	RT_INIT_DEFAULT_LIGHT_COLOR (dl->color);
 	return dl;
-}
-
-/*
-===============
-CL_AllocDlight
-===============
-*/
-dlight_t *CL_AllocDlight (int key)
-{
-	return CL_AllocDlightOfType (key, DLIGHT_TYPE_SPHERE);
-}
-
-/*
-===============
-CL_AllocDlightSpot
-
-A dlight that shines in a cone. The caller fills in dir, angleOuter and angleInner.
-===============
-*/
-dlightspot_t *CL_AllocDlightSpot (int key)
-{
-	return CL_AllocDlightOfType (key, DLIGHT_TYPE_SPOT);
 }
 
 /*
@@ -508,9 +467,9 @@ float CL_LerpPoint (void)
 {
 	float f, frac;
 
-	// The light editor, photocam and the camera observer hold the clock: no lerp
+	// Photocam and the camera observer hold the clock: no lerp
 	// may pull cl.time forward while the world is meant to stand still.
-	if (QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ())
+	if (PhotoCam_Frozen () || Observer_Frozen ())
 		return 1;
 
 	f = cl.mtime[0] - cl.mtime[1];
@@ -875,21 +834,334 @@ static void CL_CheckEntityWaterSplash (int entnum, entity_t *ent, const vec3_t o
 	ent->water_contents = currContents;
 }
 
+static void CL_CheckEntityScreenLiquids (entity_t *ent, unsigned int modelflags)
+{
+	if ((modelflags & (EF_GIB | EF_ZOMGIB)) && ent->forcelink &&
+	    cl.stats[STAT_HEALTH] > 0 && !RT_ScreenLiquids_IsAcidSuppressingBlood ())
+	{
+		vec3_t      delta, impact, normal;
+		VectorSubtract (ent->origin, r_refdef.vieworg, delta);
+		const float dist = VectorLength (delta);
+		if (dist < 160.0f && CL_TraceLine (r_refdef.vieworg, ent->origin, impact, normal, NULL) >= 0.99f)
+		{
+			const float s = RT_ScreenLiquids_ProximityStrength (dist, 160.0f, 0.0f, 1.0f);
+			const int   gcnt = (dist < 64.0f && (modelflags & EF_ZOMGIB)) ? 2 : 1;
+			const float gsize = 0.65f + 0.35f * s;
+			RT_SplashBloodDropsPaced (gcnt, gsize, 0.40f);
+		}
+	}
+	if ((modelflags & EF_TRACER) || (ent->model != NULL && !strcmp (ent->model->name, "progs/w_spike.mdl")))
+	{
+		RT_TrackAcidProjectile (ent->origin);
+	}
+}
 /*
 ===============
 CL_RelinkEntities
 ===============
 */
+#define CL_RELINK_SLICE_SIZE 32
+
+typedef enum
+{
+	CL_RELINK_SKIP = 0,
+	CL_RELINK_ACTIVE,
+	CL_RELINK_REMOVED,
+	CL_RELINK_ATTACH,
+} cl_relink_state_t;
+
+typedef struct
+{
+	vec3_t   oldorg;
+	uint32_t modelflags;
+	uint8_t  state;
+} cl_relink_result_t;
+
+typedef struct
+{
+	float frac;
+	float bobjrotate;
+	float frametime;
+	int   num_entities;
+} cl_relink_ctx_t;
+
+static cl_relink_result_t *cl_relink_results = NULL;
+static int                 cl_relink_results_cap = 0;
+
+static void CL_RelinkEntitiesRange (int start, int end, const cl_relink_ctx_t *ctx)
+{
+	for (int i = start; i < end; i++)
+	{
+		entity_t           *ent = &cl.entities[i];
+		cl_relink_result_t *res = &cl_relink_results[i];
+
+		res->state = CL_RELINK_SKIP;
+		res->modelflags = 0u;
+		if (!ent->model)
+			continue;
+
+		ent->eflags = ent->netstate.eflags;
+
+		// if the object wasn't included in the last packet, remove it
+		if (ent->msgtime != cl.mtime[0])
+		{
+			ent->model = NULL;
+			ent->lerpflags |= LERP_RESETMOVE | LERP_RESETANIM; // johnfitz -- next time this entity slot is reused, the lerp will need to be reset
+			ent->water_contents_valid = false;
+			res->state = CL_RELINK_REMOVED;
+			continue;
+		}
+
+		VectorCopy (ent->origin, res->oldorg);
+
+		if (CL_LerpEntity (ent, ent->origin, ent->angles, ctx->frac))
+			ent->lerpflags |= LERP_RESETMOVE;
+
+		if (ent->netstate.tagentity)
+		{
+			res->state = CL_RELINK_ATTACH;
+			continue;
+		}
+
+		const uint32_t modelflags = ((uint32_t)(ent->effects >> 24) & 0xffu) | (uint32_t)ent->model->flags;
+		res->modelflags = modelflags;
+		if (modelflags & EF_ROTATE)
+			ent->angles[1] = ctx->bobjrotate;
+
+		res->state = CL_RELINK_ACTIVE;
+	}
+}
+
+static void CL_RelinkEntitiesSlice (int slice_index, void *raw)
+{
+	const cl_relink_ctx_t *ctx = (const cl_relink_ctx_t *)raw;
+	const int              start = 1 + slice_index * CL_RELINK_SLICE_SIZE;
+	const int              end = q_min (start + CL_RELINK_SLICE_SIZE, ctx->num_entities);
+
+	if (start < end)
+		CL_RelinkEntitiesRange (start, end, ctx);
+}
+
+static void CL_RelinkOffsetLight (const entity_t *ent, dlight_t *dl)
+{
+	if (ent == &cl.entities[cl.viewentity])
+	{
+		RT_OffsetFromCamera (
+			dl->origin,
+			METRIC_TO_QUAKEUNIT (-0.25f),
+			METRIC_TO_QUAKEUNIT (-0.4f),
+			METRIC_TO_QUAKEUNIT (2.0f));
+	}
+}
+
+static void CL_CommitEntityDlights (int i, entity_t *ent)
+{
+	dlight_t *dl;
+
+	if (ent->effects & EF_MUZZLEFLASH)
+	{
+		dl = CL_AllocDlight (i);
+#if RT_RENDERER
+		if (ent == &cl.entities[cl.viewentity])
+		{
+			RT_OffsetFromCamera (
+				dl->origin,
+				CVAR_TO_FLOAT (rt_muzzleoffs_x),
+				CVAR_TO_FLOAT (rt_muzzleoffs_y),
+				CVAR_TO_FLOAT (rt_muzzleoffs_z));
+		}
+		else
+#endif
+		{
+			VectorCopy (ent->origin, dl->origin);
+			dl->origin[2] += 16;
+
+			vec3_t fv, rv, uv;
+			AngleVectors (ent->angles, fv, rv, uv);
+			VectorMA (dl->origin, 18, fv, dl->origin);
+		}
+
+		dl->radius = 200 + (rand () & 31);
+		dl->minlight = 32;
+		dl->die = cl.time + 0.1;
+
+		// johnfitz -- assume muzzle flash accompanied by muzzle flare, which looks bad when lerped
+		if (r_lerpmodels.value != 2)
+		{
+			if (ent == &cl.entities[cl.viewentity])
+				cl.viewent.lerpflags |= LERP_RESETANIM | LERP_RESETANIM2; // no lerping for two frames
+			else
+				ent->lerpflags |= LERP_RESETANIM | LERP_RESETANIM2; // no lerping for two frames
+		}
+		// johnfitz
+	}
+
+	if (ent->effects & EF_BRIGHTLIGHT)
+	{
+		dl = CL_AllocDlight (i);
+		VectorCopy (ent->origin, dl->origin);
+		dl->origin[2] += 16;
+		dl->radius = 400 + (rand () & 31);
+		dl->die = cl.time + 0.001;
+		CL_RelinkOffsetLight (ent, dl);
+	}
+	if (ent->effects & EF_DIMLIGHT)
+	{
+		dl = CL_AllocDlight (i);
+		VectorCopy (ent->origin, dl->origin);
+		dl->radius = 200 + (rand () & 31);
+		dl->die = cl.time + 0.001;
+		CL_RelinkOffsetLight (ent, dl);
+	}
+	if (ent->effects & EF_QEX_QUADLIGHT)
+	{
+		dl = CL_AllocDlight (i);
+		VectorCopy (ent->origin, dl->origin);
+		dl->radius = 200 + (rand () & 31);
+		dl->die = cl.time + 0.001;
+		dl->color[0] = 0.7f;
+		dl->color[1] = 0.7f;
+		dl->color[2] = 1.0f;
+		CL_RelinkOffsetLight (ent, dl);
+	}
+	if (ent->effects & EF_QEX_PENTALIGHT)
+	{
+		dl = CL_AllocDlight (i);
+		VectorCopy (ent->origin, dl->origin);
+		dl->radius = 200 + (rand () & 31);
+		dl->die = cl.time + 0.001;
+		dl->color[0] = 1.0f;
+		dl->color[1] = 0.7f;
+		dl->color[2] = 0.7f;
+		CL_RelinkOffsetLight (ent, dl);
+	}
+}
+
+static qboolean CL_CommitEntityTrailsAndEmit (int i, entity_t *ent, const float *oldorg, float frametime)
+{
+#ifdef PSET_SCRIPT
+	if (cl.paused)
+		;
+	else if (ent->netstate.traileffectnum > 0 && ent->netstate.traileffectnum < MAX_PARTICLETYPES)
+	{
+		vec3_t axis[3];
+		AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
+		PScript_ParticleTrail ((float *)oldorg, ent->origin, cl.particle_precache[ent->netstate.traileffectnum].index, frametime, i, axis, &ent->trailstate);
+	}
+	else if (ent->model->traileffect >= 0)
+	{
+		vec3_t axis[3];
+		AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
+		PScript_ParticleTrail ((float *)oldorg, ent->origin, ent->model->traileffect, frametime, i, axis, &ent->trailstate);
+	}
+	else
+#endif
+		CL_RelinkModelTrail ((float *)oldorg, ent);
+
+	ent->forcelink = false;
+
+#ifdef PSET_SCRIPT
+	if (ent->netstate.emiteffectnum > 0)
+	{
+		vec3_t axis[3];
+		AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
+		if (ent->model->type == mod_alias)
+			axis[0][2] *= -1; // stupid vanilla bug
+		PScript_RunParticleEffectState (ent->origin, axis[0], frametime, cl.particle_precache[ent->netstate.emiteffectnum].index, &ent->emitstate);
+	}
+	else if (ent->model->emiteffect >= 0)
+	{
+		vec3_t axis[3];
+		AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
+		if (ent->model->flags & MOD_EMITFORWARDS)
+		{
+			if (ent->model->type == mod_alias)
+				axis[0][2] *= -1; // stupid vanilla bug
+		}
+		else
+			VectorScale (axis[2], -1, axis[0]);
+		PScript_RunParticleEffectState (ent->origin, axis[0], frametime, ent->model->emiteffect, &ent->emitstate);
+		if (ent->model->flags & MOD_EMITREPLACE)
+			return false;
+	}
+#endif
+	(void)i;
+	(void)frametime;
+	return true;
+}
+
+static void CL_RelinkCommitEntity (int i, entity_t *ent, const cl_relink_result_t *res, const cl_relink_ctx_t *ctx)
+{
+	uint32_t modelflags = res->modelflags;
+
+	if (res->state == CL_RELINK_ATTACH)
+	{
+		if (!CL_AttachEntity (ent, ctx->frac))
+			return;
+		modelflags = ((uint32_t)(ent->effects >> 24) & 0xffu) | (uint32_t)ent->model->flags;
+		if (modelflags & EF_ROTATE)
+			ent->angles[1] = ctx->bobjrotate;
+	}
+
+	CL_TrackFlyingSpike (i, ent);
+	R_FluidFX_TrackEntity (i, ent);
+	CL_CheckEntityScreenLiquids (ent, modelflags);
+	CL_CheckEntityWaterSplash (i, ent, res->oldorg, ctx->frametime);
+
+	if (ent->forcelink || ent->lerpflags & LERP_RESETMOVE)
+		CL_ResetTrail (ent);
+
+	if (ent->effects & EF_BRIGHTFIELD)
+		R_EntityParticles (ent);
+
+	CL_CommitEntityDlights (i, ent);
+
+	if (!CL_CommitEntityTrailsAndEmit (i, ent, res->oldorg, ctx->frametime))
+		return;
+
+	// RT: don't ignore viewer
+#if !RT_RENDERER
+	if (i == cl.viewentity && !chase_active.value)
+		return;
+#endif
+
+	if (cl_numvisedicts < cl_maxvisedicts)
+	{
+		cl_visedicts[cl_numvisedicts] = ent;
+		cl_numvisedicts++;
+	}
+}
+
+static void CL_RelinkCommit (const cl_relink_ctx_t *ctx)
+{
+	qboolean any_removed = false;
+
+	for (int i = 1; i < ctx->num_entities; i++)
+	{
+		if (cl_relink_results[i].state == CL_RELINK_REMOVED)
+		{
+			any_removed = true;
+			break;
+		}
+	}
+
+	if (any_removed)
+		InvalidateTraceLineCache ();
+
+	for (int i = 1; i < ctx->num_entities; i++)
+	{
+		const cl_relink_result_t *res = &cl_relink_results[i];
+		if (res->state == CL_RELINK_ACTIVE || res->state == CL_RELINK_ATTACH)
+			CL_RelinkCommitEntity (i, &cl.entities[i], res, ctx);
+	}
+}
+
 void CL_RelinkEntities (void)
 {
-	entity_t *ent;
-	int       i, j;
-	float     frac, d;
-	float     bobjrotate;
-	vec3_t    oldorg;
-	dlight_t *dl;
-	float     frametime;
-	int       modelflags;
+	int   i, j;
+	float frac, d;
+	float bobjrotate;
+	float frametime;
 
 	// determine partial update time
 	frac = CL_LerpPoint ();
@@ -905,7 +1177,8 @@ void CL_RelinkEntities (void)
 	if (cl_maxvisedicts < visedict_capacity)
 	{
 		cl_maxvisedicts = visedict_capacity;
-		cl_visedicts = Mem_Realloc (cl_visedicts, sizeof (*cl_visedicts) * cl_maxvisedicts);
+		const size_t visedict_bytes = sizeof (uintptr_t) * (size_t)cl_maxvisedicts;
+		cl_visedicts = (entity_t **)Mem_Realloc ((void *)cl_visedicts, visedict_bytes);
 	}
 	cl_numvisedicts = 0;
 
@@ -931,211 +1204,39 @@ void CL_RelinkEntities (void)
 
 	bobjrotate = anglemod (100 * cl.time);
 
-	// start on the entity after the world
-	for (i = 1; cl.entities != NULL && i < cl.num_entities; i++)
+	R_FluidFX_BeginFrame ();
+
+	const int num_entities = (cl.entities != NULL) ? cl.num_entities : 0;
+	if (num_entities > 1)
 	{
-		ent = &cl.entities[i];
-		if (!ent->model)
-		{ // empty slot, ish.
-
-			// ericw -- efrags are only used for static entities in GLQuake
-			// ent can't be static, so this is a no-op.
-			// if (ent->forcelink)
-			//	R_RemoveEfrags (ent);	// just became empty
-			continue;
-		}
-		ent->eflags = ent->netstate.eflags;
-
-		// if the object wasn't included in the last packet, remove it
-		if (ent->msgtime != cl.mtime[0])
+		if (cl_relink_results_cap < num_entities)
 		{
-			ent->model = NULL;
-			ent->lerpflags |= LERP_RESETMOVE | LERP_RESETANIM; // johnfitz -- next time this entity slot is reused, the lerp will need to be reset
-			ent->water_contents_valid = false;
-			InvalidateTraceLineCache ();
-			continue;
+			cl_relink_results_cap = num_entities;
+			cl_relink_results =
+				(cl_relink_result_t *)Mem_Realloc (cl_relink_results, sizeof (*cl_relink_results) * (size_t)num_entities);
 		}
 
-		VectorCopy (ent->origin, oldorg);
+		cl_relink_ctx_t ctx = {
+			.frac = frac,
+			.bobjrotate = bobjrotate,
+			.frametime = frametime,
+			.num_entities = num_entities,
+		};
 
-		if (CL_LerpEntity (ent, ent->origin, ent->angles, frac))
-			ent->lerpflags |= LERP_RESETMOVE;
-
-		if (ent->netstate.tagentity)
-			if (!CL_AttachEntity (ent, frac))
-			{
-				// can't draw it if we don't know where its parent is.
-				continue;
-			}
-
-		CL_TrackFlyingSpike (i, ent);
-
-		modelflags = (ent->effects >> 24) & 0xff;
-		modelflags |= ent->model->flags;
-
-		if (ent->forcelink || ent->lerpflags & LERP_RESETMOVE)
-			CL_ResetTrail (ent);
-
-		// rotate binary objects locally
-		if (modelflags & EF_ROTATE)
-			ent->angles[1] = bobjrotate;
-
-		if (ent->effects & EF_BRIGHTFIELD)
-			R_EntityParticles (ent);
-
-		if (ent->effects & EF_MUZZLEFLASH)
+		if (num_entities >= 64 && Tasks_NumWorkers () > 1)
 		{
-			dl = CL_AllocDlight (i);
-
-#if RT_RENDERER
-			if (ent == &cl.entities[cl.viewentity])
-			{
-				RT_OffsetFromCamera (dl->origin, 
-					CVAR_TO_FLOAT (rt_muzzleoffs_x), 
-					CVAR_TO_FLOAT (rt_muzzleoffs_y), 
-					CVAR_TO_FLOAT (rt_muzzleoffs_z));
-			}
-			else
-#endif
-			{
-				VectorCopy (ent->origin, dl->origin);
-				dl->origin[2] += 16;
-
-				vec3_t fv, rv, uv;
-				AngleVectors (ent->angles, fv, rv, uv);
-
-				VectorMA (dl->origin, 18, fv, dl->origin);
-			}
-
-		    dl->radius = 200 + (rand () & 31);
-			dl->minlight = 32;
-			dl->die = cl.time + 0.1;
-
-			// johnfitz -- assume muzzle flash accompanied by muzzle flare, which looks bad when lerped
-			if (r_lerpmodels.value != 2)
-			{
-				if (ent == &cl.entities[cl.viewentity])
-					cl.viewent.lerpflags |= LERP_RESETANIM | LERP_RESETANIM2; // no lerping for two frames
-				else
-					ent->lerpflags |= LERP_RESETANIM | LERP_RESETANIM2; // no lerping for two frames
-			}
-			// johnfitz
-		}
-
-        #define RT_OFFSET_LIGHT(dlightdst)			\
-	        if (ent == &cl.entities[cl.viewentity])	\
-	        {										\
-		        RT_OffsetFromCamera (				\
-	                (dlightdst)->origin,			\
-	                METRIC_TO_QUAKEUNIT (-0.25f),	\
-	                METRIC_TO_QUAKEUNIT (-0.4f),	\
-	                METRIC_TO_QUAKEUNIT (2.0f));	\
-	        }
-
-		if (ent->effects & EF_BRIGHTLIGHT)
-		{
-			dl = CL_AllocDlight (i);
-			VectorCopy (ent->origin, dl->origin);
-			dl->origin[2] += 16;
-			dl->radius = 400 + (rand () & 31);
-			dl->die = cl.time + 0.001;
-
-			RT_OFFSET_LIGHT (dl)
-		}
-		if (ent->effects & EF_DIMLIGHT)
-		{
-			dl = CL_AllocDlight (i);
-			VectorCopy (ent->origin, dl->origin);
-			dl->radius = 200 + (rand () & 31);
-			dl->die = cl.time + 0.001;
-
-			RT_OFFSET_LIGHT (dl)
-		}
-		if (ent->effects & EF_QEX_QUADLIGHT)
-		{
-			dl = CL_AllocDlight (i);
-			VectorCopy (ent->origin, dl->origin);
-			dl->radius = 200 + (rand () & 31);
-			dl->die = cl.time + 0.001;
-			dl->color[0] = 0.7f;
-			dl->color[1] = 0.7f;
-			dl->color[2] = 1.0f;
-
-			RT_OFFSET_LIGHT (dl)
-		}
-		if (ent->effects & EF_QEX_PENTALIGHT)
-		{
-			dl = CL_AllocDlight (i);
-			VectorCopy (ent->origin, dl->origin);
-			dl->radius = 200 + (rand () & 31);
-			dl->die = cl.time + 0.001;
-			dl->color[0] = 1.0f;
-			dl->color[1] = 0.7f;
-			dl->color[2] = 0.7f;
-
-			RT_OFFSET_LIGHT (dl)
-		}
-
-#ifdef PSET_SCRIPT
-		if (cl.paused)
-			;
-		else if (ent->netstate.traileffectnum > 0 && ent->netstate.traileffectnum < MAX_PARTICLETYPES)
-		{
-			vec3_t axis[3];
-			AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
-			PScript_ParticleTrail (oldorg, ent->origin, cl.particle_precache[ent->netstate.traileffectnum].index, frametime, i, axis, &ent->trailstate);
-		}
-		else if (ent->model->traileffect >= 0)
-		{
-			vec3_t axis[3];
-			AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
-			PScript_ParticleTrail (oldorg, ent->origin, ent->model->traileffect, frametime, i, axis, &ent->trailstate);
+			const int     num_slices = ((num_entities - 1) + CL_RELINK_SLICE_SIZE - 1) / CL_RELINK_SLICE_SIZE;
+			task_handle_t task =
+				Task_AllocateAndAssignIndexedFunc (CL_RelinkEntitiesSlice, num_slices, &ctx, sizeof (ctx));
+			Task_Submit (task);
+			Task_Join (task, SDL_MUTEX_MAXWAIT);
 		}
 		else
-#endif
-			CL_RelinkModelTrail (oldorg, ent);
-
-		CL_CheckEntityWaterSplash (i, ent, oldorg, frametime);
-
-		ent->forcelink = false;
-
-#ifdef PSET_SCRIPT
-		if (ent->netstate.emiteffectnum > 0)
 		{
-			vec3_t axis[3];
-			AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
-			if (ent->model->type == mod_alias)
-				axis[0][2] *= -1; // stupid vanilla bug
-			PScript_RunParticleEffectState (ent->origin, axis[0], frametime, cl.particle_precache[ent->netstate.emiteffectnum].index, &ent->emitstate);
+			CL_RelinkEntitiesRange (1, num_entities, &ctx);
 		}
-		else if (ent->model->emiteffect >= 0)
-		{
-			vec3_t axis[3];
-			AngleVectors (ent->angles, axis[0], axis[1], axis[2]);
-			if (ent->model->flags & MOD_EMITFORWARDS)
-			{
-				if (ent->model->type == mod_alias)
-					axis[0][2] *= -1; // stupid vanilla bug
-			}
-			else
-				VectorScale (axis[2], -1, axis[0]);
-			PScript_RunParticleEffectState (ent->origin, axis[0], frametime, ent->model->emiteffect, &ent->emitstate);
-			if (ent->model->flags & MOD_EMITREPLACE)
-				continue;
-		}
-#endif
 
-		// RT: don't ignore viewer
-#if !RT_RENDERER
-		if (i == cl.viewentity && !chase_active.value)
-			continue;
-#endif
-
-		if (cl_numvisedicts < cl_maxvisedicts)
-		{
-			cl_visedicts[cl_numvisedicts] = ent;
-			cl_numvisedicts++;
-		}
+		CL_RelinkCommit (&ctx);
 	}
 
 	// johnfitz -- lerping
@@ -1147,6 +1248,8 @@ void CL_RelinkEntities (void)
 	// johnfitz
 
 	R_PinnedNails_UpdateClient ();
+	R_FluidFX_CheckAxeSplash ();
+	QR_Physics_OnClientRelink ();
 }
 
 #ifdef PSET_SCRIPT
@@ -1187,10 +1290,10 @@ int CL_ReadFromServer (void)
 	int        i;                 // johnfitz
 
 	cl.oldtime = cl.time;
-	// The light editor, photocam and the camera observer freeze the client clock
+	// Photocam and the camera observer freeze the client clock
 	// with the server: their cameras run on host frames, and a frozen cl.time
 	// holds every animation that reads it (textures, poses, particles) still.
-	if (!QR_Editor_Frozen () && !PhotoCam_Frozen () && !Observer_Frozen ())
+	if (!PhotoCam_Frozen () && !Observer_Frozen ())
 		cl.time += host_frametime;
 
 	needs_relink = true;
@@ -1274,6 +1377,14 @@ void CL_AccumulateCmd (void)
 	cl.pendingcmd.seconds = cl.mtime[0] - cl.pendingcmd.servertime;
 }
 
+static void CL_ResetPendingCmd (double servertime)
+{
+	const usercmd_t zero_cmd = {0};
+
+	cl.pendingcmd = zero_cmd;
+	cl.pendingcmd.servertime = servertime;
+}
+
 /*
 =================
 CL_SendCmd
@@ -1286,35 +1397,36 @@ void CL_SendCmd (void)
 	if (cls.state != ca_connected)
 		return;
 
-	// qr light editor / photocam / camera observer: while a free camera is
-	// flying, the player stands still -- no commands reach the server (the
-	// cameras read the movement keys and the mouse themselves)
-	if (QR_Editor_Active () || PhotoCam_Active () || Observer_Active ())
+	// photocam / camera observer: while a free camera is
+	// flying, the player stands still -- no movement commands reach the server
+	// (the cameras read the movement keys and the mouse themselves), while
+	// frame acks and reliable messages still flush as usual.
+	if (!RT_ShouldSendClientMoveCmd (PhotoCam_Active () || Observer_Active ()))
 	{
-		memset (&cl.pendingcmd, 0, sizeof (cl.pendingcmd));
-		cl.pendingcmd.servertime = cl.time;
-		return;
-	}
-
-	// get basic movement from keyboard
-	CL_BaseMove (&cmd);
-
-	// allow mice or other external controllers to add to the move
-	cmd.forwardmove += cl.pendingcmd.forwardmove;
-	cmd.sidemove += cl.pendingcmd.sidemove;
-	cmd.upmove += cl.pendingcmd.upmove;
-	cmd.sequence = cl.movemessages;
-	cmd.servertime = cl.time;
-	cmd.seconds = cmd.servertime - cl.pendingcmd.servertime;
-
-	CL_FinishMove (&cmd);
-
-	if (cls.signon == SIGNONS)
-		CL_SendMove (&cmd); // send the unreliable message
-	else
 		CL_SendMove (NULL);
-	memset (&cl.pendingcmd, 0, sizeof (cl.pendingcmd));
-	cl.pendingcmd.servertime = cmd.servertime;
+		CL_ResetPendingCmd (cl.time);
+	}
+	else
+	{
+		// get basic movement from keyboard
+		CL_BaseMove (&cmd);
+
+		// allow mice or other external controllers to add to the move
+		cmd.forwardmove += cl.pendingcmd.forwardmove;
+		cmd.sidemove += cl.pendingcmd.sidemove;
+		cmd.upmove += cl.pendingcmd.upmove;
+		cmd.sequence = cl.movemessages;
+		cmd.servertime = cl.time;
+		cmd.seconds = cmd.servertime - cl.pendingcmd.servertime;
+
+		CL_FinishMove (&cmd);
+
+		if (cls.signon == SIGNONS)
+			CL_SendMove (&cmd); // send the unreliable message
+		else
+			CL_SendMove (NULL);
+		CL_ResetPendingCmd (cmd.servertime);
+	}
 
 	if (cls.demoplayback)
 	{

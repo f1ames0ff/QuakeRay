@@ -26,8 +26,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "atomics.h"
 #include "bgmusic.h"
 #include "tasks.h"
-#include "qr_editor.h"
 #include "rt_weapon_fx.h"
+#include "qr_physics.h"
+#include "rt_effects.h"
 #include <setjmp.h>
 
 /*
@@ -303,6 +304,11 @@ void Host_InitLocal (void)
 	Cvar_RegisterVariable (&max_edicts); // johnfitz
 	Cvar_SetCallback (&max_edicts, Max_Edicts_f);
 	Cvar_RegisterVariable (&devstats); // johnfitz
+	if (COM_CheckParm ("-developer"))
+	{
+		Cvar_RegisterVariable (&developer);
+		Cvar_SetValueQuick (&developer, 1.0f);
+	}
 
 	Cvar_RegisterVariable (&sys_ticrate);
 	Cvar_RegisterVariable (&serverprofile);
@@ -676,6 +682,10 @@ not reinitialize anything.
 */
 void Host_ClearMemory (void)
 {
+	assert (!Tasks_IsWorker ());
+	Host_SynchronizePostDrawTasks ();
+	GL_SynchronizeEndRenderingTask ();
+
 	if (cl.qcvm.extfuncs.CSQC_Shutdown)
 	{
 		PR_SwitchQCVM (&cl.qcvm);
@@ -685,7 +695,7 @@ void Host_ClearMemory (void)
 	}
 
 	Con_DPrintf ("Clearing memory\n");
-	QR_Editor_OnNewMap ();
+	QR_Physics_ClearRagdolls ();
 	Mod_ClearAll ();
 	Sky_ClearAll ();
 	if (!isDedicated)
@@ -905,32 +915,77 @@ Host_Frame
 Runs all active servers
 ==================
 */
-void _Host_Frame (double time)
+typedef struct host_bench_marks_s
 {
-	static double accumtime = 0;
-	static double time1 = 0;
-	static double time2 = 0;
-	static double time3 = 0;
-	double        pass1, pass2, pass3;
+	double frame_start;
+	double after_sync;
+	double after_cmd;
+	double after_sv;
+	double after_cl;
+	double scr_start;
+	double after_scr;
+	double end;
+} host_bench_marks_t;
 
-	if (setjmp (host_abortserver))
-		return; // something bad happened, or the server disconnected
+static double Host_BenchMark (void)
+{
+	return RT_Bench_Active () ? Sys_DoubleTime () : 0.0;
+}
 
-	// keep the random time dependent
-	COM_Rand ();
+static void Host_BenchCommitDetail (const host_bench_marks_t *m, double pass3)
+{
+	if (!RT_Bench_Active ())
+		return;
 
-	// decide the simulation time
-	accumtime += host_netinterval ? CLAMP (0, time, 0.2) : 0; // for renderer/server isolation
-	if (!Host_FilterTime (time))
-		return; // don't run too fast, or packets will flood out
+	const double detail_ms[RT_HOST_DETAIL_COUNT] = {
+		(m->after_sync - m->frame_start) * 1000.0,
+		(m->after_cmd - m->after_sync) * 1000.0,
+		(m->after_sv - m->after_cmd) * 1000.0,
+		(m->after_cl - m->after_sv) * 1000.0,
+		(m->after_scr - m->scr_start) * 1000.0,
+		(m->end - m->after_scr) * 1000.0,
+		pass3,
+	};
+	RT_Bench_RecordHostDetail (detail_ms);
+}
 
-	time3 = Sys_DoubleTime ();
+static task_handle_t host_post_particles_task = INVALID_TASK_HANDLE;
+static task_handle_t host_post_fx_task = INVALID_TASK_HANDLE;
 
-	GL_SynchronizeEndRenderingTask ();
-	assert (Atomic_LoadUInt32 (&rt_end_task_running) == 0);
+static void Host_PostParticlesTask (void *unused)
+{
+	(void)unused;
+	const double prof = RT_Prof_Begin ();
+	CL_RunParticles (); // johnfitz -- seperated from rendering
+	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof);
+}
 
-	RT_Prof_Update ();
+static void Host_PostWeaponAndSmokeTask (void *unused)
+{
+	(void)unused;
+	const double prof = RT_Prof_Begin ();
+	RT_WeaponFX_Update ();
+	R_SmokeUpdate ();
+	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof);
+}
 
+void Host_SynchronizePostDrawTasks (void)
+{
+	if (host_post_particles_task != INVALID_TASK_HANDLE)
+	{
+		Task_Join (host_post_particles_task, SDL_MUTEX_MAXWAIT);
+		host_post_particles_task = INVALID_TASK_HANDLE;
+	}
+
+	if (host_post_fx_task != INVALID_TASK_HANDLE)
+	{
+		Task_Join (host_post_fx_task, SDL_MUTEX_MAXWAIT);
+		host_post_fx_task = INVALID_TASK_HANDLE;
+	}
+}
+
+static void Host_PollInputAndCommands (void)
+{
 	// get new key events
 	Key_UpdateForDest ();
 	IN_UpdateInputMode ();
@@ -959,15 +1014,18 @@ void _Host_Frame (double time)
 
 	CL_AccumulateCmd ();
 	M_UpdateMouse ();
+}
 
+static void Host_RunServerAndNetworkLoop (double *accumtime)
+{
 	// Run the server+networking (client->server->client), at a different rate from everyt
-	while ((host_netinterval == 0) || (accumtime >= host_netinterval))
+	while ((host_netinterval == 0) || (*accumtime >= host_netinterval))
 	{
 		float realframetime = host_frametime;
 		if (host_netinterval && isDedicated == 0)
 		{
-			host_frametime = sv.active ? (listening ? q_min (accumtime, 0.017) : host_netinterval) : accumtime;
-			accumtime -= host_frametime;
+			host_frametime = sv.active ? (listening ? q_min (*accumtime, 0.017) : host_netinterval) : *accumtime;
+			*accumtime -= host_frametime;
 			if (host_timescale.value > 0)
 				host_frametime *= host_timescale.value;
 			else if (host_framerate.value)
@@ -987,36 +1045,26 @@ void _Host_Frame (double time)
 		if (host_netinterval == 0 || isDedicated)
 			break;
 	}
+}
 
-	if (cl.qcvm.progs)
+static void Host_LaunchPostDrawTasks (void)
+{
+	if (Tasks_NumWorkers () > 1)
 	{
-		PR_SwitchQCVM (&cl.qcvm);
-		pr_global_struct->frametime = host_frametime;
-		SV_Physics ();
-		PR_SwitchQCVM (NULL);
+		host_post_particles_task = Task_AllocateAndAssignFunc (Host_PostParticlesTask, NULL, 0);
+		host_post_fx_task = Task_AllocateAndAssignFunc (Host_PostWeaponAndSmokeTask, NULL, 0);
+		task_handle_t post_tasks[2] = {host_post_particles_task, host_post_fx_task};
+		Tasks_Submit (2, post_tasks);
 	}
+	else
+	{
+		Host_PostParticlesTask (NULL);
+		Host_PostWeaponAndSmokeTask (NULL);
+	}
+}
 
-	// fetch results from server
-	if (cls.state == ca_connected)
-		CL_ReadFromServer ();
-
-	// update video
-	time1 = Sys_DoubleTime ();
-
-	// a finished benchmark run asks for its results screen here, after the disconnect it may
-	// have ended in has settled
-	CL_BenchShowPendingResults ();
-
-	SCR_UpdateScreen (false);
-
-	double prof_particles = RT_Prof_Begin ();
-	CL_RunParticles (); // johnfitz -- seperated from rendering
-	RT_WeaponFX_Update ();
-	R_SmokeUpdate ();
-	RT_Prof_End (RT_PROF_PARTICLES_SIM, prof_particles);
-
-	time2 = Sys_DoubleTime ();
-
+static void Host_UpdateAudioAndSync (void)
+{
 	// update audio
 	BGM_Update (); // adds music raw samples and/or advances midi driver
 	if (cls.signon == SIGNONS)
@@ -1029,7 +1077,76 @@ void _Host_Frame (double time)
 
 	CDAudio_Update ();
 
+	Host_SynchronizePostDrawTasks ();
+}
+
+void _Host_Frame (double time)
+{
+	static double accumtime = 0;
+	static double time1 = 0;
+	static double time2 = 0;
+	static double time3 = 0;
+	double        pass1, pass2, pass3;
+
+	if (setjmp (host_abortserver))
+	{
+		Host_SynchronizePostDrawTasks ();
+		return; // something bad happened, or the server disconnected
+	}
+
+	// keep the random time dependent
+	COM_Rand ();
+
+	// decide the simulation time
+	accumtime += host_netinterval ? CLAMP (0, time, 0.2) : 0; // for renderer/server isolation
+	if (!Host_FilterTime (time))
+		return; // don't run too fast, or packets will flood out
+
+	time3 = Sys_DoubleTime ();
+
+	GL_SynchronizeEndRenderingTask ();
+	assert (Atomic_LoadUInt32 (&rt_end_task_running) == 0);
+	const double t_after_sync = Host_BenchMark ();
+
+	RT_Prof_Update ();
+
+	Host_PollInputAndCommands ();
+	const double t_after_cmd = Host_BenchMark ();
+
+	Host_RunServerAndNetworkLoop (&accumtime);
+
+	if (cl.qcvm.progs)
+	{
+		PR_SwitchQCVM (&cl.qcvm);
+		pr_global_struct->frametime = host_frametime;
+		SV_Physics ();
+		PR_SwitchQCVM (NULL);
+	}
+	const double t_after_sv = Host_BenchMark ();
+
+	// fetch results from server
+	if (cls.state == ca_connected)
+		CL_ReadFromServer ();
+	const double t_after_cl = Host_BenchMark ();
+
+	// update video
+	time1 = Sys_DoubleTime ();
+
+	// a finished benchmark run asks for its results screen here, after the disconnect it may
+	// have ended in has settled
+	CL_BenchShowPendingResults ();
+
+	SCR_UpdateScreen (false);
+	const double t_after_scr = Host_BenchMark ();
+
+	Host_LaunchPostDrawTasks ();
+
+	time2 = Sys_DoubleTime ();
+
+	Host_UpdateAudioAndSync ();
+
 	pass1 = (time1 - time3) * 1000;
+	const double frame_start_t = time3;
 	time3 = Sys_DoubleTime ();
 	pass2 = (time2 - time1) * 1000;
 	pass3 = (time3 - time2) * 1000;
@@ -1038,6 +1155,18 @@ void _Host_Frame (double time)
 	rt_host_speeds_ms[RT_HOST_SPEED_SERVER] = (float)pass1;
 	rt_host_speeds_ms[RT_HOST_SPEED_GFX] = (float)pass2;
 	rt_host_speeds_ms[RT_HOST_SPEED_SOUND] = (float)pass3;
+
+	const host_bench_marks_t marks = {
+		.frame_start = frame_start_t,
+		.after_sync = t_after_sync,
+		.after_cmd = t_after_cmd,
+		.after_sv = t_after_sv,
+		.after_cl = t_after_cl,
+		.scr_start = time1,
+		.after_scr = t_after_scr,
+		.end = time2,
+	};
+	Host_BenchCommitDetail (&marks, pass3);
 
 	RT_Bench_HostFrame ();
 
@@ -1146,6 +1275,7 @@ void Host_Init (void)
 		Sys_PrintSystemInfo ();
 		Sbar_Init ();
 		CL_Init ();
+		QR_Physics_Init ();
 	}
 
 #ifdef PSET_SCRIPT
@@ -1197,11 +1327,13 @@ void Host_Shutdown (void)
 	// keep Con_Printf from trying to update the screen
 	scr_disabled_for_loading = true;
 
-	// drain any in-flight render task before tearing down editor/ImGui/GPU state
+	// drain any in-flight render or post-draw tasks before tearing down ImGui/GPU state
+	Host_SynchronizePostDrawTasks ();
 	if (!isDedicated && cls.state != ca_dedicated)
 		GL_SynchronizeEndRenderingTask ();
 
-	QR_Editor_Shutdown (); // releases the ImGui context and the font material
+	QR_Physics_Shutdown ();
+	RT_Effects_Shutdown ();
 
 	Host_WriteConfiguration ();
 
@@ -1222,4 +1354,6 @@ void Host_Shutdown (void)
 	LOG_Close ();
 
 	LOC_Shutdown ();
+
+	Tasks_Shutdown ();
 }

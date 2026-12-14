@@ -8,3 +8,6 @@
 	path = renderer
 	url = https://github.com/f1ames0ff/QuakeRaySDK.git
 	branch = main
+[submodule "third_party/JoltPhysics"]
+	path = third_party/JoltPhysics
+	url = https://github.com/jrouwe/JoltPhysics.git

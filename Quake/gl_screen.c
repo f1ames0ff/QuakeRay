@@ -24,11 +24,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // screen.c -- master for refresh, status bar, console, chat, notify, etc
 
 #include "quakedef.h"
-#include "qr_editor.h"
 #include "qr_gui.h"
 #include "photocam.h"
 #include "observer.h"
-#include "snd_eq.h"
 
 #include "cfgfile.h"
 #include "rt_dtal_debug.h"
@@ -73,7 +71,6 @@ extern cvar_t crosshair;
 extern cvar_t crosshair_def;
 extern cvar_t crosshair_size;
 extern cvar_t rt_dtal_debug;
-extern void   RT_ApplyPendingSunEditor (void);
 
 qboolean scr_initialized; // ready to draw
 static unsigned int scr_gui_frame_serial;
@@ -1021,6 +1018,7 @@ SCR_DrawGUI
 */
 static void SCR_DrawGUI (void *unused)
 {
+	double        prof_gui = RT_Prof_Begin ();
 	cb_context_t *cbx = &vulkan_globals.secondary_cb_contexts[CBX_GUI];
 
 	GL_SetCanvas (cbx, CANVAS_DEFAULT);
@@ -1057,17 +1055,7 @@ static void SCR_DrawGUI (void *unused)
 	}
 	else
 	{
-		// qr light editor: while it is active the whole interface belongs to it
-		// (ImGui draws the panel, the hints and the crosshair); only the console
-		// stays, being the way the editor is driven as well.
-		if (QR_Editor_Active ())
-		{
-			SCR_DrawConsole (cbx);
-			if (key_dest == key_menu)
-				M_Draw (cbx);
-			QR_Editor_DrawPanel (cbx);
-		}
-		else if (PhotoCam_Active ())
+		if (PhotoCam_Active ())
 		{
 			if (scr_con_current)
 			{
@@ -1099,18 +1087,15 @@ static void SCR_DrawGUI (void *unused)
 			SCR_DrawConsole (cbx);
 			M_Draw (cbx);
 
-			const qboolean stats_on = RT_StatsPanel (RT_STATS_RAYS) || RT_StatsPanel (RT_STATS_PASSES) ||
-			                          RT_StatsPanel (RT_STATS_PROFILE);
+			const qboolean stats_on = RT_StatsEnabled ();
 			const int      dtal_dbg = (int) CVAR_TO_FLOAT (rt_dtal_debug);
-			const qboolean gui_on = SNDEQ_DialogActive () || dtal_dbg == 2 || dtal_dbg == 3;
+			const qboolean gui_on = dtal_dbg == 2 || dtal_dbg == 3;
 			const qboolean record_on = RT_StatsRecording ();
 
 			if ((stats_on || gui_on || record_on) &&
 			    QR_GUI_BeginFrame (scr_gui_frame_serial, (float) host_frametime, glx, gly, glwidth, glheight, vid.height))
 			{
 				RT_StatsDrawGui ();
-				if (SNDEQ_DialogActive ())
-					SNDEQ_DrawDialog ();
 				RT_DtalDebugDrawGui ((int) CVAR_TO_FLOAT (rt_dtal_debug), scr_gui_frame_serial, (float) host_frametime,
 				                     glx, gly, glwidth, glheight, vid.height);
 				QR_GUI_EndFrame ();
@@ -1118,6 +1103,8 @@ static void SCR_DrawGUI (void *unused)
 		}
 	}
 	R_EndDebugUtilsLabel (cbx);
+	RT_Prof_End (RT_PROF_GUI, prof_gui);
+	RT_CritPath_EndGui ();
 }
 
 /*
@@ -1139,6 +1126,7 @@ SCR_DrawDone
 static void SCR_DrawDone (void *payload)
 {
 	gl_end_rendering_context_t **context = (gl_end_rendering_context_t **) payload;
+	RT_CritPath_ResolveFrame ();
 	GL_CaptureEndRenderingSnapshot (*context);
 	r_framecount++;
 }
@@ -1212,14 +1200,7 @@ void SCR_UpdateScreen (qboolean wait_for_end)
 		task_handle_t setup_frame_task = Task_AllocateAndAssignFunc (SCR_SetupFrame, NULL, 0);
 		task_handle_t acquire_rendering_task = Task_AllocateAndAssignFunc (GL_AcquireRenderingTask, NULL, 0);
 		Task_AddDependency (begin_rendering_task, acquire_rendering_task);
-		// the equalizer, sun editor, and editor's queued host actions land and
-		// dirty materials are re-synthesized on the main thread before marking
-		// reads the static-submit flag (R_MarkSurfaces) and before the frame's
-		// tasks read host state; SDL2 ImGui platform work also runs here before
-		// submit
-		SNDEQ_DrainActions ();
-		RT_ApplyPendingSunEditor ();
-		QR_Editor_FlushDirty ();
+		// SDL2 ImGui platform work runs on the main thread before frame submit.
 		scr_gui_frame_serial++;
 		QR_GUI_PrepareMainThreadFrame ((float) host_frametime);
 		V_RenderView (begin_rendering_task, setup_frame_task, draw_done_task);
@@ -1228,10 +1209,10 @@ void SCR_UpdateScreen (qboolean wait_for_end)
 
 		Task_AddDependency (begin_rendering_task, draw_gui_task);
 		Task_AddDependency (setup_frame_task, draw_gui_task);
-		// The GUI must not read the frame's uploaded lights
-		// (the editor's panel and its wireframes) before the draw that uploads them
-		if (rt_editor_draw_done_task != INVALID_TASK_HANDLE)
-			Task_AddDependency (rt_editor_draw_done_task, draw_gui_task);
+		// ImGui debug overlays (DTAL arrows) read frame view matrices and
+		// debug arrow buffers populated during scene upload before draw_gui_task.
+		if (rt_gui_draw_done_task != INVALID_TASK_HANDLE)
+			Task_AddDependency (rt_gui_draw_done_task, draw_gui_task);
 		Task_AddDependency (draw_gui_task, draw_done_task);
 		Task_AddDependency (draw_done_task, end_rendering_task);
 		task_handle_t tasks[] = {begin_rendering_task, acquire_rendering_task, setup_frame_task, draw_done_task, draw_gui_task, end_rendering_task};
@@ -1241,6 +1222,7 @@ void SCR_UpdateScreen (qboolean wait_for_end)
 		while (!Task_Join (draw_done_task, 10))
 			S_ExtraUpdate ();
 		RT_Prof_End (RT_PROF_WAIT, prof_wait);
+		R_ReportFrameSpeeds ();
 		prev_end_rendering_task = end_rendering_task;
 		prev_acquire_rendering_task = acquire_rendering_task;
 	}

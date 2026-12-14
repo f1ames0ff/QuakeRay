@@ -71,17 +71,10 @@ typedef struct rt_sss_block_s
     qboolean has_factor;
 } rt_sss_block_t;
 
-/* Capacities of the live material lists: RT_MAT_GetList returns arrays of
-   these sizes, and a snapshot of the lists must be allocated for them. */
-enum {
-    RT_MAT_CAP_GLOBAL = 4096,
-    RT_MAT_CAP_MAP    = 4096,
-};
-
 typedef struct rt_material_s {
     char name[MAX_QPATH];
     /* The yaml file this material was loaded from ("qray.materials.yaml",
-       "materials/<map>.yaml", ...). Empty for materials created by the editor at runtime. */
+       "materials/<map>.yaml", ...). */
     char source_file[MAX_QPATH];
     char filename_base[MAX_QPATH];
     char filename_normals[MAX_QPATH];
@@ -150,49 +143,25 @@ typedef struct rt_material_s {
 } rt_material_t;
 
 void RT_MAT_Init(void);
-void RT_MAT_InitSubsurfaceDefaults(rt_material_t *mat);
 void RT_MAT_Shutdown(void);
 
 void RT_MAT_ChangeMap(const char *mapname);
 
-void RT_MAT_Reload(void);
-
 rt_material_t *RT_MAT_Find(const char *name);
-
-/* Editor support: the live material lists and their provenance. */
-
-enum {
-    RT_MAT_LIST_GLOBAL = 0, /* every materials yaml of the gamedirs (scan + pkz) */
-    RT_MAT_LIST_MAP    = 1, /* materials/<map>.yaml for the current map only */
-};
-
-/* Returns the live array of the requested list. The editor edits these structs in
-   place and snapshots them for Cancel. */
-rt_material_t *RT_MAT_GetList(int which, int *outCount);
 
 /* Normalizes a texture name the way RT_MAT_Find would ("maps/x.bsp:name" and bare
    names become "textures/name", extension stripped, lowercased). */
 void RT_MAT_NormalizeName(const char *name, char *out, size_t outsize);
 
-/* The animation-frame ring a material name belongs to: "textures/+0_med25" ->
-   "textures/_med25", "progs/flame.mdl:frame1" -> "progs/flame.mdl". The digit
-   of the frame, or -1 when the name is not a frame. */
-int  RT_MAT_FrameDigit(const char *name);
+/* The animation-frame ring base a material name belongs to: "textures/+0_med25" ->
+   "textures/_med25", "progs/flame.mdl:frame1" -> "progs/flame.mdl". */
 void RT_MAT_GroupBaseOf(const char *name, char *out, size_t outsize);
-
-/* Appends a copy of mat to the global list; returns its index or -1 when full. */
-int RT_MAT_AppendGlobal(const rt_material_t *mat);
-
-/* Restores the list lengths (the editor truncates what it appended before
-   Cancel/Exit). Counts are clamped to the array capacities. */
-void RT_MAT_SetListCounts(int globalCount, int mapCount);
 
 /* The current map name ("" when none), as loaded by RT_MAT_ChangeMap. */
 const char *RT_MAT_CurrentMap(void);
 
 /* The blend mode of an emissive value: "cvar", "off", "normal", "screen",
-   "overlay", "hard light" or "divide" (0..RT_MAT_EMIS_BLEND_MAX). The editor's
-   combo boxes show these names and the writer stores them. */
+   "overlay", "hard light" or "divide" (0..RT_MAT_EMIS_BLEND_MAX). */
 const char *RT_MAT_EmissiveBlendName(int blend);
 
 enum {

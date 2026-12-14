@@ -310,6 +310,7 @@ void SV_SendClientMessages (void);
 void SV_ClearDatagram (void);
 
 int SV_ModelIndex (const char *name);
+struct qmodel_s *SV_ModelForIndex (int index);
 
 void SV_SetIdealPitch (void);
 
@@ -322,6 +323,7 @@ void SV_ClientPrintf (const char *fmt, ...) FUNC_PRINTF (1, 2);
 void SV_BroadcastPrintf (const char *fmt, ...) FUNC_PRINTF (1, 2);
 
 void SV_Physics (void);
+void SV_Impact (edict_t *e1, edict_t *e2);
 
 qboolean SV_CheckBottom (edict_t *ent);
 qboolean SV_movestep (edict_t *ent, vec3_t move, qboolean relink);

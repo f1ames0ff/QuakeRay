@@ -645,6 +645,16 @@ static void PF_sound (void)
 		return;
 	}
 
+	if (SV_Gibs_ShouldSuppressSound (entity, channel, sample))
+	{
+		Con_DPrintf ("QR groan suppressed: ent=%d chan=%d sample=%s\n", (int)NUM_FOR_EDICT (entity), channel,
+		             sample);
+		return;
+	}
+
+	if (strstr (sample, "udeath") != NULL || strstr (sample, "z_gib") != NULL)
+		Con_DPrintf ("QR gib sound: ent=%d chan=%d sample=%s\n", (int)NUM_FOR_EDICT (entity), channel, sample);
+
 	SV_StartSound (entity, NULL, channel, sample, volume, attenuation);
 }
 
@@ -1048,6 +1058,8 @@ static void PF_Remove (void)
 	edict_t *ed;
 
 	ed = G_EDICT (OFS_PARM0);
+	if (SV_Gibs_ShouldBlockRemove (ed))
+		return;
 	ED_Free (ed);
 }
 

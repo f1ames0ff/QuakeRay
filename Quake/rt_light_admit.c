@@ -36,7 +36,15 @@ int RT_LightBudgetClaim (rt_light_budget_t *budget, int count)
 	return 1;
 }
 
-void RT_KeepEmissiveLightColor (float color[3])
+void RT_LightBudgetRefund (rt_light_budget_t *budget, int count)
+{
+	if (budget == 0 || count <= 0)
+		return;
+
+	budget->used = (count >= budget->used) ? 0 : (budget->used - count);
+}
+
+static void RT_ClampMinColorSum (float color[3], float min_sum)
 {
 	float sum = 0.0f;
 
@@ -44,9 +52,19 @@ void RT_KeepEmissiveLightColor (float color[3])
 		if (color[i] > 0.0f)
 			sum += color[i];
 
-	if (sum < RT_LIGHT_KEEP_SUM)
+	if (sum < min_sum)
 	{
-		const float c = RT_LIGHT_KEEP_SUM * (1.0f / 3.0f);
+		const float c = min_sum * (1.0f / 3.0f);
 		color[0] = color[1] = color[2] = c;
 	}
+}
+
+void RT_KeepEmissiveLightColor (float color[3])
+{
+	RT_ClampMinColorSum (color, RT_LIGHT_KEEP_SUM);
+}
+
+void RT_KeepPointLightColor (float color[3])
+{
+	RT_ClampMinColorSum (color, RT_LIGHT_KEEP_POINT_SUM);
 }

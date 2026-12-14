@@ -35,10 +35,14 @@ QrResult QRCONV QR_QuakeUploadRasterizedGeometry(QrInstance instance,
                                                  const float *viewProjection, const QrViewport *viewport);
 QrResult QRCONV QR_QuakeUploadParticles(QrInstance instance, const QrParticleUploadInfo *uploadInfo);
 QrResult QRCONV QR_QuakeSpawnParticleBurst(QrInstance instance, const QrParticleBurstInfo *burstInfo);
+QrResult QRCONV QR_QuakeSpawnLiquidSplash(QrInstance instance, const QrLiquidSplashInfo *splashInfo);
+QrResult QRCONV QR_QuakeStampSurfaceStain(QrInstance instance, const QrSurfaceStainInfo *stainInfo);
 QrResult QRCONV QR_QuakeUploadParticleEmitters(QrInstance instance, uint32_t count,
                                                const QrParticleEmitterInfo *emitters);
 QrResult QRCONV QR_QuakeSetVectorFieldVolumes(QrInstance instance, uint32_t count,
                                               const QrVectorFieldVolume *volumes);
+QrResult QRCONV QR_QuakeSetMediumVolumes(QrInstance instance, uint32_t count,
+                                         const QrMediumVolume *volumes);
 QrResult QRCONV QR_QuakeUploadDecal(QrInstance instance, const QrDecalUploadInfo *uploadInfo);
 QrResult QRCONV QR_QuakeUploadPortal(QrInstance instance, const QrPortalUploadInfo *uploadInfo);
 QrResult QRCONV QR_QuakeUploadSphericalLight(QrInstance instance,
@@ -52,12 +56,9 @@ QrResult QRCONV QR_QuakeUploadTexturedAreaLights(QrInstance instance,
                                                  const QrTexturedAreaLightUploadInfo *uploadInfos,
                                                  uint32_t count);
 QrResult QRCONV QR_QuakeUploadDtalGroups(QrInstance instance, const QrDtalGroupUploadBatch *uploadInfo);
-QrResult QRCONV QR_QuakeUploadClusterLightSources(QrInstance instance,
-                                                  const QrClusterLightSourcesUploadInfo *uploadInfo);
-QrResult QRCONV QR_QuakeBeginClusterLightSources(QrInstance instance,
-                                                 const QrClusterLightSourcesUploadInfo *uploadInfo,
-                                                 uint32_t sliceCount);
-QrResult QRCONV QR_QuakeUploadWorldLights(QrInstance instance, const QrWorldLightsUploadInfo *uploadInfo);
+QrResult QRCONV QR_QuakeSetLightGridReachOverrides(QrInstance instance,
+                                                   const uint64_t *lightUniqueIds,
+                                                   const float *reaches, uint32_t count);
 QrResult QRCONV QR_QuakeSetFogVolumes(QrInstance instance, uint32_t count, const QrFogVolume *volumes);
 QrResult QRCONV QR_QuakeUploadDistortions(QrInstance instance, uint32_t count,
                                            const QrDistortionPrimitive *primitives);
@@ -73,8 +74,11 @@ QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFrameInfo *dr
 #define qrUploadRasterizedGeometry QR_QuakeUploadRasterizedGeometry
 #define qrUploadParticles QR_QuakeUploadParticles
 #define qrSpawnParticleBurst QR_QuakeSpawnParticleBurst
+#define qrSpawnLiquidSplash QR_QuakeSpawnLiquidSplash
+#define qrStampSurfaceStain QR_QuakeStampSurfaceStain
 #define qrUploadParticleEmitters QR_QuakeUploadParticleEmitters
 #define qrSetVectorFieldVolumes QR_QuakeSetVectorFieldVolumes
+#define qrSetMediumVolumes QR_QuakeSetMediumVolumes
 #define qrUploadDecal QR_QuakeUploadDecal
 #define qrUploadPortal QR_QuakeUploadPortal
 #define qrUploadSphericalLight QR_QuakeUploadSphericalLight
@@ -83,9 +87,7 @@ QrResult QRCONV QR_QuakeDrawFrame(QrInstance instance, const QrDrawFrameInfo *dr
 #define qrUploadTexturedAreaLight QR_QuakeUploadTexturedAreaLight
 #define qrUploadTexturedAreaLights QR_QuakeUploadTexturedAreaLights
 #define qrUploadDtalGroups QR_QuakeUploadDtalGroups
-#define qrUploadClusterLightSources QR_QuakeUploadClusterLightSources
-#define qrBeginClusterLightSources QR_QuakeBeginClusterLightSources
-#define qrUploadWorldLights QR_QuakeUploadWorldLights
+#define qrSetLightGridReachOverrides QR_QuakeSetLightGridReachOverrides
 #define qrSetFogVolumes QR_QuakeSetFogVolumes
 #define qrUploadDistortions QR_QuakeUploadDistortions
 #define qrDrawFrame QR_QuakeDrawFrame

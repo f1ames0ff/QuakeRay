@@ -19,7 +19,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "gl_heap.h"
-#include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
 
@@ -120,6 +119,15 @@ static qboolean R_SmokePointInSolid (const vec3_t pos)
 	return Mod_PointInLeaf ((float *)pos, cl.worldmodel)->contents == CONTENTS_SOLID;
 }
 
+static qboolean R_SmokePointInLiquid (const vec3_t pos)
+{
+	if (cl.worldmodel == NULL || cl.worldmodel->nodes == NULL)
+		return false;
+
+	const int contents = Mod_PointInLeaf ((float *)pos, cl.worldmodel)->contents;
+	return contents == CONTENTS_WATER || contents == CONTENTS_SLIME || contents == CONTENTS_LAVA;
+}
+
 static void R_SmokeGetColor (float out[3])
 {
 	if (sscanf (r_smoke_color.string, "%f %f %f", &out[0], &out[1], &out[2]) != 3)
@@ -194,7 +202,7 @@ void R_SmokeSpawnBarrelWisp (const vec3_t org, const vec3_t vel, float size, flo
 {
 	int index;
 
-	if (!CVAR_TO_BOOL (r_smoke) || lifetime <= 0.0f || alpha <= 0.0f)
+	if (!CVAR_TO_BOOL (r_smoke) || lifetime <= 0.0f || alpha <= 0.0f || R_SmokePointInLiquid (org))
 		return;
 
 	if (barrel_smoke_count < BARREL_SMOKE_MAXPUFFS)
@@ -437,7 +445,7 @@ void R_SmokeUpdate (void)
 		i++;
 	}
 
-	const qboolean frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
+	const qboolean frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
 	const float    dt_b = frozen ? 0.0f : CLAMP (0.0f, dt, 0.1f);
 	if (dt_b > 0.0f && barrel_smoke_count > 0)
 	{
@@ -448,7 +456,7 @@ void R_SmokeUpdate (void)
 		{
 			barrelSmokeWisp_t *p = &barrel_smoke_puffs[i];
 			p->age += dt_b;
-			if (p->age >= p->lifetime)
+			if (p->age >= p->lifetime || R_SmokePointInLiquid (p->org))
 			{
 				barrel_smoke_puffs[i] = barrel_smoke_puffs[--barrel_smoke_count];
 				continue;
@@ -462,6 +470,11 @@ void R_SmokeUpdate (void)
 			p->vel[1] += cosf (phase * 0.83f) * 0.9f * vm_scale * dt_b;
 
 			VectorMA (p->org, dt_b, p->vel, p->org);
+			if (R_SmokePointInLiquid (p->org))
+			{
+				barrel_smoke_puffs[i] = barrel_smoke_puffs[--barrel_smoke_count];
+				continue;
+			}
 			p->size = q_max (0.15f, p->size + p->growth * dt_b);
 
 			i++;

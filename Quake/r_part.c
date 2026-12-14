@@ -25,6 +25,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "gl_heap.h"
 #include "r_pinned_nails.h"
+#include "r_fluid_fx.h"
+#include "rt_effects.h"
+#include "rt_render_ownership.h"
 
 extern cvar_t r_smoke;
 extern cvar_t r_particles_overflow;
@@ -40,7 +43,9 @@ int ramp1[8] = {0x6f, 0x6d, 0x6b, 0x69, 0x67, 0x65, 0x63, 0x61};
 int ramp2[8] = {0x6f, 0x6e, 0x6d, 0x6c, 0x6b, 0x6a, 0x68, 0x66};
 int ramp3[8] = {0x6d, 0x6b, 6, 5, 4, 3};
 
-particle_t *active_particles, *free_particles, *particles;
+particle_t *particles;
+static int  num_active_particles = 0;
+static int  particle_evict_cursor = 0;
 
 vec3_t r_pright, r_pup, r_ppn;
 
@@ -68,14 +73,18 @@ static uint32_t *quadindices = NULL;
 
 static vec3_t rt_explosion_glow_org[RT_EXPLOSION_GLOW_SLOTS];
 static float  rt_explosion_glow_end[RT_EXPLOSION_GLOW_SLOTS];
+static float  rt_explosion_glow_max_end;
 static int    rt_explosion_glow_next;
 
 void RT_ExplosionGlowAdd (const vec3_t org)
 {
-	const int slot = rt_explosion_glow_next++ % RT_EXPLOSION_GLOW_SLOTS;
+	const int   slot = rt_explosion_glow_next++ % RT_EXPLOSION_GLOW_SLOTS;
+	const float end = (float)cl.time + RT_EXPLOSION_GLOW_LIFE;
 
 	VectorCopy (org, rt_explosion_glow_org[slot]);
-	rt_explosion_glow_end[slot] = cl.time + RT_EXPLOSION_GLOW_LIFE;
+	rt_explosion_glow_end[slot] = end;
+	if (end > rt_explosion_glow_max_end)
+		rt_explosion_glow_max_end = end;
 }
 
 qboolean RT_ExplosionGlowAt (const vec3_t pos, float *pIntensity)
@@ -83,7 +92,7 @@ qboolean RT_ExplosionGlowAt (const vec3_t pos, float *pIntensity)
 	const float radius = r_particle_explosion_radius.value;
 	float       best   = 0.0f;
 
-	if (radius <= 0.0f)
+	if (radius <= 0.0f || (float)cl.time >= rt_explosion_glow_max_end)
 		return false;
 
 	for (int i = 0; i < RT_EXPLOSION_GLOW_SLOTS; i++)
@@ -290,24 +299,15 @@ static void R_ClassicParticleOverflow (void)
 
 static particle_t *R_NewClassicParticle (int wanted)
 {
-	particle_t *p, *prev;
+	int slot;
 
-	if (free_particles)
+	if (num_active_particles < r_numparticles)
 	{
-		p = free_particles;
-		free_particles = p->next;
+		slot = RT_ParticleAllocSlot (&num_active_particles, &particle_evict_cursor, r_numparticles);
 	}
-	else if (CVAR_TO_BOOL (r_particles_overflow) && active_particles)
+	else if (CVAR_TO_BOOL (r_particles_overflow) && r_numparticles > 0)
 	{
-		prev = NULL;
-		for (p = active_particles; p->next; p = p->next)
-			prev = p;
-
-		if (prev)
-			prev->next = NULL;
-		else
-			active_particles = NULL;
-
+		slot = RT_ParticleAllocSlot (&num_active_particles, &particle_evict_cursor, r_numparticles);
 		rt_particles_dropped++;
 		R_ClassicParticleOverflow ();
 	}
@@ -318,9 +318,7 @@ static particle_t *R_NewClassicParticle (int wanted)
 		return NULL;
 	}
 
-	p->next = active_particles;
-	active_particles = p;
-	return p;
+	return (slot >= 0) ? &particles[slot] : NULL;
 }
 
 /*
@@ -399,15 +397,12 @@ void R_ClearParticles (void)
 {
 	int i;
 
-	free_particles = &particles[0];
-	active_particles = NULL;
-
-	for (i = 0; i < r_numparticles; i++)
-		particles[i].next = &particles[i + 1];
-	particles[r_numparticles - 1].next = NULL;
+	num_active_particles = 0;
+	particle_evict_cursor = 0;
 
 	for (i = 0; i < RT_EXPLOSION_GLOW_SLOTS; i++)
 		rt_explosion_glow_end[i] = 0.0f;
+	rt_explosion_glow_max_end = 0.0f;
 
 	R_GpuParticles_Clear ();
 }
@@ -628,6 +623,24 @@ void R_BlobExplosion (vec3_t org)
 	}
 }
 
+static void R_MaybeSplashSoftwareBlood (vec3_t org, qboolean is_self_blood, int blood_mode)
+{
+	vec3_t      delta, impact, normal;
+	const float max_dist = 100.0f;
+	float       dist;
+
+	if (blood_mode > 0 || is_self_blood || RT_ScreenLiquids_IsAcidSuppressingBlood () || cls.signon != SIGNONS)
+		return;
+
+	VectorSubtract (org, r_refdef.vieworg, delta);
+	dist = VectorLength (delta);
+	if (dist < max_dist && CL_TraceLine (r_refdef.vieworg, org, impact, normal, NULL) >= 0.99f)
+	{
+		const float s = RT_ScreenLiquids_ProximityStrength (dist, max_dist, 0.0f, 1.0f);
+		RT_SplashBloodDropsPaced (1, 0.65f + 0.25f * s, 0.35f);
+	}
+}
+
 /*
 ===============
 R_RunParticleEffect
@@ -638,18 +651,25 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 	int         i, j;
 	particle_t *p;
 
-	if (CVAR_TO_BOOL (new_particles) && count == 1024)
+	if (count == 1024)
 	{
-		RT_ExplosionGlowAdd (org);
-		R_GpuParticles_Explosion (org);
-		return;
+		R_FluidFX_OnExplosion (org, 128.0f, 0);
+		if (CVAR_TO_BOOL (new_particles))
+		{
+			RT_ExplosionGlowAdd (org);
+			R_GpuParticles_Explosion (org);
+			return;
+		}
 	}
 	if (R_GpuParticles_IsBloodColor (color, count))
 	{
+		const qboolean is_self_blood = RT_IsPlayerSelfBloodOrigin (org);
+		const int      blood_mode = R_GpuParticles_BloodMode ();
+		R_MaybeSplashSoftwareBlood (org, is_self_blood, blood_mode);
 		R_PinnedNails_TryMonsterImpact (org, dir, color, count);
-		if (R_GpuParticles_BloodMode () > 0)
+		if (blood_mode > 0)
 		{
-			R_GpuParticles_SpawnBlood (org, dir, color, count);
+			R_GpuParticles_SpawnBlood (org, dir, color, count, !is_self_blood);
 			return;
 		}
 		if (color == 225 && R_GpuParticles_Enabled ())
@@ -658,6 +678,9 @@ void R_RunParticleEffect (vec3_t org, vec3_t dir, int color, int count)
 			return;
 		}
 	}
+
+	if (RT_Effects_ObserveClassicParticle (org))
+		return;
 
 	for (i = 0; i < count; i++)
 	{
@@ -911,7 +934,6 @@ CL_RunParticles -- johnfitz -- all the particle behavior, separated from R_DrawP
 */
 void CL_RunParticles (void)
 {
-	particle_t   *p, *kill;
 	int           i;
 	float         time1, time2, time3, dvel, frametime, grav;
 	extern cvar_t sv_gravity;
@@ -923,33 +945,12 @@ void CL_RunParticles (void)
 	grav = frametime * sv_gravity.value * 0.05;
 	dvel = 4 * frametime;
 
-	for (;;)
+	int write_idx = 0;
+	for (int idx = 0; idx < num_active_particles; idx++)
 	{
-		kill = active_particles;
-		if (kill && kill->die < cl.time)
-		{
-			active_particles = kill->next;
-			kill->next = free_particles;
-			free_particles = kill;
+		particle_t *p = &particles[idx];
+		if (p->die < cl.time)
 			continue;
-		}
-		break;
-	}
-
-	for (p = active_particles; p; p = p->next)
-	{
-		for (;;)
-		{
-			kill = p->next;
-			if (kill && kill->die < cl.time)
-			{
-				p->next = kill->next;
-				kill->next = free_particles;
-				free_particles = kill;
-				continue;
-			}
-			break;
-		}
 
 		p->org[0] += p->vel[0] * frametime;
 		p->org[1] += p->vel[1] * frametime;
@@ -1007,7 +1008,14 @@ void CL_RunParticles (void)
 			p->vel[2] -= grav;
 			break;
 		}
+
+		if (write_idx != idx)
+			particles[write_idx] = *p;
+		write_idx++;
 	}
+
+	num_active_particles = write_idx;
+	RT_ParticleAdjustCursorAfterCompact (&particle_evict_cursor, num_active_particles);
 }
 
 /*
@@ -1017,7 +1025,6 @@ R_DrawParticlesFaces
 */
 static void R_DrawParticlesFaces (cb_context_t *cbx)
 {
-	particle_t   *p;
 	float         scale, texcoord_scale;
 	vec3_t        up, right, up_right, p_up_right;
 	float         texturescalefactor;
@@ -1029,7 +1036,7 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 		return;
 	}
 
-	if (!active_particles)
+	if (num_active_particles <= 0)
 	{
 		rt_particles_classic = 0;
 		return;
@@ -1055,9 +1062,7 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 	for (int i = 0; i < 3; ++i)
 		up_right[i] = up[i] + right[i];
 
-	int num_particles = 0;
-	for (p = active_particles; p; p = p->next)
-		num_particles += 1;
+	const int num_particles = num_active_particles;
 
 	rt_particles_classic = num_particles;
 
@@ -1067,8 +1072,9 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 		QrParticlePoint *points = RT_AllocScratchMemory (num_particles * sizeof (QrParticlePoint));
 		int             current_point = 0;
 
-		for (p = active_particles; p; p = p->next)
+		for (int idx = 0; idx < num_active_particles; idx++)
 		{
+			const particle_t *p = &particles[idx];
 			// hack a scale up to keep particles from disapearing
 			scale = (p->org[0] - r_origin[0]) * vpn[0] + (p->org[1] - r_origin[1]) * vpn[1] + (p->org[2] - r_origin[2]) * vpn[2];
 			if (scale < 20)
@@ -1129,8 +1135,9 @@ static void R_DrawParticlesFaces (cb_context_t *cbx)
 
 	int current_vertex = 0;
 	const qboolean lit_particles = CVAR_TO_BOOL (r_particle_lighting);
-	for (p = active_particles; p; p = p->next)
+	for (int idx = 0; idx < num_active_particles; idx++)
 	{
+		particle_t *p = &particles[idx];
 		// hack a scale up to keep particles from disapearing
 		scale = (p->org[0] - r_origin[0]) * vpn[0] + (p->org[1] - r_origin[1]) * vpn[1] + (p->org[2] - r_origin[2]) * vpn[2];
 		if (scale < 20)

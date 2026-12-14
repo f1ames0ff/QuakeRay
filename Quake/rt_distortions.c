@@ -16,7 +16,8 @@
 //
 
 #include "rt_distortions.h"
-#include "qr_editor.h"
+#include "rt_effects_bridge.h"
+#include "rt_weapon_fx.h"
 #include "photocam.h"
 #include "observer.h"
 
@@ -24,6 +25,7 @@
 #include <string.h>
 
 extern cvar_t rt_distortion;
+extern cvar_t rt_sprite_effects;
 
 #define MAX_ACTIVE_DISTORTIONS 32
 #define MAX_ROCKET_WAKE        24
@@ -99,7 +101,7 @@ static double RT_Distortion_StepClock (void)
 		return rt_distortion_clock;
 	}
 
-	const qboolean frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
+	const qboolean frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
 	double         dt = rt - rt_distortion_prev_realtime;
 	rt_distortion_prev_realtime = rt;
 	if (!frozen && dt > 0.0)
@@ -701,6 +703,39 @@ static void RT_Distortion_SortHazeCandidates (rt_haze_candidate_t *candidates, i
 	}
 }
 
+static void RT_Distortion_EmitWeaponHeatHaze (QrDistortionPrimitive *out, uint32_t *out_count)
+{
+	if (!out || !out_count || *out_count >= QR_MAX_DISTORTION_PRIMITIVES)
+	{
+		return;
+	}
+
+	vec3_t origin;
+	float  radius = 0.0f;
+	float  height = 0.0f;
+	float  strength = 0.0f;
+	if (!RT_WeaponFX_GetHeatHaze (origin, &radius, &height, &strength))
+	{
+		return;
+	}
+
+	QrDistortionPrimitive p = {0};
+	p.type = QR_DISTORTION_TYPE_HEAT_HAZE;
+	p.position.data[0] = origin[0];
+	p.position.data[1] = origin[1];
+	p.position.data[2] = origin[2];
+	p.radius = radius;
+	p.height = height;
+	p.strength = strength;
+	p.frequency = 14.0f;
+	p.speed = 0.32f;
+	p.dispersion = 0.06f;
+	p.fade = 1.0f;
+	p.seed = 17.3f;
+
+	out[(*out_count)++] = p;
+}
+
 void RT_Distortion_UploadFrame (void)
 {
 	if (vulkan_globals.instance == NULL)
@@ -709,7 +744,7 @@ void RT_Distortion_UploadFrame (void)
 	}
 
 	const double   now = RT_Distortion_StepClock ();
-	const qboolean frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
+	const qboolean frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
 
 	RT_Distortion_PruneStaleRockets (now);
 
@@ -725,6 +760,7 @@ void RT_Distortion_UploadFrame (void)
 
 	RT_Distortion_EmitTimedEvents (primitives, &count, now);
 	RT_Distortion_EmitRocketWakes (primitives, &count, now);
+	RT_Distortion_EmitWeaponHeatHaze (primitives, &count);
 
 	rt_haze_candidate_t candidates[MAX_HAZE_CANDIDATES];
 	int                 cand_count = 0;
@@ -735,6 +771,13 @@ void RT_Distortion_UploadFrame (void)
 	for (int i = 0; i < cand_count && count < QR_MAX_DISTORTION_PRIMITIVES; i++)
 	{
 		primitives[count++] = RT_Distortion_MakeHazePrimitive (&candidates[i]);
+	}
+
+	if (count < QR_MAX_DISTORTION_PRIMITIVES)
+	{
+		count += RTFX_CollectDistortions (primitives + count,
+		                                  QR_MAX_DISTORTION_PRIMITIVES - count, 1000u,
+		                                  CVAR_TO_BOOL (rt_sprite_effects) ? 1 : 0);
 	}
 
 	QrResult r = qrUploadDistortions (vulkan_globals.instance, count, count > 0u ? primitives : NULL);

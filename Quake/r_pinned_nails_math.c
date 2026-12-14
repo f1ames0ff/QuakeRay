@@ -176,10 +176,39 @@ void PinnedNail_EncodeTriangleHit (const float v0[3], const float v1[3], const f
 	outLocalDir[2] = Dot3 (penDir, frameN);
 }
 
-void PinnedNail_EvalTriangleHit (const float v0[3], const float v1[3], const float v2[3], const float bary[3],
-                                 const float localDir[3], float outWorldPos[3], float outWorldDir[3])
+typedef struct
 {
-	float frameT[3], frameB[3], frameN[3], combined[3];
+	float t[3];
+	float b[3];
+	float n[3];
+} tri_eval_basis_t;
+
+static void WriteTriangleNormalAndTangent (const tri_eval_basis_t *basis, const float unitDir[3],
+                                           uint32_t rot90, float outNormal[3], float outTangent[3])
+{
+	if (outNormal != NULL)
+	{
+		const float flip = (Dot3 (basis->n, unitDir) > 0.0f) ? -1.0f : 1.0f;
+		for (int k = 0; k < 3; k++)
+			outNormal[k] = basis->n[k] * flip;
+	}
+
+	if (outTangent != NULL)
+	{
+		const uint32_t q = rot90 & 3u;
+		const float    sign = (q <= 1u) ? 1.0f : -1.0f;
+		const float   *axis = (q & 1u) ? basis->b : basis->t;
+		for (int k = 0; k < 3; k++)
+			outTangent[k] = axis[k] * sign;
+	}
+}
+
+void PinnedNail_EvalTriangleFrame (const float v0[3], const float v1[3], const float v2[3], const float bary[3],
+                                   const float localDir[3], uint32_t rot90, float outWorldPos[3],
+                                   float outWorldDir[3], float outNormal[3], float outTangent[3])
+{
+	tri_eval_basis_t basis;
+	float            combined[3], unitDir[3];
 
 	if (v0 == NULL || v1 == NULL || v2 == NULL || bary == NULL || localDir == NULL ||
 	    outWorldPos == NULL || outWorldDir == NULL)
@@ -188,11 +217,19 @@ void PinnedNail_EvalTriangleHit (const float v0[3], const float v1[3], const flo
 	for (int k = 0; k < 3; k++)
 		outWorldPos[k] = bary[0] * v0[k] + bary[1] * v1[k] + bary[2] * v2[k];
 
-	BuildTriangleFrame (v0, v1, v2, frameT, frameB, frameN);
+	BuildTriangleFrame (v0, v1, v2, basis.t, basis.b, basis.n);
 	for (int k = 0; k < 3; k++)
-		combined[k] = localDir[0] * frameT[k] + localDir[1] * frameB[k] + localDir[2] * frameN[k];
+		combined[k] = localDir[0] * basis.t[k] + localDir[1] * basis.b[k] + localDir[2] * basis.n[k];
 
-	Normalize3OrFallback (combined, outWorldDir, frameT);
+	Normalize3OrFallback (combined, unitDir, basis.t);
+	Copy3 (unitDir, outWorldDir);
+	WriteTriangleNormalAndTangent (&basis, unitDir, rot90, outNormal, outTangent);
+}
+
+void PinnedNail_EvalTriangleHit (const float v0[3], const float v1[3], const float v2[3], const float bary[3],
+                                 const float localDir[3], float outWorldPos[3], float outWorldDir[3])
+{
+	PinnedNail_EvalTriangleFrame (v0, v1, v2, bary, localDir, 0u, outWorldPos, outWorldDir, NULL, NULL);
 }
 
 static int IntersectSegmentTriangle (const float orig[3], const float dir[3], float maxT,

@@ -26,11 +26,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "atomics.h"
 #include "rt_lights.h"
 #include "rt_distortions.h"
+#include "rt_effects.h"
 #include "r_pinned_nails.h"
+#include "qr_physics.h"
+#include "rt_render_ownership.h"
 
-// The editor's GUI depends on this task when tasks are on (see gl_screen.c).
-task_handle_t rt_editor_draw_done_task = INVALID_TASK_HANDLE;
-#include "qr_editor.h"
+// The GUI task depends on this task when tasks are on (see gl_screen.c).
+task_handle_t rt_gui_draw_done_task = INVALID_TASK_HANDLE;
 #include "photocam.h"
 #include "observer.h"
 
@@ -43,8 +45,6 @@ mplane_t frustum[4];
 
 QrMediaType rt_cameramedia = QR_MEDIA_TYPE_VACUUM;
 qboolean    rt_lavaeffects = false;
-extern cvar_t rt_waterdrops;
-extern cvar_t rt_waterdrops_duration;
 
 // johnfitz -- rendering statistics
 atomic_uint32_t rs_brushpolys, rs_aliaspolys, rs_skypolys, rs_particles;
@@ -120,7 +120,6 @@ cvar_t r_gpulightmapupdate = {"r_gpulightmapupdate", "0", CVAR_NONE};
 extern cvar_t rt_dlight_intensity;
 extern cvar_t rt_dlight_radius;
 extern cvar_t rt_flashlight;
-extern cvar_t rt_dlightspot_intensity;
 extern cvar_t rt_sky_sun;
 extern cvar_t rt_sky_sun_pitch;
 extern cvar_t rt_sky_sun_yaw;
@@ -130,7 +129,6 @@ extern cvar_t rt_sky_time_enable;
 extern cvar_t rt_sky_moon;
 extern cvar_t rt_sky_moon_phase;
 extern cvar_t rt_materials_only;
-extern cvar_t rt_cluster_dlights;
 extern cvar_t rt_particle_proxy_gate;
 extern cvar_t rt_glass_particles;
 extern cvar_t rt_viewm_scale;
@@ -168,6 +166,20 @@ R_CullModelForEntity -- johnfitz -- uses correct bounds based on rotation
 qboolean R_CullModelForEntity (entity_t *e)
 {
 	vec3_t mins, maxs;
+
+	if (cl.entities != NULL && e > cl.entities && e < cl.entities + cl.max_edicts)
+	{
+		float rag_org[3];
+		if (QR_Ragdoll_GetWorldOrigin ((int)(e - cl.entities), e->model, rag_org))
+		{
+			for (int k = 0; k < 3; k++)
+			{
+				mins[k] = rag_org[k] - 128.0f;
+				maxs[k] = rag_org[k] + 128.0f;
+			}
+			return R_CullBox (mins, maxs);
+		}
+	}
 
 	if (e->angles[0] || e->angles[2]) // pitch or roll
 	{
@@ -453,9 +465,8 @@ static void RT_UploadSunLight (void)
 		// so they follow the sun too, including the fraction.
 		VectorScale (color, RT_SUN_LIGHT_INTENSITY_SCALE, color);
 
-		// Reserve a distinct uniqueID above flashlight (+0), custom lights
-		// (+1 .. +RT_CUSTOM_LIGHTS_MAX), and the editor torch
-		// (+1 + RT_CUSTOM_LIGHTS_MAX) so Custom Light #0 cannot shadow the sun.
+		// Reserve a distinct uniqueID above flashlight (+0) and custom lights
+		// (+1 .. +RT_CUSTOM_LIGHTS_MAX) so Custom Light #0 cannot shadow the sun.
 		QrDirectionalLightUploadInfo info = {
 			.uniqueID = (uint64_t)UINT32_MAX + 2 + RT_CUSTOM_LIGHTS_MAX,
 			.color = {color[0], color[1], color[2]},
@@ -466,14 +477,6 @@ static void RT_UploadSunLight (void)
 		QrResult r = qrUploadDirectionalLight (vulkan_globals.instance, &info);
 		QR_CHECK (r);
 	}
-}
-
-static void RT_EnableDefaultSpotShafts (rt_emitter_light_t *light)
-{
-	light->light_shafts = true;
-	light->light_shafts_power = 1.0f;
-	light->light_shafts_distance = 0.0f;
-	light->light_shafts_falloff = 1.0f;
 }
 
 static void RT_FillCustomSphereShafts (QrSphericalLightUploadInfo *info, const rt_custom_light_t *l)
@@ -538,17 +541,6 @@ static void RT_UploadAllDlights ()
 		light.radius = CVAR_TO_FLOAT (rt_dlight_radius);
 		light.style = -1;
 
-		/* A spot is one whose editor property gave it a beam; anything else keeps the
-		   spherical path, a spot whose beam is still empty included. */
-		if (l->type == DLIGHT_TYPE_SPOT && l->angleOuter > 0.0f && DotProduct (l->dir, l->dir) > 0.0f)
-		{
-			light.spot = true;
-			VectorCopy (l->dir, light.direction);
-			light.angleInner = l->angleInner;
-			light.angleOuter = l->angleOuter;
-			RT_EnableDefaultSpotShafts (&light);
-		}
-
 		RT_LIGHT_Emit (&light);
 	}
 	}
@@ -585,7 +577,7 @@ static void RT_UploadAllDlights ()
 				intensity *= CLAMP (0.0f, (float)d_lightstylevalue[l->style] / 256.0f, 1.0f);
 			VectorScale (color, intensity, color);
 			RT_FIXUP_LIGHT_INTENSITY (color, true);
-			RT_KeepEmissiveLightColor (color);
+			RT_KeepPointLightColor (color);
 
 			QrSphericalLightUploadInfo info = {
 				.uniqueID = uid,
@@ -624,18 +616,6 @@ static void RT_UploadAllDlights ()
 				QrResult r = qrUploadSphericalLight (vulkan_globals.instance, &info);
 				QR_CHECK (r);
 			}
-
-			RT_TRACK_Light (info.position.data, info.radius, info.color.data,
-			                uid, RT_LIGHT_KIND_CUSTOM, "");
-
-			if (CVAR_TO_FLOAT (rt_cluster_dlights) != 0)
-			{
-				const float power = (info.color.data[0] * 0.2125f + info.color.data[1] * 0.7154f +
-				                     info.color.data[2] * 0.0721f) *
-				                    info.radius * info.radius;
-
-				RT_ClusterLightAddPower (uid, position, RT_ClusterLightReach (), power);
-			}
 		}
 	}
 
@@ -665,102 +645,12 @@ static void RT_UploadAllDlights ()
 		QR_CHECK (r);
 	}
 
-	if (QR_Editor_TorchOn () && RT_LightBudgetTake (1))
-	{
-		vec3_t position, color;
-
-		QR_Editor_TorchOrigin (position);
-
-		color[0] = 1.0f;
-		color[1] = 0.84f;
-		color[2] = 0.62f;
-		VectorScale (color, CVAR_TO_FLOAT (rt_dlight_intensity), color);
-		RT_FIXUP_LIGHT_INTENSITY (color, true);
-		RT_KeepEmissiveLightColor (color);
-
-		QrSphericalLightUploadInfo info = {
-			.uniqueID = (uint64_t)UINT32_MAX + 1 + RT_CUSTOM_LIGHTS_MAX,
-			.color = {color[0], color[1], color[2]},
-			.position = {position[0], position[1], position[2]},
-			.radius = METRIC_TO_QUAKEUNIT (CVAR_TO_FLOAT (rt_dlight_radius)),
-		};
-
-		QrResult r = qrUploadSphericalLight (vulkan_globals.instance, &info);
-		QR_CHECK (r);
-
-		if (CVAR_TO_FLOAT (rt_cluster_dlights) != 0)
-		{
-			const float power = (info.color.data[0] * 0.2125f + info.color.data[1] * 0.7154f +
-			                     info.color.data[2] * 0.0721f) *
-			                    info.radius * info.radius;
-
-			RT_ClusterLightAddPower (info.uniqueID, position, RT_ClusterLightReach (), power);
-		}
-	}
-
 	RT_UploadSunLight ();
-}
-
-/*
-================
-RT_DlightSpot_f
-
-Places a spot dlight at the crosshair, pointing along the view. The editor's spot property
-is what will create these lights; until it is there, this is how one is made and seen.
-
-dlightspot <outer_deg> [inner_deg] [distance] [strength]
-================
-*/
-void RT_DlightSpot_f (void)
-{
-	if (Cmd_Argc () < 2)
-	{
-		Con_Printf ("usage: %s <outer_deg> [inner_deg] [distance] [strength]\n", Cmd_Argv (0));
-		return;
-	}
-
-	float       outerDeg = (float) atof (Cmd_Argv (1));
-	float       innerDeg = (Cmd_Argc () >= 3) ? (float) atof (Cmd_Argv (2)) : 0.0f;
-	const float dist     = (Cmd_Argc () >= 4) ? (float) atof (Cmd_Argv (3)) : 48.0f;
-	const float strength = (Cmd_Argc () >= 5) ? (float) atof (Cmd_Argv (4)) : CVAR_TO_FLOAT (rt_dlightspot_intensity);
-
-	/* The comparisons read as they do so that a nan fails them: atof takes nan and inf, and a
-	   nan edge or origin would poison every cell that samples the light. */
-	if (!(outerDeg >= 0.1f && outerDeg <= 89.9f) ||
-	    !(innerDeg >= 0.0f) || !(innerDeg <= outerDeg) ||
-	    !(dist >= 1.0f && dist <= 4096.0f) ||
-	    !(strength >= 0.0f && strength <= 1000.0f))
-	{
-		Con_Printf ("usage: %s <outer_deg> [inner_deg] [distance] [strength]\n", Cmd_Argv (0));
-		return;
-	}
-
-	/* The cone edge is a smoothstep, and one with equal edges is undefined, so the inner
-	   angle stays strictly inside the outer one. */
-	if (innerDeg > outerDeg * 0.999f)
-	{
-		innerDeg = outerDeg * 0.999f;
-	}
-
-	/* DLIGHT_KEY_TEST is a key no emitter makes, so no effect can take the slot back, and
-	   every run of the command reuses it: one command owns one light. */
-	dlightspot_t *dl = CL_AllocDlightSpot (DLIGHT_KEY_TEST);
-
-	VectorMA (r_origin, dist, vpn, dl->origin);
-	VectorCopy (vpn, dl->dir);
-	VectorScale (dl->color, strength, dl->color);
-	dl->angleOuter = DEG2RAD (outerDeg);
-	dl->angleInner = DEG2RAD (innerDeg);
-	dl->radius     = 200;
-	dl->decay      = 0;
-	dl->die        = cl.time + 3600;
-
-	Con_Printf ("dlightspot: outer %.1f deg, inner %.1f deg, %.0f units ahead, strength %.2f\n", outerDeg, innerDeg, dist, strength);
 }
 
 static void R_UpdateLiquidPulse (int contents, qboolean forced)
 {
-	const float liquid_target = (!forced && !QR_Editor_Active () &&
+	const float liquid_target = (!forced &&
 	                             (contents == CONTENTS_WATER || contents == CONTENTS_LAVA || contents == CONTENTS_SLIME))
 	                                ? 1.0f
 	                                : 0.0f;
@@ -768,60 +658,23 @@ static void R_UpdateLiquidPulse (int contents, qboolean forced)
 	rt_ef_liquid_pulse += (liquid_target - rt_ef_liquid_pulse) * (float)CLAMP (0.0, host_frametime / (double)liquid_rate, 1.0);
 }
 
-static int R_ResolveWaterDropsMedia (int contents, qboolean forced)
+static void R_CheckDeathScreenBlood (int contents, qboolean forced)
 {
-	if (forced || QR_Editor_Active ())
-	{
-		return 0;
-	}
-	if (contents == CONTENTS_WATER)
-	{
-		return 1;
-	}
-	return (contents == CONTENTS_SLIME) ? 2 : 0;
-}
+	static int prev_alive_health = 0;
 
-static void R_UpdateWaterDropsState (int contents, qboolean forced)
-{
-	const int      current_waterdrops_media = R_ResolveWaterDropsMedia (contents, forced);
-	const qboolean drops_frozen = cl.paused || QR_Editor_Frozen () || PhotoCam_Frozen () || Observer_Frozen ();
-
-	if (!CVAR_TO_BOOL (rt_waterdrops))
+	if (cls.signon != SIGNONS)
 	{
-		rt_waterdrops_wetness = 0.0f;
-		rt_waterdrops_elapsed = 0.0f;
-		rt_waterdrops_prev_media = 0;
+		prev_alive_health = 0;
 		return;
 	}
-	if (current_waterdrops_media != 0)
+
+	const qboolean drops_frozen = cl.paused || PhotoCam_Frozen () || Observer_Frozen ();
+	const qboolean submerged = (!forced && (contents == CONTENTS_WATER || contents == CONTENTS_SLIME));
+	if (!drops_frozen && prev_alive_health > 0 && cl.stats[STAT_HEALTH] <= 0 && !submerged)
 	{
-		rt_waterdrops_wetness = 0.0f;
-		rt_waterdrops_elapsed = 0.0f;
-		rt_waterdrops_is_slime = (current_waterdrops_media == 2);
-		rt_waterdrops_prev_media = current_waterdrops_media;
-		return;
+		RT_TriggerDeathBloodDrops ();
 	}
-	if (rt_waterdrops_prev_media != 0)
-	{
-		RT_TriggerWaterDrops (rt_waterdrops_prev_media == 2);
-		rt_waterdrops_prev_media = 0;
-	}
-	if (rt_waterdrops_wetness > 0.0f && !drops_frozen)
-	{
-		const float duration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_waterdrops_duration), 12.0f);
-		rt_waterdrops_elapsed += (float)host_frametime;
-		if (rt_waterdrops_elapsed >= duration)
-		{
-			rt_waterdrops_wetness = 0.0f;
-			rt_waterdrops_elapsed = 0.0f;
-		}
-		else
-		{
-			const float t = CLAMP (0.0f, rt_waterdrops_elapsed / duration, 1.0f);
-			const float u = CLAMP (0.0f, (t - 0.15f) / 0.85f, 1.0f);
-			rt_waterdrops_wetness = 1.0f - (u * u * (3.0f - 2.0f * u));
-		}
-	}
+	prev_alive_health = cl.stats[STAT_HEALTH];
 }
 
 /*
@@ -839,9 +692,6 @@ void R_SetupViewBeforeMark (void *unused)
 	VectorCopy (r_refdef.vieworg, r_origin);
 	r_vieworg_valid = true;
 	AngleVectors (r_refdef.viewangles, vpn, vright, vup);
-
-	// The sun editor follows the crosshair, which is this very vector.
-	RT_UpdateSunEditor ();
 
 	// current viewleaf
 	r_oldviewleaf = r_viewleaf;
@@ -879,14 +729,8 @@ void R_SetupViewBeforeMark (void *unused)
 			rt_cameramedia = QR_MEDIA_TYPE_VACUUM;
 		}
 
-		if (QR_Editor_Active ())
-		{
-			rt_cameramedia = QR_MEDIA_TYPE_VACUUM;
-			rt_lavaeffects = false;
-		}
-
 		R_UpdateLiquidPulse (contents, forced);
-		R_UpdateWaterDropsState (contents, forced);
+		R_CheckDeathScreenBlood (contents, forced);
 
 		if (rt_cameramedia != QR_MEDIA_TYPE_VACUUM && CVAR_TO_INT32 (r_waterwarp) == 2)
 		{
@@ -921,7 +765,7 @@ void R_SetupViewBeforeMark (void *unused)
 	}
 	// johnfitz
 
-	RT_ClusterLightListsReset ();
+	RT_LightGridReachReset ();
 
 	RT_UploadAllDlights ();
 
@@ -937,63 +781,219 @@ void R_SetupViewBeforeMark (void *unused)
 //
 //==============================================================================
 
+static entity_t     **rt_opaque_edicts = NULL;
+static entity_t     **rt_alpha_edicts = NULL;
+static entity_t     **rt_sky_brush_edicts = NULL;
+static int            rt_partition_edicts_cap = 0;
+static int            rt_num_opaque_edicts = 0;
+static int            rt_num_alpha_edicts = 0;
+static int            rt_num_sky_brush_edicts = 0;
+static const void   **rt_partition_dedup_keys = NULL;
+static uint32_t      *rt_partition_dedup_stamps = NULL;
+static uint32_t       rt_partition_dedup_cap = 0u;
+static rt_ptr_dedup_t rt_partition_dedup = {0};
+static double         rt_render_view_start_time = 0.0;
+
+#define RT_ENTITY_BATCH_SIZE 16u
+#define RT_ALPHA_BATCH_SIZE  8u
+static atomic_uint32_t rt_opaque_batch_cursor;
+static atomic_uint32_t rt_alpha_batch_cursor;
+
+static cb_context_t *R_GetWorkerCbContext (int *out_worker_idx)
+{
+	int worker_idx = Tasks_WorkerIndex ();
+	int count = vulkan_globals.num_worker_cb_contexts;
+
+	if (count < 1)
+		count = 1;
+	if (worker_idx < 0 || worker_idx >= count)
+		worker_idx = 0;
+
+	if (out_worker_idx != NULL)
+		*out_worker_idx = worker_idx;
+
+	return &vulkan_globals.worker_cb_contexts[worker_idx];
+}
+
+entity_t **RT_GetSkyBrushEdicts (int *out_count)
+{
+	if (out_count)
+		*out_count = rt_num_sky_brush_edicts;
+	return rt_sky_brush_edicts;
+}
+
+typedef struct rt_partition_counts_s
+{
+	uint32_t static_alias_cnt;
+	uint32_t brush_ent_cnt;
+	uint32_t covered_models;
+	uint32_t covered_surfaces;
+	uint32_t brushpolys;
+} rt_partition_counts_t;
+
+static void R_PartitionClassifyEntity (entity_t *e, rt_partition_counts_t *counts)
+{
+	if (!e || !e->model)
+		return;
+
+	if (e->model->type == mod_brush && (e->model->used_specials & SURF_DRAWSKY) && e->alpha != ENTALPHA_ZERO)
+		rt_sky_brush_edicts[rt_num_sky_brush_edicts++] = e;
+
+	if (e->eflags & EFLAGS_EXTERIORMODEL)
+		return;
+
+	if (e->model->type == mod_alias && RT_StaticAliasCovers (e) && !e->rt_static_alias_emissive)
+	{
+		counts->static_alias_cnt++;
+		return;
+	}
+
+	if (e->model->type == mod_brush && RT_StaticBrushOrMovableFastSkipNoEmissive (e))
+	{
+		const uint32_t num_surfs = (uint32_t)e->model->nummodelsurfaces;
+		counts->brush_ent_cnt++;
+		counts->covered_models++;
+		counts->covered_surfaces += num_surfs;
+		counts->brushpolys += num_surfs;
+		return;
+	}
+
+	if (ENTALPHA_DECODE (e->alpha) < 1.0f)
+		rt_alpha_edicts[rt_num_alpha_edicts++] = e;
+	else
+		rt_opaque_edicts[rt_num_opaque_edicts++] = e;
+}
+
+static void R_PartitionVisEdictsTask (void *unused)
+{
+	(void)unused;
+
+	rt_num_opaque_edicts = 0;
+	rt_num_alpha_edicts = 0;
+	rt_num_sky_brush_edicts = 0;
+	Atomic_StoreUInt32 (&rt_opaque_batch_cursor, 0u);
+	Atomic_StoreUInt32 (&rt_alpha_batch_cursor, 0u);
+
+	R_AdvanceAliasEntityLerp (&cl.viewent);
+
+	if (!r_drawentities.value)
+		return;
+
+	RT_PtrDedupReset (&rt_partition_dedup);
+
+	const int             count = q_min (cl_numvisedicts, rt_partition_edicts_cap);
+	rt_partition_counts_t counts = {0};
+
+	for (int i = 0; i < count; i++)
+	{
+		entity_t *ent = cl_visedicts[i];
+		if (!ent || !ent->model)
+			continue;
+		if (!RT_PtrDedupTryInsert (&rt_partition_dedup, ent))
+			continue;
+		if (ent->model->type == mod_alias)
+			R_AdvanceAliasEntityLerp (ent);
+		R_PartitionClassifyEntity (ent, &counts);
+	}
+
+	if (counts.brushpolys != 0)
+		Atomic_AddUInt32 (&rs_brushpolys, counts.brushpolys);
+	if (counts.covered_surfaces != 0)
+		Atomic_AddUInt32 (&rs_covered_surfaces, counts.covered_surfaces);
+	if (counts.covered_models != 0)
+		Atomic_AddUInt32 (&rs_covered_models, counts.covered_models);
+
+	if (RT_Bench_Active ())
+	{
+		if (counts.static_alias_cnt)
+			RT_Bench_AddChurn (RT_CHURN_STATIC_ALIAS, counts.static_alias_cnt);
+		if (counts.brush_ent_cnt)
+			RT_Bench_AddChurn (RT_CHURN_BRUSH_ENTS, counts.brush_ent_cnt);
+	}
+}
+
+typedef struct rt_draw_list_counts_s
+{
+	uint32_t static_alias_cnt;
+	uint32_t brush_ent_cnt;
+	uint32_t sprite_ent_cnt;
+} rt_draw_list_counts_t;
+
+static void R_DrawOneEntityFromList (
+	cb_context_t *cbx, qboolean alphapass, int chain, entity_t *currententity, rt_draw_list_counts_t *counts)
+{
+	if ((ENTALPHA_DECODE (currententity->alpha) < 1 && !alphapass) ||
+	    (ENTALPHA_DECODE (currententity->alpha) == 1 && alphapass))
+		return;
+
+	if ((currententity->eflags & EFLAGS_EXTERIORMODEL) || !currententity->model)
+		return;
+
+	const int    entuniqueid = RT_GetEntityUniqueId (currententity);
+	const double prof_entity = RT_Prof_Begin ();
+
+	switch (currententity->model->type)
+	{
+	case mod_alias:
+		if (RT_StaticAliasCovers (currententity))
+		{
+			counts->static_alias_cnt++;
+			if (currententity->rt_static_alias_emissive)
+				RT_StaticAliasEmitLights (currententity, entuniqueid);
+			return;
+		}
+		R_DrawAliasModel (cbx, currententity, entuniqueid);
+		RT_Prof_End (RT_PROF_ENTS_ALIAS, prof_entity);
+		break;
+	case mod_brush:
+		counts->brush_ent_cnt++;
+		R_DrawBrushModel (cbx, currententity, chain, entuniqueid);
+		RT_Prof_End (RT_PROF_ENTS_BRUSH, prof_entity);
+		break;
+	case mod_sprite:
+		counts->sprite_ent_cnt++;
+		R_DrawSpriteModel (cbx, currententity, entuniqueid);
+		RT_Prof_End (RT_PROF_ENTS_SPRITE, prof_entity);
+		break;
+	default:
+		break;
+	}
+}
+
 /*
 =============
 R_DrawEntitiesOnList
 =============
 */
-void R_DrawEntitiesOnList (cb_context_t *cbx, qboolean alphapass, int chain, int startedict, int endedict) // johnfitz -- added parameter
+static void R_DrawEntitiesFromList (
+	cb_context_t *cbx, qboolean alphapass, int chain, entity_t **list, int startedict, int endedict, int step)
 {
-	int i;
-
 	if (!r_drawentities.value)
 		return;
 
+	rt_draw_list_counts_t counts = {0};
+
 	R_BeginDebugUtilsLabel (cbx, alphapass ? "Entities Alpha Pass" : "Entities");
-	// johnfitz -- sprites are not a special case
-	for (i = startedict; i < endedict; ++i)
+	R_SpriteBatchBegin ();
+	for (int i = startedict; i < endedict; i += step)
+		R_DrawOneEntityFromList (cbx, alphapass, chain, list[i], &counts);
+	R_SpriteBatchFlush ();
+
+	if (RT_Bench_Active ())
 	{
-		entity_t *currententity = cl_visedicts[i];
-
-		// johnfitz -- if alphapass is true, draw only alpha entites this time
-		// if alphapass is false, draw only nonalpha entities this time
-		if ((ENTALPHA_DECODE (currententity->alpha) < 1 && !alphapass) || (ENTALPHA_DECODE (currententity->alpha) == 1 && alphapass))
-			continue;
-
-		// johnfitz -- chasecam
-		if (currententity == &cl.entities[cl.viewentity])
-			currententity->angles[0] *= 0.3;
-		// johnfitz
-
-		// spike -- this would be more efficient elsewhere, but its more correct here.
-		if (currententity->eflags & EFLAGS_EXTERIORMODEL)
-			continue;
-
-		if (!currententity->model)
-			continue;
-
-		const int entuniqueid = RT_GetEntityUniqueId (currententity);
-		const double prof_entity = RT_Prof_Begin ();
-
-		switch (currententity->model->type)
-		{
-		case mod_alias:
-			if (RT_StaticAliasCovers (currententity))
-				continue;
-			R_DrawAliasModel (cbx, currententity, entuniqueid);
-			RT_Prof_End (RT_PROF_ENTS_ALIAS, prof_entity);
-			break;
-		case mod_brush:
-			R_DrawBrushModel (cbx, currententity, chain, entuniqueid);
-			RT_Prof_End (RT_PROF_ENTS_BRUSH, prof_entity);
-			break;
-		case mod_sprite:
-			R_DrawSpriteModel (cbx, currententity, entuniqueid);
-			RT_Prof_End (RT_PROF_ENTS_SPRITE, prof_entity);
-			break;
-		}
+		if (counts.static_alias_cnt)
+			RT_Bench_AddChurn (RT_CHURN_STATIC_ALIAS, counts.static_alias_cnt);
+		if (counts.brush_ent_cnt)
+			RT_Bench_AddChurn (RT_CHURN_BRUSH_ENTS, counts.brush_ent_cnt);
+		if (counts.sprite_ent_cnt)
+			RT_Bench_AddChurn (RT_CHURN_SPRITE_ENTS, counts.sprite_ent_cnt);
 	}
 	R_EndDebugUtilsLabel (cbx);
+}
+
+void R_DrawEntitiesOnList (cb_context_t *cbx, qboolean alphapass, int chain, int startedict, int endedict) // johnfitz -- added parameter
+{
+	R_DrawEntitiesFromList (cbx, alphapass, chain, cl_visedicts, startedict, endedict, 1);
 }
 
 /*
@@ -1003,13 +1003,10 @@ R_DrawViewModel -- johnfitz -- gutted
 */
 void R_DrawViewModel (cb_context_t *cbx)
 {
-	const qboolean editor_preview = QR_Editor_ShowViewModel ();
-
-	if (!r_drawentities.value || chase_active.value || PhotoCam_Active () || Observer_Active () ||
-	    (QR_Editor_Active () && !editor_preview) || (!editor_preview && !r_drawviewmodel.value))
+	if (!r_drawentities.value || chase_active.value || PhotoCam_Active () || Observer_Active () || !r_drawviewmodel.value)
 		return;
-	
-	if (cl.stats[STAT_HEALTH] <= 0 && !editor_preview)
+
+	if (cl.stats[STAT_HEALTH] <= 0)
 		return;
 
 	entity_t *currententity = &cl.viewent;
@@ -1192,9 +1189,6 @@ void R_ShowTris (cb_context_t *cbx)
 		{
 			entity_t *currententity = cl_visedicts[i];
 
-			if (currententity == &cl.entities[cl.viewentity]) // chasecam
-				currententity->angles[0] *= 0.3;
-
 			switch (currententity->model->type)
 			{
 			case mod_brush:
@@ -1260,6 +1254,7 @@ void R_DrawWorldTask (void *unused)
 		qrEndDeferredLightUploads (vulkan_globals.instance);
 		qrUploadLanePop (vulkan_globals.instance);
 		RT_Prof_End (RT_PROF_WORLD, prof_start);
+		RT_CritPath_BeginWave ();
 		return;
 	}
 
@@ -1269,6 +1264,7 @@ void R_DrawWorldTask (void *unused)
 		qrEndDeferredLightUploads (vulkan_globals.instance);
 		qrUploadLanePop (vulkan_globals.instance);
 		RT_Prof_End (RT_PROF_WORLD, prof_start);
+		RT_CritPath_BeginWave ();
 		return;
 	}
 
@@ -1280,6 +1276,7 @@ void R_DrawWorldTask (void *unused)
 		qrEndDeferredLightUploads (vulkan_globals.instance);
 		qrUploadLanePop (vulkan_globals.instance);
 		RT_Prof_End (RT_PROF_WORLD, prof_start);
+		RT_CritPath_BeginWave ();
 		return;
 	}
 
@@ -1288,8 +1285,6 @@ void R_DrawWorldTask (void *unused)
 	r = qrBeginStaticGeometries (vulkan_globals.instance);
 	QR_CHECK (r);
 
-	RT_UploadSunLight ();
-
 	cb_context_t *cbx = &vulkan_globals.secondary_cb_contexts[CBX_WORLD_0];
 	R_SetupContext (cbx);
 	Fog_EnableGFog (cbx);
@@ -1297,6 +1292,7 @@ void R_DrawWorldTask (void *unused)
 
 	RT_StaticMovableUpload (cbx);
 	RT_StaticAliasUpload ();
+	QR_Physics_StaticChunksUpload ();
 
 	r = qrSubmitStaticGeometries (vulkan_globals.instance);
 	QR_CHECK (r);
@@ -1309,30 +1305,54 @@ void R_DrawWorldTask (void *unused)
 	qrEndDeferredLightUploads (vulkan_globals.instance);
 	qrUploadLanePop (vulkan_globals.instance);
 	RT_Prof_End (RT_PROF_WORLD, prof_start);
+	RT_CritPath_BeginWave ();
 }
 
 /*
 ================
-R_DrawSkyAndWaterTask
+R_DrawSkyTask
 ================
 */
-static void R_DrawSkyAndWaterTask (void *unused)
+static void R_DrawSkyTask (void *unused)
 {
-	double prof_start = RT_Prof_Begin ();
+	(void)unused;
+	const double prof_start = RT_Prof_Begin ();
 
 	R_SetupContext (&vulkan_globals.secondary_cb_contexts[CBX_SKY_AND_WATER]);
 	Fog_EnableGFog (&vulkan_globals.secondary_cb_contexts[CBX_SKY_AND_WATER]);
 	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_SKY);
 	Sky_DrawSky (&vulkan_globals.secondary_cb_contexts[CBX_SKY_AND_WATER]);
 	qrUploadLanePop (vulkan_globals.instance);
-	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_WATER);
-	R_DrawWorld_Water (&vulkan_globals.secondary_cb_contexts[CBX_SKY_AND_WATER]);
-	qrUploadLanePop (vulkan_globals.instance);
-	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_ANIMATED);
-	R_DrawWorld_Animated (&vulkan_globals.secondary_cb_contexts[CBX_SKY_AND_WATER]);
-	qrUploadLanePop (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_SKY, prof_start);
+	RT_CritPath_EndBranch (RT_CRITPATH_SKY);
+}
+
+/*
+================
+R_DrawWaterAnimTask
+================
+*/
+static void R_DrawWaterAnimTask (void *unused)
+{
+	(void)unused;
+	const double prof_start = RT_Prof_Begin ();
+	int          worker_idx = 0;
+	(void)R_GetWorkerCbContext (&worker_idx);
+
+	qrBeginDeferredLightUploads (vulkan_globals.instance, 1u + (uint32_t)worker_idx);
+	R_SetupContext (&vulkan_globals.secondary_cb_contexts[CBX_WATER_ANIM]);
+	Fog_EnableGFog (&vulkan_globals.secondary_cb_contexts[CBX_WATER_ANIM]);
+	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_WATER);
+	R_DrawWorld_Water (&vulkan_globals.secondary_cb_contexts[CBX_WATER_ANIM]);
+	qrUploadLanePop (vulkan_globals.instance);
+	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_ANIMATED);
+	R_DrawWorld_Animated (&vulkan_globals.secondary_cb_contexts[CBX_WATER_ANIM]);
+	qrUploadLanePop (vulkan_globals.instance);
+	qrEndDeferredLightUploads (vulkan_globals.instance);
+
+	RT_Prof_End (RT_PROF_SKY, prof_start);
+	RT_CritPath_EndBranch (RT_CRITPATH_SKY);
 }
 
 /*
@@ -1342,26 +1362,41 @@ R_DrawEntitiesTask
 */
 static void R_DrawEntitiesTask (int index, void *unused)
 {
-	double prof_start = RT_Prof_Begin ();
-
-	qrBeginDeferredLightUploads (vulkan_globals.instance, 1u + (uint32_t)index);
-
-	const int cbx_index = index + CBX_ENTITIES_0;
-	R_SetupContext (&vulkan_globals.secondary_cb_contexts[cbx_index]);
-	Fog_EnableGFog (&vulkan_globals.secondary_cb_contexts[cbx_index]); // johnfitz
-	const int num_edicts_per_cb = (cl_numvisedicts + NUM_ENTITIES_CBX - 1) / NUM_ENTITIES_CBX;
-	int       startedict = index * num_edicts_per_cb;
-	int       endedict = q_min ((index + 1) * num_edicts_per_cb, cl_numvisedicts);
-	qrUploadLanePush (vulkan_globals.instance, (uint32_t)(QR_UPLOAD_LANE_ENTITIES_0 + index));
+	(void)index;
+	(void)unused;
 	COMPILE_TIME_ASSERT (rt_ents_chunk_slots, RT_PROF_ENTS_CHUNK_5 - RT_PROF_ENTS_CHUNK_0 + 1 == NUM_ENTITIES_CBX);
+
+	const uint32_t total = (uint32_t)rt_num_opaque_edicts;
+	if (total == 0u || Atomic_LoadUInt32 (&rt_opaque_batch_cursor) >= total)
+		return;
+
+	const double  prof_start = RT_Prof_Begin ();
+	int           worker_idx = 0;
+	cb_context_t *cbx = R_GetWorkerCbContext (&worker_idx);
+	const int     lane_bucket = worker_idx % NUM_ENTITIES_CBX;
+
+	qrBeginDeferredLightUploads (vulkan_globals.instance, 1u + (uint32_t)worker_idx);
+	R_SetupContext (cbx);
+	Fog_EnableGFog (cbx); // johnfitz
+	qrUploadLanePush (vulkan_globals.instance, (uint32_t)(QR_UPLOAD_LANE_ENTITIES_0 + lane_bucket));
+
 	const double prof_chunk = RT_Prof_Begin ();
-	R_DrawEntitiesOnList (&vulkan_globals.secondary_cb_contexts[cbx_index], false, index + chain_model_0, startedict, endedict);
-	RT_Prof_End (RT_PROF_ENTS_CHUNK_0 + index, prof_chunk);
+	for (;;)
+	{
+		const uint32_t start = Atomic_AddUInt32 (&rt_opaque_batch_cursor, RT_ENTITY_BATCH_SIZE);
+		if (start >= total)
+			break;
+		const uint32_t end = q_min (start + RT_ENTITY_BATCH_SIZE, total);
+		R_DrawEntitiesFromList (
+			cbx, false, chain_model_0 + lane_bucket, rt_opaque_edicts, (int)start, (int)end, 1);
+	}
+	RT_Prof_End (RT_PROF_ENTS_CHUNK_0 + lane_bucket, prof_chunk);
 	qrUploadLanePop (vulkan_globals.instance);
 
 	qrEndDeferredLightUploads (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_ENTS, prof_start);
+	RT_CritPath_EndBranch (RT_CRITPATH_ENTS_0 + lane_bucket);
 }
 
 /*
@@ -1369,21 +1404,38 @@ static void R_DrawEntitiesTask (int index, void *unused)
 R_DrawAlphaEntitiesTask
 ================
 */
-static void R_DrawAlphaEntitiesTask (void *unused)
+static void R_DrawAlphaEntitiesTask (int index, void *unused)
 {
-	double prof_start = RT_Prof_Begin ();
+	(void)index;
+	(void)unused;
 
-	R_SetupContext (&vulkan_globals.secondary_cb_contexts[CBX_ALPHA_ENTITIES]);
-	Fog_EnableGFog (&vulkan_globals.secondary_cb_contexts[CBX_ALPHA_ENTITIES]);
-	qrBeginDeferredLightUploads (vulkan_globals.instance, 1u + NUM_ENTITIES_CBX);
+	const uint32_t total = (uint32_t)rt_num_alpha_edicts;
+	if (total == 0u || Atomic_LoadUInt32 (&rt_alpha_batch_cursor) >= total)
+		return;
+
+	const double  prof_start = RT_Prof_Begin ();
+	int           worker_idx = 0;
+	cb_context_t *cbx = R_GetWorkerCbContext (&worker_idx);
+
+	R_SetupContext (cbx);
+	Fog_EnableGFog (cbx);
+	qrBeginDeferredLightUploads (vulkan_globals.instance, 1u + (uint32_t)worker_idx);
 	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_ALPHA);
-	R_DrawEntitiesOnList (
-		&vulkan_globals.secondary_cb_contexts[CBX_ALPHA_ENTITIES], true, chain_alpha_model, 0,
-		cl_numvisedicts); // johnfitz -- true means this is the pass for alpha entities
+
+	for (;;)
+	{
+		const uint32_t start = Atomic_AddUInt32 (&rt_alpha_batch_cursor, RT_ALPHA_BATCH_SIZE);
+		if (start >= total)
+			break;
+		const uint32_t end = q_min (start + RT_ALPHA_BATCH_SIZE, total);
+		R_DrawEntitiesFromList (cbx, true, chain_alpha_model, rt_alpha_edicts, (int)start, (int)end, 1);
+	}
+
 	qrUploadLanePop (vulkan_globals.instance);
 	qrEndDeferredLightUploads (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_ALPHA, prof_start);
+	RT_CritPath_EndBranch (RT_CRITPATH_ALPHA);
 }
 
 /*
@@ -1393,6 +1445,7 @@ R_DrawParticlesTask
 */
 static void R_DrawParticlesTask (void *unused)
 {
+	(void)unused;
 	double prof_start = RT_Prof_Begin ();
 
 	R_SetupContext (&vulkan_globals.secondary_cb_contexts[CBX_PARTICLES]);
@@ -1406,6 +1459,7 @@ static void R_DrawParticlesTask (void *unused)
 	qrUploadLanePop (vulkan_globals.instance);
 
 	RT_Prof_End (RT_PROF_PARTICLES, prof_start);
+	RT_CritPath_EndBranch (RT_CRITPATH_PARTICLES);
 }
 
 /*
@@ -1415,6 +1469,29 @@ R_DrawViewModelTask
 */
 static void R_DrawViewModelTask (void *unused)
 {
+	(void)unused;
+	int           worker_idx = 0;
+	cb_context_t *cbx = R_GetWorkerCbContext (&worker_idx);
+	const double  prof_start = RT_Prof_Begin ();
+
+	qrBeginDeferredLightUploads (vulkan_globals.instance, 1u + (uint32_t)worker_idx);
+	qrUploadLanePush (vulkan_globals.instance, QR_UPLOAD_LANE_VIEWMODEL);
+	R_SetupContext (cbx);
+	R_DrawViewModel (cbx); // johnfitz -- moved here from R_RenderView
+	qrUploadLanePop (vulkan_globals.instance);
+	qrEndDeferredLightUploads (vulkan_globals.instance);
+
+	RT_Prof_End (RT_PROF_VIEWMODEL_DRAW, prof_start);
+}
+
+/*
+================
+R_SceneFlushTask
+================
+*/
+static void R_SceneFlushTask (void *unused)
+{
+	(void)unused;
 	double prof_task = RT_Prof_Begin ();
 	double prof_start;
 
@@ -1422,21 +1499,16 @@ static void R_DrawViewModelTask (void *unused)
 
 	R_SetupContext (&vulkan_globals.secondary_cb_contexts[CBX_VIEW_MODEL]);
 
-	qrFlushDeferredLightUploads (vulkan_globals.instance);
+	prof_start = RT_Prof_Begin ();
+	QR_CHECK (qrFlushDeferredLightUploads (vulkan_globals.instance));
+	RT_Prof_End (RT_PROF_LIGHT_FLUSH, prof_start);
 
 	prof_start = RT_Prof_Begin ();
-	// The editor draws the lights of the frame as wireframes, so their upload
-	// (the map light entities) has to happen before the selection draw.
 	RT_UploadAllElights (); // RT
 	RT_Prof_End (RT_PROF_ELIGHTS, prof_start);
 
-	// Only the draw itself, so that the model upload cost can be told apart from
-	// the light uploads that share this task.
-	prof_start = RT_Prof_Begin ();
-	R_DrawViewModel (&vulkan_globals.secondary_cb_contexts[CBX_VIEW_MODEL]);     // johnfitz -- moved here from R_RenderView
 	R_ShowTris (&vulkan_globals.secondary_cb_contexts[CBX_VIEW_MODEL]);          // johnfitz
 	R_ShowBoundingBoxes (&vulkan_globals.secondary_cb_contexts[CBX_VIEW_MODEL]); // johnfitz
-	RT_Prof_End (RT_PROF_VIEWMODEL_DRAW, prof_start);
 
 	prof_start = RT_Prof_Begin ();
 	RT_UploadAllWorldModelLights (); // RT
@@ -1446,69 +1518,87 @@ static void R_DrawViewModelTask (void *unused)
 	RT_UploadAllTeleports (); // RT
 	RT_Prof_End (RT_PROF_TELEPORTS, prof_start);
 	RT_Distortion_UploadFrame ();
+	RT_Effects_UploadFrame (); // after every entity task: cl_visedicts is complete
 	R_PinnedNails_Upload ();
+	QR_Physics_UploadChunks ();
 	qrUploadLanePop (vulkan_globals.instance);
+	prof_start = RT_Prof_Begin ();
+	RT_LightGridReachFlush ();
+	RT_Prof_End (RT_PROF_GRID_REACH, prof_start);
 
 	RT_Prof_End (RT_PROF_VIEWMODEL, prof_task);
-}
-
-static void R_ClusterLightListsPrepareTask (void *unused)
-{
-	RT_ClusterLightListsPrepare (RT_CLUSTER_SLICES);
-}
-
-static void R_ClusterTopUpSliceTask (int index, void *unused)
-{
-	RT_ClusterLightListsSlice ((uint32_t)index, RT_CLUSTER_SLICES);
-}
-
-static void R_ClusterLightListsFinishTask (void *unused)
-{
-	RT_ClusterLightListsFinish ();
-}
-
-static void R_ClusterPublishSliceTask (int index, void *unused)
-{
-	RT_ClusterLightListsPublishSlice (index, RT_CLUSTER_SLICES);
-}
-
-static void R_ClusterLightListsCommitTask (void *unused)
-{
-	RT_ClusterLightListsCommit ();
+	RT_CritPath_EndViewModel ();
 }
 
 /*
 ================
-R_RenderView
+R_ReportFrameSpeeds
 ================
 */
-void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame_task, task_handle_t draw_done_task)
+void R_ReportFrameSpeeds (void)
 {
-	double time1, time2;
+	if (rt_render_view_start_time <= 0.0)
+		return;
 
-	if (!cl.worldmodel)
-		Sys_Error ("R_RenderView: NULL worldmodel");
+	const double elapsed = Sys_DoubleTime () - rt_render_view_start_time;
+	rt_render_view_start_time = 0.0;
+	rt_world_draw_ms = (float)(elapsed * 1000.0);
 
-	rt_editor_draw_done_task = INVALID_TASK_HANDLE;
+	if (r_pos.value)
+		Con_Printf (
+			"x %i y %i z %i (pitch %i yaw %i roll %i)\n", (int)cl.entities[cl.viewentity].origin[0],
+			(int)cl.entities[cl.viewentity].origin[1], (int)cl.entities[cl.viewentity].origin[2],
+			(int)cl.viewangles[PITCH], (int)cl.viewangles[YAW], (int)cl.viewangles[ROLL]);
+	else if (r_speeds.value == 2)
+		Con_Printf (
+			"%6.3f ms  %4u/%4u wpoly %4u/%4u epoly %4u/%4u sky\n", elapsed * 1000.0,
+			Atomic_LoadUInt32 (&rs_brushpolys), Atomic_LoadUInt32 (&rs_brushpasses),
+			Atomic_LoadUInt32 (&rs_aliaspolys), Atomic_LoadUInt32 (&rs_aliaspasses),
+			Atomic_LoadUInt32 (&rs_skypolys), Atomic_LoadUInt32 (&rs_skypasses));
+	else if (r_speeds.value)
+		Con_Printf (
+			"%3i ms  %4i wpoly %4i epoly\n", (int)(elapsed * 1000.0),
+			(int)Atomic_LoadUInt32 (&rs_brushpolys), (int)Atomic_LoadUInt32 (&rs_aliaspolys));
+}
 
-	RT_ColorsRefresh ();
-
-	// The light editor's list of the frame's lights starts empty every frame; the
-	// four upload sites fill it as they go.
-	RT_TRACK_BeginFrame ();
-
-	if (RT_StaticAliasNeedsSubmit ())
-		Atomic_StoreUInt32 (&rt_require_static_submit, true);
-
-	if (Atomic_LoadUInt32 (&rt_require_static_submit) != 0)
+/*
+================
+R_EnsurePartitionScratch
+================
+*/
+static void R_EnsurePartitionScratch (void)
+{
+	const int needed_partition_cap = q_max (cl_maxvisedicts, cl_numvisedicts);
+	if (needed_partition_cap > rt_partition_edicts_cap)
 	{
-		RT_StaticMovablePrepare ();
-		RT_StaticAliasPrepare ();
+		const size_t part_bytes = sizeof (uintptr_t) * (size_t)needed_partition_cap;
+		rt_opaque_edicts = (entity_t **)Mem_Realloc ((void *)rt_opaque_edicts, part_bytes);
+		rt_alpha_edicts = (entity_t **)Mem_Realloc ((void *)rt_alpha_edicts, part_bytes);
+		rt_sky_brush_edicts = (entity_t **)Mem_Realloc ((void *)rt_sky_brush_edicts, part_bytes);
+		rt_partition_edicts_cap = needed_partition_cap;
 	}
 
-	time1 = Sys_DoubleTime ();
+	uint32_t needed_dedup_cap = 16u;
+	while (needed_dedup_cap < (uint32_t)needed_partition_cap * 2u && needed_dedup_cap < (1u << 24))
+		needed_dedup_cap <<= 1u;
+	if (needed_dedup_cap > rt_partition_dedup_cap)
+	{
+		rt_partition_dedup_keys =
+			(const void **)Mem_Realloc ((void *)rt_partition_dedup_keys, sizeof (const void *) * needed_dedup_cap);
+		rt_partition_dedup_stamps =
+			(uint32_t *)Mem_Realloc ((void *)rt_partition_dedup_stamps, sizeof (uint32_t) * needed_dedup_cap);
+		rt_partition_dedup_cap = needed_dedup_cap;
+		RT_PtrDedupInit (&rt_partition_dedup, rt_partition_dedup_keys, rt_partition_dedup_stamps, rt_partition_dedup_cap);
+	}
+}
 
-	// johnfitz -- rendering statistics
+/*
+================
+R_ResetRenderStats
+================
+*/
+static void R_ResetRenderStats (void)
+{
 	Atomic_StoreUInt32 (&rs_brushpolys, 0u);
 	Atomic_StoreUInt32 (&rs_aliaspolys, 0u);
 	Atomic_StoreUInt32 (&rs_covered_surfaces, 0u);
@@ -1519,6 +1609,38 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 	Atomic_StoreUInt32 (&rs_aliaspasses, 0u);
 	Atomic_StoreUInt32 (&rs_skypasses, 0u);
 	Atomic_StoreUInt32 (&rs_brushpasses, 0u);
+}
+
+/*
+================
+R_RenderView
+================
+*/
+void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame_task, task_handle_t draw_done_task)
+{
+	if (!cl.worldmodel)
+		Sys_Error ("R_RenderView: NULL worldmodel");
+
+	rt_gui_draw_done_task = INVALID_TASK_HANDLE;
+
+	RT_ColorsRefresh ();
+
+	if (RT_StaticAliasNeedsSubmit () || RT_StaticBrushNeedsSubmit ())
+		Atomic_StoreUInt32 (&rt_require_static_submit, true);
+
+	if (Atomic_LoadUInt32 (&rt_require_static_submit) != 0)
+	{
+		RT_StaticMovablePrepare ();
+		RT_StaticAliasPrepare ();
+		QR_Physics_StaticChunksPrepare ();
+	}
+
+	R_EnsurePartitionScratch ();
+
+	rt_render_view_start_time = Sys_DoubleTime ();
+
+	// johnfitz -- rendering statistics
+	R_ResetRenderStats ();
 
 	{
 		task_handle_t before_mark = Task_AllocateAndAssignFunc (R_SetupViewBeforeMark, NULL, 0);
@@ -1536,68 +1658,74 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 		Task_AddDependency (begin_rendering_task, draw_world_task);
 		Task_AddDependency (draw_world_task, draw_done_task);
 
-		task_handle_t draw_sky_and_water_task = Task_AllocateAndAssignFunc (R_DrawSkyAndWaterTask, NULL, 0);
-		Task_AddDependency (store_efrags, draw_sky_and_water_task);
-		Task_AddDependency (chain_surfaces, draw_sky_and_water_task);
-		Task_AddDependency (begin_rendering_task, draw_sky_and_water_task);
-		Task_AddDependency (draw_sky_and_water_task, draw_done_task);
+		task_handle_t partition_visedicts = Task_AllocateAndAssignFunc (R_PartitionVisEdictsTask, NULL, 0);
+		Task_AddDependency (store_efrags, partition_visedicts);
+		Task_AddDependency (draw_world_task, partition_visedicts);
 
-		task_handle_t draw_view_model_task = Task_AllocateAndAssignFunc (R_DrawViewModelTask, NULL, 0);
-		Task_AddDependency (before_mark, draw_view_model_task);
-		Task_AddDependency (begin_rendering_task, draw_view_model_task);
-		Task_AddDependency (draw_view_model_task, draw_done_task);
+		const int num_workers = q_max (1, q_min (Tasks_NumWorkers (), MAX_TASK_WORKERS));
 
-		task_handle_t cluster_prepare_task = Task_AllocateAndAssignFunc (R_ClusterLightListsPrepareTask, NULL, 0);
-		Task_AddDependency (draw_view_model_task, cluster_prepare_task);
+		task_handle_t draw_sky_task = Task_AllocateAndAssignFunc (R_DrawSkyTask, NULL, 0);
+		Task_AddDependency (partition_visedicts, draw_sky_task);
+		Task_AddDependency (chain_surfaces, draw_sky_task);
+		Task_AddDependency (draw_world_task, draw_sky_task);
+		Task_AddDependency (begin_rendering_task, draw_sky_task);
 
-		task_handle_t cluster_topup_task =
-		    Task_AllocateAndAssignIndexedFunc (R_ClusterTopUpSliceTask, RT_CLUSTER_SLICES, NULL, 0);
-		Task_AddDependency (cluster_prepare_task, cluster_topup_task);
+		task_handle_t draw_water_anim_task = Task_AllocateAndAssignFunc (R_DrawWaterAnimTask, NULL, 0);
+		Task_AddDependency (partition_visedicts, draw_water_anim_task);
+		Task_AddDependency (chain_surfaces, draw_water_anim_task);
+		Task_AddDependency (draw_world_task, draw_water_anim_task);
+		Task_AddDependency (begin_rendering_task, draw_water_anim_task);
 
-		task_handle_t cluster_finish_task = Task_AllocateAndAssignFunc (R_ClusterLightListsFinishTask, NULL, 0);
-		Task_AddDependency (cluster_topup_task, cluster_finish_task);
-
-		task_handle_t cluster_publish_task =
-		    Task_AllocateAndAssignIndexedFunc (R_ClusterPublishSliceTask, RT_CLUSTER_SLICES, NULL, 0);
-		Task_AddDependency (cluster_finish_task, cluster_publish_task);
-
-		task_handle_t cluster_commit_task = Task_AllocateAndAssignFunc (R_ClusterLightListsCommitTask, NULL, 0);
-		Task_AddDependency (cluster_publish_task, cluster_commit_task);
-		Task_AddDependency (cluster_commit_task, draw_done_task);
-
-		// The editor's GUI reads what the draw tasks uploaded (the tracked lights
-		// of the frame), so it has to wait for the task that carries them.
-		rt_editor_draw_done_task = draw_view_model_task;
-
-		task_handle_t draw_entities_task = Task_AllocateAndAssignIndexedFunc (R_DrawEntitiesTask, NUM_ENTITIES_CBX, NULL, 0);
-		Task_AddDependency (store_efrags, draw_entities_task);
+		task_handle_t draw_entities_task =
+			Task_AllocateAndAssignIndexedFunc (R_DrawEntitiesTask, num_workers, NULL, 0);
+		Task_AddDependency (partition_visedicts, draw_entities_task);
+		Task_AddDependency (draw_world_task, draw_entities_task);
 		Task_AddDependency (begin_rendering_task, draw_entities_task);
-		Task_AddDependency (draw_entities_task, draw_done_task);
 
-		task_handle_t draw_alpha_entities_task = Task_AllocateAndAssignFunc (R_DrawAlphaEntitiesTask, NULL, 0);
-		Task_AddDependency (store_efrags, draw_alpha_entities_task);
+		task_handle_t draw_alpha_entities_task =
+			Task_AllocateAndAssignIndexedFunc (R_DrawAlphaEntitiesTask, num_workers, NULL, 0);
+		Task_AddDependency (partition_visedicts, draw_alpha_entities_task);
+		Task_AddDependency (draw_world_task, draw_alpha_entities_task);
 		Task_AddDependency (begin_rendering_task, draw_alpha_entities_task);
-		Task_AddDependency (draw_alpha_entities_task, draw_done_task);
 
 		task_handle_t draw_particles_task = Task_AllocateAndAssignFunc (R_DrawParticlesTask, NULL, 0);
 		Task_AddDependency (before_mark, draw_particles_task);
-		Task_AddDependency (begin_rendering_task, draw_particles_task);
-		Task_AddDependency (draw_particles_task, draw_done_task);
-
-		Task_AddDependency (draw_world_task, draw_view_model_task);
-		Task_AddDependency (draw_sky_and_water_task, draw_view_model_task);
-		Task_AddDependency (draw_entities_task, draw_view_model_task);
-		Task_AddDependency (draw_alpha_entities_task, draw_view_model_task);
-		Task_AddDependency (draw_particles_task, draw_view_model_task);
-
-		Task_AddDependency (draw_world_task, draw_sky_and_water_task);
-		Task_AddDependency (draw_world_task, draw_entities_task);
-		Task_AddDependency (draw_world_task, draw_alpha_entities_task);
 		Task_AddDependency (draw_world_task, draw_particles_task);
+		Task_AddDependency (begin_rendering_task, draw_particles_task);
 
-		task_handle_t tasks[] = {before_mark,          store_efrags,		                         draw_world_task,     draw_sky_and_water_task,
-		                         draw_view_model_task, draw_entities_task, draw_alpha_entities_task, draw_particles_task,
-		                         cluster_prepare_task, cluster_topup_task, cluster_finish_task, cluster_publish_task, cluster_commit_task};
+		task_handle_t draw_view_model_task = Task_AllocateAndAssignFunc (R_DrawViewModelTask, NULL, 0);
+		Task_AddDependency (before_mark, draw_view_model_task);
+		Task_AddDependency (partition_visedicts, draw_view_model_task);
+		Task_AddDependency (draw_world_task, draw_view_model_task);
+		Task_AddDependency (begin_rendering_task, draw_view_model_task);
+
+		task_handle_t scene_flush_task = Task_AllocateAndAssignFunc (R_SceneFlushTask, NULL, 0);
+		Task_AddDependency (before_mark, scene_flush_task);
+		Task_AddDependency (begin_rendering_task, scene_flush_task);
+		Task_AddDependency (draw_world_task, scene_flush_task);
+		Task_AddDependency (draw_sky_task, scene_flush_task);
+		Task_AddDependency (draw_water_anim_task, scene_flush_task);
+		Task_AddDependency (draw_entities_task, scene_flush_task);
+		Task_AddDependency (draw_alpha_entities_task, scene_flush_task);
+		Task_AddDependency (draw_particles_task, scene_flush_task);
+		Task_AddDependency (draw_view_model_task, scene_flush_task);
+		Task_AddDependency (scene_flush_task, draw_done_task);
+
+		// The GUI debug overlays (DTAL arrows) depend on scene upload and view
+		// matrix setup completing before SCR_DrawGUI runs.
+		rt_gui_draw_done_task = scene_flush_task;
+
+		task_handle_t tasks[] = {before_mark,
+		                         store_efrags,
+		                         draw_world_task,
+		                         partition_visedicts,
+		                         draw_sky_task,
+		                         draw_water_anim_task,
+		                         draw_entities_task,
+		                         draw_alpha_entities_task,
+		                         draw_particles_task,
+		                         draw_view_model_task,
+		                         scene_flush_task};
 		Tasks_Submit ((sizeof (tasks) / sizeof (task_handle_t)), tasks);
 		if (store_efrags != cull_surfaces)
 		{
@@ -1605,23 +1733,4 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 			Task_Submit (chain_surfaces);
 		}
 	}
-
-	// johnfitz
-
-	// johnfitz -- modified r_speeds output
-	time2 = Sys_DoubleTime ();
-	rt_world_draw_ms = (float)((time2 - time1) * 1000.0);
-	if (r_pos.value)
-		Con_Printf (
-			"x %i y %i z %i (pitch %i yaw %i roll %i)\n", (int)cl.entities[cl.viewentity].origin[0], (int)cl.entities[cl.viewentity].origin[1],
-			(int)cl.entities[cl.viewentity].origin[2], (int)cl.viewangles[PITCH], (int)cl.viewangles[YAW], (int)cl.viewangles[ROLL]);
-	else if (r_speeds.value == 2)
-		Con_Printf (
-			"%6.3f ms  %4u/%4u wpoly %4u/%4u epoly %4u/%4u sky\n", (time2 - time1) * 1000.0, Atomic_LoadUInt32 (&rs_brushpolys),
-			Atomic_LoadUInt32 (&rs_brushpasses), Atomic_LoadUInt32 (&rs_aliaspolys), Atomic_LoadUInt32 (&rs_aliaspasses),
-			Atomic_LoadUInt32 (&rs_skypolys), Atomic_LoadUInt32 (&rs_skypasses));
-	else if (r_speeds.value)
-		Con_Printf ("%3i ms  %4i wpoly %4i epoly\n", (int)((time2 - time1) * 1000), (int) Atomic_LoadUInt32 (&rs_brushpolys),
-			(int) Atomic_LoadUInt32 (&rs_aliaspolys));
-	// johnfitz
 }

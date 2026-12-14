@@ -28,5 +28,6 @@ void     RT_WeaponFX_Update (void);
 void     RT_WeaponFX_CaptureViewmodelMuzzle (const qmodel_t *model, const aliashdr_t *hdr, const QrTransform *transform);
 qboolean RT_WeaponFX_BuildHeatedVertices (const qmodel_t *model, const aliashdr_t *hdr, const QrVertex *poseVerts,
                                           int numVerts, int firstVert, const QrVertex **outVerts);
+qboolean RT_WeaponFX_GetHeatHaze (vec3_t outOrigin, float *outRadius, float *outHeight, float *outStrength);
 
 #endif /* RT_WEAPON_FX_H */

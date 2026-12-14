@@ -145,8 +145,6 @@ extern gltexture_t *greytexture;
    cache of an alias model is rebuilt when the revision moved (see RT_AddAliasEmissiveLights). */
 extern atomic_uint32_t rt_material_revision;
 
-extern qboolean texmgr_live_material_replaced;
-
 extern unsigned int d_8to24table[256];
 extern unsigned int d_8to24table_fbright[256];
 #if !RT_RENDERER
@@ -176,25 +174,6 @@ gltexture_t *TexMgr_LoadImage (
 	unsigned flags);
 void TexMgr_ReloadImage (gltexture_t *glt, int shirt, int pants);
 
-// The caller frees the buffer.
-byte *TexMgr_LoadRgbaForPreview (gltexture_t *glt, int *outWidth, int *outHeight);
-// The engine's own animation-frame names of a texture ("textures/+Nname",
-// "progs/model.mdl:frameN"), for the editor's group of blocks. Returns the count.
-int TexMgr_CollectGroupNames (const char *texname, char (*names)[MAX_QPATH], int max);
-int TexMgr_CollectTextureNames (char (*names)[MAX_QPATH], int max);
-gltexture_t *TexMgr_FindTextureByNormalizedName (const char *name);
-qboolean TexMgr_TextureNameExists (const char *name);
-qboolean TexMgr_ResizeRgba (const byte *src, int src_width, int src_height,
-                            byte *dst, int dst_width, int dst_height);
-typedef byte *(*TexMgrTextureResolver) (const char *name, int *width, int *height);
-void TexMgr_SetExternalTextureResolver (TexMgrTextureResolver resolver);
-unsigned int TexMgr_TextureListRevision (void);
-// Re-synthesizes the textures a material resolves to, so the editor's changes
-// become visible without a map reload. Returns the number of reloaded textures.
-int TexMgr_ReloadImagesForMaterial (const char *materialName, qboolean recreate);
-// The same by texture name: for the names a material resolves to when no material
-// does any more (Cancel/Exit drop a material the editor had created).
-int TexMgr_ReloadImagesForTextureName (const char *texname);
 void TexMgr_ReloadNobrightImages (void);
 void TexMgr_ReloadAllImages (void);
 

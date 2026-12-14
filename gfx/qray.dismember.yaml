@@ -1,0 +1,953 @@
+# QuakeRay Authored Model Dismemberment Presets
+version: 1
+models:
+  "progs/zombie.mdl#0000000000000000":
+    model: "progs/zombie.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-1.9464, 0.5422, 19.7387]
+        normal: [-0.12581, -0.00000, 0.99205]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "pelvis"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.4720, 0.7697, 6.9420]
+        normal: [-0.21654, 0.02820, 0.97587]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_hand"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-1.9282, -4.6031, 16.8981]
+        normal: [0.30456, 0.95158, -0.04173]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_hand"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-1.1036, 5.1755, 16.8509]
+        normal: [-0.09839, -0.99431, -0.04087]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "pelvis"
+        kind: limb
+        zone: auto
+        pos: [1.3164, 3.9711, -0.7368]
+        normal: [-0.18670, 0.01752, 0.98226]
+        size: [6.000, 6.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "pelvis"
+        kind: limb
+        zone: auto
+        pos: [-0.2805, -3.3214, -0.9786]
+        normal: [-0.19757, 0.01558, 0.98017]
+        size: [6.000, 6.000]
+        depth: 16.000
+  "progs/demon.mdl#0000000000000000":
+    model: "progs/demon.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "body"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [8.0086, 0.8895, 2.3157]
+        normal: [1.00000, 0.00000, 0.00000]
+        size: [29.580, 21.625]
+        depth: 16.000
+      - name: "tail"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-10.2934, -0.4201, -7.4348]
+        normal: [-0.93502, -0.08886, -0.34329]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [21.0300, 10.1249, 0.5003]
+        normal: [0.01317, 0.90576, -0.42358]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [17.2249, -10.6999, -3.0460]
+        normal: [0.01317, -0.90576, -0.42358]
+        size: [8.000, 8.000]
+        depth: 16.000
+  "progs/dog.mdl#0000000000000000":
+    model: "progs/dog.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [7.8513, 7.1559, -8.7864]
+        normal: [-0.02044, -0.35479, 0.93472]
+        size: [4.000, 4.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [13.7753, -7.7108, -8.4462]
+        normal: [-0.02044, 0.35479, 0.93472]
+        size: [4.000, 4.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-8.3048, 5.8651, -4.5463]
+        normal: [-0.02044, -0.35479, 0.93472]
+        size: [4.000, 4.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-11.2219, -6.5752, -4.3406]
+        normal: [-0.02044, 0.35479, 0.93472]
+        size: [8.000, 4.000]
+        depth: 16.000
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [14.8368, 0.2431, -3.3799]
+        normal: [0.99267, 0.04395, 0.11258]
+        size: [8.000, 8.000]
+        depth: 16.000
+  "progs/enforcer.mdl#0000000000000000":
+    model: "progs/enforcer.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-5.9606, 4.6364, -0.5788]
+        normal: [0.18821, 0.14610, -0.97120]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-5.8110, -5.5042, -0.5785]
+        normal: [-0.00917, -0.20182, -0.97938]
+        size: [7.400, 8.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-5.2859, -14.2577, 19.5470]
+        normal: [0.30451, -0.90539, -0.29588]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-5.7531, 12.2309, 17.4736]
+        normal: [0.01016, 0.84653, -0.53225]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-3.3465, -1.7304, 24.8783]
+        normal: [-0.59782, 0.03905, -0.80068]
+        size: [8.000, 8.000]
+        depth: 16.000
+  "progs/fish.mdl#0000000000000000":
+    model: "progs/fish.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "limb_1"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [6.9686, -0.6908, -7.3208]
+        normal: [0.92693, -0.12607, -0.35342]
+        size: [21.889, 30.246]
+        depth: 16.000
+      - name: "limb_2"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-3.7330, -1.3803, -2.7829]
+        normal: [0.95901, 0.27697, -0.05997]
+        size: [29.233, 26.614]
+        depth: 16.000
+  "progs/hknight.mdl#0000000000000000":
+    model: "progs/hknight.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.5783, 8.2343, 23.6824]
+        normal: [0.12644, 0.98738, 0.09537]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.6640, -8.9032, 22.9167]
+        normal: [0.12644, -0.98738, 0.09537]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_hand"
+        parent: "r_arm"
+        kind: limb
+        zone: auto
+        pos: [3.4078, -19.4083, 10.7512]
+        normal: [0.80828, -0.35158, -0.47231]
+        size: [4.000, 4.000]
+        depth: 16.000
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [5.7688, -0.7268, 29.0660]
+        normal: [-0.30066, 0.01745, -0.95357]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [1.2260, 5.2444, 1.7597]
+        normal: [0.21274, 0.27728, -0.93694]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [1.4501, -5.9666, 2.0243]
+        normal: [0.21274, -0.27728, -0.93694]
+        size: [8.000, 8.000]
+        depth: 16.000
+  "progs/knight.mdl#0000000000000000":
+    model: "progs/knight.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.6673, -0.5186, 16.0043]
+        normal: [0.37383, 0.00726, 0.92747]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-4.4802, 5.0893, 11.0715]
+        normal: [-0.54771, 0.79349, 0.26531]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.1964, -7.1181, 10.0425]
+        normal: [0.44704, -0.85992, 0.24637]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_hand"
+        parent: "r_arm"
+        kind: limb
+        zone: auto
+        pos: [8.2868, -9.0703, 1.1341]
+        normal: [-0.97228, -0.22540, 0.06226]
+        size: [4.000, 4.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [1.5660, -4.5225, -5.6764]
+        normal: [0.22042, -0.18132, -0.95840]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [0.4580, 3.4892, -5.9369]
+        normal: [-0.02975, 0.35506, -0.93437]
+        size: [8.000, 8.000]
+        depth: 16.000
+  "progs/ogre.mdl#0000000000000000":
+    model: "progs/ogre.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.5354, -13.1559, 19.9937]
+        normal: [-0.14904, -0.98883, 0.00241]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [6.3010, 10.7323, 21.9845]
+        normal: [0.01620, 0.99987, 0.00238]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.2320, -7.9264, 2.2560]
+        normal: [0.00000, -0.31730, -0.94832]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.2320, 7.7499, 2.7838]
+        normal: [0.00000, 0.31730, -0.94832]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [9.4378, -3.1589, 26.8032]
+        normal: [0.91731, -0.03303, 0.39680]
+        size: [12.000, 12.000]
+        depth: 16.000
+  "progs/shalrath.mdl#0000000000000000":
+    model: "progs/shalrath.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [5.7557, -9.9369, 3.9096]
+        normal: [0.25421, -0.96715, 0.00048]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [5.5981, 9.3375, 4.7110]
+        normal: [0.25302, 0.96265, 0.09632]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.7142, -9.0345, 22.0349]
+        normal: [0.21802, -0.97553, 0.02848]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.7142, 9.0345, 22.0349]
+        normal: [0.21802, 0.97553, 0.02848]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [0.2282, -0.6776, 25.9291]
+        normal: [0.33054, -0.00000, 0.94379]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "third_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-3.5649, 0.0339, 0.9031]
+        normal: [-0.96363, -0.00000, -0.26724]
+        size: [12.000, 12.000]
+        depth: 16.000
+  "progs/shambler.mdl#0000000000000000":
+    model: "progs/shambler.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [9.5795, 21.6656, 44.6093]
+        normal: [0.08832, 0.95779, -0.27355]
+        size: [16.000, 16.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [7.1541, -24.3869, 39.0183]
+        normal: [0.06450, -0.69949, -0.71173]
+        size: [16.000, 16.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.9669, 11.6352, 12.7865]
+        normal: [-0.02197, 0.54425, -0.83864]
+        size: [24.793, 18.593]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [3.2859, -10.1767, 15.0501]
+        normal: [-0.11763, -0.53788, -0.83478]
+        size: [24.793, 18.593]
+        depth: 16.000
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [19.7034, -3.5336, 48.4277]
+        normal: [0.98862, 0.01291, 0.14987]
+        size: [24.000, 24.000]
+        depth: 16.000
+  "progs/soldier.mdl#0000000000000000":
+    model: "progs/soldier.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [3.2701, -1.3594, 17.7130]
+        normal: [0.64282, -0.12170, 0.75629]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.7914, -8.3054, 13.3112]
+        normal: [0.16443, 0.93504, 0.31409]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.0041, 8.1602, 12.6381]
+        normal: [-0.39754, -0.91756, 0.00737]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-3.3194, -4.2503, -3.8465]
+        normal: [0.46858, -0.19890, -0.86074]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-5.3457, 4.3588, -3.8465]
+        normal: [0.17945, 0.04596, -0.98269]
+        size: [8.000, 8.000]
+        depth: 16.000
+  "progs/wizard.mdl#0000000000000000":
+    model: "progs/wizard.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.5937, 0.2463, 16.1237]
+        normal: [0.43509, 0.06816, 0.89780]
+        size: [24.000, 24.000]
+        depth: 16.000
+      - name: "body_1"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-1.3174, -1.1869, -0.8413]
+        normal: [0.35674, 0.00000, 0.93420]
+        size: [19.658, 22.071]
+        depth: 16.000
+      - name: "body_2"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-9.9975, 0.4328, -14.3703]
+        normal: [-0.78501, 0.18135, -0.59235]
+        size: [20.105, 23.203]
+        depth: 16.000
+  "progs/scor.mdl#0000000000000000":
+    model: "progs/scor.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "tail"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-17.7315, 2.7597, -3.7577]
+        normal: [-0.81184, 0.03346, 0.58292]
+        size: [15.672, 19.417]
+        depth: 16.000
+      - name: "r_limb"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [4.7818, -17.6369, -18.0164]
+        normal: [0.15605, -0.98528, -0.06976]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_limb"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [4.8267, 16.4524, -17.5710]
+        normal: [0.04348, 0.99583, 0.08020]
+        size: [8.000, 8.000]
+        depth: 16.000
+  "progs/grem.mdl#0000000000000000":
+    model: "progs/grem.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 29
+    cuts:
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [5.4987, -8.8059, -7.4796]
+        normal: [0.23514, 0.00000, 0.97196]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [4.0137, -10.9747, 14.2063]
+        normal: [-0.02033, -0.97050, -0.24023]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [8.4687, 11.0680, 14.2063]
+        normal: [-0.02033, 0.97050, -0.24023]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.1911, 10.0230, -6.1942]
+        normal: [0.42463, -0.33894, 0.83953]
+        size: [8.000, 8.000]
+        depth: 16.000
+  "progs/morph_az.mdl#0000000000000000":
+    model: "progs/morph_az.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.1293, 0.1926, 38.6101]
+        normal: [0.20752, 0.07759, 0.97515]
+        size: [16.800, 20.500]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [6.5922, 10.4334, 28.2859]
+        normal: [-0.37345, -0.70831, 0.59902]
+        size: [11.100, 8.600]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [5.3625, -13.3599, 29.5152]
+        normal: [-0.37345, 0.70831, 0.59902]
+        size: [11.100, 8.600]
+        depth: 16.000
+      - name: "r_hand"
+        parent: "r_arm"
+        kind: limb
+        zone: auto
+        pos: [15.6982, -15.6954, 16.6389]
+        normal: [0.65147, -0.09162, -0.75312]
+        size: [8.000, 8.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [0.2937, 4.3907, 5.7836]
+        normal: [0.07415, 0.01248, -0.99717]
+        size: [10.000, 10.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [0.5884, -6.7577, 5.8351]
+        normal: [0.07415, -0.01248, -0.99717]
+        size: [10.000, 10.000]
+        depth: 16.000
+  "progs/mummy.mdl#0000000000000000":
+    model: "progs/mummy.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-2.4490, 0.7123, 28.5260]
+        normal: [0.23337, -0.08315, 0.96883]
+        size: [6.100, 6.100]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.2036, 3.7721, 4.7648]
+        normal: [0.17560, 0.18163, -0.96756]
+        size: [4.000, 4.800]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.3763, -3.8465, 4.6580]
+        normal: [0.19436, -0.16338, -0.96723]
+        size: [4.000, 4.800]
+        depth: 16.000
+      - name: "r_hand"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-2.9980, -6.1992, 25.2255]
+        normal: [0.02310, 0.98599, 0.16521]
+        size: [5.100, 4.800]
+        depth: 16.000
+      - name: "l_hand"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-1.6370, 6.3989, 26.0273]
+        normal: [0.02327, -0.99328, 0.11337]
+        size: [5.100, 4.800]
+        depth: 16.000
+      - name: "pelvis"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-1.5800, 0.5125, 13.5900]
+        normal: [0.00000, 0.00000, 1.00000]
+        size: [7.600, 7.500]
+        depth: 16.000
+  "progs/morph_gr.mdl#0000000000000000":
+    model: "progs/morph_gr.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [1.4490, 0.1700, 37.9168]
+        normal: [0.31391, 0.01053, 0.94939]
+        size: [18.700, 23.653]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [3.0123, -12.0125, 30.9737]
+        normal: [-0.25476, 0.95865, 0.12684]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.3885, 9.6651, 31.1403]
+        normal: [-0.25476, -0.95865, 0.12684]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.3238, 5.3575, 6.3924]
+        normal: [0.14233, 0.00920, -0.98978]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.6210, -7.3638, 6.3683]
+        normal: [0.14233, -0.00920, -0.98978]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "r_hand"
+        parent: "r_arm"
+        kind: limb
+        zone: auto
+        pos: [15.5595, -16.1217, 15.8110]
+        normal: [0.77509, 0.22079, -0.59201]
+        size: [8.000, 8.000]
+        depth: 16.000
+  "progs/morph_eg.mdl#0000000000000000":
+    model: "progs/morph_eg.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [1.4932, -0.3252, 38.4268]
+        normal: [0.36992, -0.01962, 0.92886]
+        size: [16.000, 16.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [3.4935, -12.5760, 31.5093]
+        normal: [0.54792, -0.83215, -0.08552]
+        size: [12.100, 12.400]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [3.4330, 10.7891, 31.6545]
+        normal: [0.39456, 0.91500, -0.08422]
+        size: [12.100, 12.400]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.2718, 5.3326, 6.7693]
+        normal: [0.25828, 0.01670, -0.96593]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-0.1705, -7.1667, 6.4484]
+        normal: [0.25828, -0.01670, -0.96593]
+        size: [12.000, 12.000]
+        depth: 16.000
+      - name: "r_hand"
+        parent: "r_arm"
+        kind: limb
+        zone: auto
+        pos: [15.9510, -15.2104, 17.5302]
+        normal: [0.70578, 0.10296, -0.70091]
+        size: [12.246, 11.747]
+        depth: 16.000
+  "progs/shambler_blood.mdl#0000000000000000":
+    model: "progs/shambler_blood.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [9.0202, 20.6845, 45.0156]
+        normal: [0.06645, 0.71626, -0.69466]
+        size: [24.000, 24.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [4.8509, -23.6313, 40.9622]
+        normal: [-0.21059, -0.71398, -0.66775]
+        size: [24.000, 24.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [3.3815, 12.7556, 10.9322]
+        normal: [0.09036, -0.02015, -0.99570]
+        size: [26.211, 18.725]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [3.6730, -13.7537, 10.2093]
+        normal: [0.09036, 0.02015, -0.99570]
+        size: [26.211, 18.725]
+        depth: 16.000
+  "progs/dog_explosive.mdl#0000000000000000":
+    model: "progs/dog_explosive.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [16.4613, -0.0092, -3.1910]
+        normal: [0.96959, 0.02487, 0.24345]
+        size: [10.700, 10.800]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [7.6815, 8.5758, -9.5464]
+        normal: [-0.12708, 0.29795, -0.94609]
+        size: [5.700, 7.000]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [13.3322, -6.5225, -9.7375]
+        normal: [0.28900, -0.43978, -0.85034]
+        size: [5.700, 7.000]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-6.6327, 6.3724, -7.2895]
+        normal: [0.26836, 0.40837, -0.87248]
+        size: [5.700, 7.000]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [-11.5952, -6.6453, -6.5963]
+        normal: [-0.20405, -0.57228, -0.79427]
+        size: [5.700, 7.000]
+        depth: 16.000
+  "progs/rknight.mdl#0000000000000000":
+    model: "progs/rknight.mdl"
+    topology_hash: "0000000000000000"
+    tier: auto
+    ref_frame: 0
+    cuts:
+      - name: "head"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [6.6995, -1.2385, 28.8281]
+        normal: [0.46799, -0.07580, 0.88048]
+        size: [8.900, 7.700]
+        depth: 16.000
+      - name: "l_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [1.0608, 12.2195, 22.1247]
+        normal: [-0.20077, 0.77062, -0.60484]
+        size: [4.800, 5.700]
+        depth: 16.000
+      - name: "r_arm"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [0.1442, -13.4742, 20.9351]
+        normal: [-0.23721, -0.57428, -0.78354]
+        size: [4.800, 5.700]
+        depth: 16.000
+      - name: "r_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.0739, -6.4068, -1.4010]
+        normal: [0.38117, -0.20830, -0.90074]
+        size: [7.600, 8.600]
+        depth: 16.000
+      - name: "l_leg"
+        parent: "body"
+        kind: limb
+        zone: auto
+        pos: [2.0739, 6.4068, -1.4010]
+        normal: [0.38117, 0.20830, -0.90074]
+        size: [7.600, 8.600]
+        depth: 16.000

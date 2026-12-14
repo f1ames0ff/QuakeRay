@@ -1,0 +1,50 @@
+# QuakeRay Jolt Physics Configuration (Phase 1 & Phase 2)
+# Bosses listed here never transition into ragdoll physics or dismemberment.
+excluded_models:
+  - "progs/boss.mdl"
+  - "progs/boss.*"
+  - "progs/oldone.mdl"
+  - "progs/oldone.*"
+  - "progs/armabody.mdl"
+  - "progs/armalegs.mdl"
+  - "progs/dragon.mdl"
+  - "progs/overlord.mdl"
+  - "progs/lavaman.mdl"
+  - "progs/lavaman.*"
+  - "progs/s_wrath.mdl"
+  - "progs/s_wrath.*"
+  - "*armabody*"
+  - "*armalegs*"
+  - "*mon_boss*"
+  - "*youngone*"
+
+excluded_classnames:
+  - "monster_boss"
+  - "monster_oldone"
+  - "monster_armagon"
+  - "monster_dragon"
+  - "monster_overlord"
+  - "monster_wrath_overlord"
+  - "monster_lava_man"
+  - "monster_super_wrath"
+  - "monster_chthon*"
+  - "monster_shub*"
+  - "monster_eidolon*"
+  - "monster_icegolem*"
+  - "monster_nour*"
+
+# Massive monsters keep their torso as a heavy ragdoll (150 kg default) and
+# in Phase 2 lose only the closest limb upon lethal blast rather than exploding completely.
+large_monsters:
+  - "monster_shambler"
+  - "monster_shalrath"
+  - "monster_ogre*"
+  - "monster_hell_knight"
+  - "*shambler.*"
+  - "*shalrath.*"
+  - "*ogre.*"
+  - "*hknight.*"
+  - "*minotaur*"
+  - "*golem*"
+  - "monster_morph"
+  - "*morph_*"

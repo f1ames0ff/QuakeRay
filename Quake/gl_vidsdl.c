@@ -32,12 +32,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cursor.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
+#include "rt_idtech8_policy.h"
 #include "rt_distortions.h"
-#include "qr_editor.h"
-#include "snd_eq.h"
 #include "photocam.h"
 #include "observer.h"
 #include "../shared/rt_cosmic_sky.h"
+#include <qray/effects_policy.h>
 #include "../shared/rt_frame_policy.h"
 #include "../shared/rt_prof_window.h"
 #include "../shared/vid_texfilter.h"
@@ -172,33 +173,11 @@ atomic_uint32_t rt_end_task_running;
 	CVAR_DEF_T (rt_elight_threshold, "-1") \
     CVAR_DEF_T (rt_elight_radius, "0.01") \
     \
-	/* How far a light of the map itself is heard from where it stands, in metres. It is also the
-	   reach the top-up pass looks around a cluster with, so it bounds the lights a cluster takes
-	   beyond its own PVS. A setting of zero turns the pass off and falls back to the reach the
-	   moving lights are held to. */ \
+	/* How far a light of the map itself is heard from where it stands, in metres. */ \
 	CVAR_DEF_T (rt_light_reach_static, "25") \
-	/* Reach of a light of a moving entity, in metres: the distance it is promised not to reach
-	   past, and so the reason a torch or a flame reaches a few rooms instead of every list of
-	   the map. */ \
+	/* Reach of a light of a moving entity, in metres. */ \
 	CVAR_DEF_T (rt_light_reach_dynamic, "10") \
-	/* Kept only so old configs load without an unknown-cvar warning: the reaches are
-	   rt_light_reach_static and rt_light_reach_dynamic now. */ \
-	CVAR_DEF_T (rt_light_reach, "25") \
-	CVAR_DEF_T (rt_light_reach_max, "10") \
-	CVAR_DEF_T (rt_cluster_dlights, "1") \
-	/* 1 takes back only the slots of the lights that moved and hands them out again from where \
-	   those lights stand now: every other list of the scene keeps what the composition left, so \
-	   a moving lamp costs the lists by the rooms it covers rather than by the map. 0 keeps the \
-	   lists all or nothing, a light that moves takes every list of the scene with it, which is \
-	   what a lava ball was measured to cost. */ \
-	CVAR_DEF_T (rt_cluster_incremental, "1") \
 	CVAR_DEF_T (rt_particle_resolve_cache, "1") \
-	CVAR_DEF_T (rt_cluster_sampling, "1") \
-	CVAR_DEF_T (rt_cluster_assert, "0") \
-	/* A map's vis closes a liquid surface, and the cluster light lists are built from it, so a \
-	   light is also handed the clusters on the other side of the water that its reach covers. 0 \
-	   restores the historical lists, in which a lamp above a pool lit nothing under it. */ \
-	CVAR_DEF_T (rt_cluster_water_cross, "1") \
 	CVAR_DEF_T (rt_truelight, "1") \
 	CVAR_DEF_T (rt_materials_only, "0") \
 	CVAR_DEF_T (rt_light_styles, "1") \
@@ -212,12 +191,14 @@ atomic_uint32_t rt_end_task_running;
 	CVAR_DEF_T (rt_world_batch_merge, "1") \
 	CVAR_DEF_T (rt_brush_persistent, "1") \
 	CVAR_DEF_T (rt_alias_persistent, "1") \
+	CVAR_DEF_T (rt_alias_instancing, "1") \
 	/* 0 keeps the positional reuse test (the current list must be a prefix of the create-time
 	   shape with the identity fields equal); 1, the default, compares the primitive counts
 	   rank-wise instead - a superset of the positional test that also ignores the list order,
 	   because the allocation depends on the geometry count and the primitive counts alone. */ \
 	CVAR_DEF_T (rt_dyn_blas_sorted, "1") \
 CVAR_DEF_T (rt_dyn_blas_update, "0") \
+CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	/* Percent of create-time slack in a dynamic BLAS handle: the create descriptors pad every \
 	   geometry's primitive and vertex counts by this much (with small floors) and append this \
 	   many percent more geometry slots, so a list that fluctuates within the padding reuses the \
@@ -290,7 +271,6 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_sky_planet_rings, "1") \
 	CVAR_DEF_T (rt_sky_planet_ring_tilt, "24") \
 	CVAR_DEF_T (rt_flashlight, "0") \
-	CVAR_DEF_T (rt_dlightspot_intensity, "1") \
 	\
 	CVAR_DEF_T (rt_muzzleoffs_x, "0") \
 	CVAR_DEF_T (rt_muzzleoffs_y, "-30") \
@@ -377,10 +357,13 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_portal_twirl, "1") \
 	CVAR_DEF_T (rt_teleport_portals, "0") \
     \
-	CVAR_DEF_T (rt_sharpen, "2") \
-	CVAR_DEF_T (rt_sharpen_strength, "0.5") \
+	CVAR_DEF_T (rt_sharpen, QR_DEFAULT_SHARPEN_STR) \
+	CVAR_DEF_T (rt_sharpen_strength, QR_DEFAULT_SHARPEN_STRENGTH_STR) \
 	CVAR_DEF_T (rt_renderscale, "0") \
 	CVAR_DEF_T (rt_upscale_fsr31, "2") \
+	CVAR_DEF_T (rt_upscale_fsr4, "0") \
+	CVAR_DEF_T (rt_framegen, "0") \
+	CVAR_DEF_T (rt_framegen_async, "0") \
 	CVAR_DEF_T (rt_upscale_dlss, "0") \
 	\
 	/* No pass reads the *SensitivityToChange fields: the ASVGF port is driven by
@@ -393,44 +376,47 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_globallight_mult, "10") \
 	CVAR_DEF_T (rt_globallight, "255 255 255") \
 	\
-	CVAR_DEF_T (rt_bloom_intensity, "0.16") \
-	CVAR_DEF_T (rt_bloom_quality, "2") \
+	CVAR_DEF_T (rt_bloom_intensity, QR_DEFAULT_BLOOM_INTENSITY_STR) \
+	CVAR_DEF_T (rt_bloom_quality, QR_DEFAULT_BLOOM_QUALITY_STR) \
 	CVAR_DEF_T (rt_bloom_threshold, "1.15") \
 	CVAR_DEF_T (rt_bloom_knee, "0.70") \
 	CVAR_DEF_T (rt_bloom_scatter, "0.84") \
 	CVAR_DEF_T (rt_bloom_radius, "0.085") \
 	CVAR_DEF_T (rt_bloom_emis_mult, "50") \
-	CVAR_DEF_T (rt_bloom, "1") \
+	CVAR_DEF_T (rt_bloom, QR_DEFAULT_BLOOM_STR) \
 	\
-	CVAR_DEF_T (rt_dof_near, "0.8") \
+	CVAR_DEF_T (rt_dof_near, QR_DEFAULT_DOF_NEAR_STR) \
 	\
-	CVAR_DEF_T (rt_exposure_bias, "0") \
+	CVAR_DEF_T (rt_exposure_bias, QR_DEFAULT_EXPOSURE_BIAS_STR) \
 	CVAR_DEF_T (rt_exposure_speed_up, "3.0") \
 	CVAR_DEF_T (rt_exposure_speed_down, "1.0") \
-	CVAR_DEF_T (rt_exposure_low_percentile, "70") \
-	CVAR_DEF_T (rt_exposure_high_percentile, "90") \
-	CVAR_DEF_T (rt_exposure_min_luminance, "0.02") \
-	CVAR_DEF_T (rt_exposure_max_luminance, "1.0") \
-	CVAR_DEF_T (rt_local_exposure, "0.1") \
-	CVAR_DEF_T (rt_tonemap_power, "0.9") \
+	CVAR_DEF_T (rt_exposure_low_percentile, QR_DEFAULT_EXPOSURE_LOW_PERCENTILE_STR) \
+	CVAR_DEF_T (rt_exposure_high_percentile, QR_DEFAULT_EXPOSURE_HIGH_PERCENTILE_STR) \
+	CVAR_DEF_T (rt_exposure_min_luminance, QR_DEFAULT_EXPOSURE_MIN_LUMINANCE_STR) \
+	CVAR_DEF_T (rt_exposure_max_luminance, QR_DEFAULT_EXPOSURE_MAX_LUMINANCE_STR) \
+	CVAR_DEF_T (rt_local_exposure, QR_DEFAULT_LOCAL_EXPOSURE_STR) \
+	CVAR_DEF_T (rt_tonemap_power, QR_DEFAULT_TONEMAP_POWER_STR) \
 	CVAR_DEF_T (rt_tonemap_min_log, "-8.0") \
 	CVAR_DEF_T (rt_tonemap_max_log, "0.0") \
-	CVAR_DEF_T (rt_tonemap_white, "20.0") \
-	CVAR_DEF_T (rt_tonemap_desat, "0.0") \
-	CVAR_DEF_T (rt_tonemap_chroma, "0.8") \
+	CVAR_DEF_T (rt_tonemap_white, QR_DEFAULT_TONEMAP_WHITE_POINT_STR) \
+	CVAR_DEF_T (rt_tonemap_desat, QR_DEFAULT_TONEMAP_DESAT_STR) \
+	CVAR_DEF_T (rt_tonemap_chroma, QR_DEFAULT_TONEMAP_CHROMA_STR) \
 	CVAR_DEF_T (rt_contrast, "0.9") \
-	CVAR_DEF_T (rt_tonemap, "4") \
+	CVAR_DEF_T (rt_tonemap, QR_DEFAULT_TONEMAP_STR) \
+	CVAR_DEF_T (rt_hdr_mode, QR_DEFAULT_HDR_MODE_STR) \
+	CVAR_DEF_T (rt_hdr_peak_nits, QR_DEFAULT_HDR_PEAK_NITS_STR) \
+	CVAR_DEF_T (rt_hdr_paper_white, QR_DEFAULT_HDR_PAPER_WHITE_STR) \
 	\
-	CVAR_DEF_T (rt_vignette, "0.5") \
+	CVAR_DEF_T (rt_vignette, QR_DEFAULT_VIGNETTE_STR) \
 	CVAR_DEF_T (rt_vignette_start, "0.45") \
 	CVAR_DEF_T (rt_vignette_end, "1.0") \
 	CVAR_DEF_T (rt_vignette_roundness, "0.35") \
-	CVAR_DEF_T (rt_filmgrain, "0.5") \
+	CVAR_DEF_T (rt_filmgrain, QR_DEFAULT_FILMGRAIN_STR) \
 	CVAR_DEF_T (rt_filmgrain_size, "1") \
-	CVAR_DEF_T (rt_chromatic_aberration, "0.0") \
+	CVAR_DEF_T (rt_chromatic_aberration, QR_DEFAULT_CHROMATIC_ABERRATION_STR) \
 	\
-	CVAR_DEF_T (rt_lens_flare, "1") \
-	CVAR_DEF_T (rt_lens_flare_intensity, "0.22") \
+	CVAR_DEF_T (rt_lens_flare, QR_DEFAULT_LENS_FLARE_STR) \
+	CVAR_DEF_T (rt_lens_flare_intensity, QR_DEFAULT_LENS_FLARE_INTENSITY_STR) \
 	CVAR_DEF_T (rt_lens_flare_threshold, "4.5") \
 	CVAR_DEF_T (rt_lens_flare_knee, "0.30") \
 	CVAR_DEF_T (rt_lens_flare_center_exclusion, "0.35") \
@@ -445,7 +431,7 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_lens_flare_anamorphic, "0.0") \
 	CVAR_DEF_T (rt_lens_flare_quality, "0") \
 	\
-	CVAR_DEF_T (rt_distortion, "1") \
+	CVAR_DEF_T (rt_distortion, QR_DEFAULT_DISTORTION_STR) \
 	CVAR_DEF_T (rt_distortion_heathaze, "1.0") \
 	CVAR_DEF_T (rt_distortion_shockwave, "1.0") \
 	CVAR_DEF_T (rt_distortion_vortex, "1.0") \
@@ -453,8 +439,8 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_distortion_max_offset, "48.0") \
 	CVAR_DEF_T (rt_distortion_quality, "1") \
 	\
-	CVAR_DEF_T (rt_motionblur, "0") \
-	CVAR_DEF_T (rt_motionblur_intensity, "0.5") \
+	CVAR_DEF_T (rt_motionblur, QR_DEFAULT_MOTIONBLUR_STR) \
+	CVAR_DEF_T (rt_motionblur_intensity, QR_DEFAULT_MOTIONBLUR_INTENSITY_STR) \
 	CVAR_DEF_T (rt_motionblur_camera, "0.0") \
 	CVAR_DEF_T (rt_motionblur_max_radius, "24.0") \
 	CVAR_DEF_T (rt_motionblur_samples, "8") \
@@ -473,14 +459,23 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	\
 	CVAR_DEF_T (rt_ef_chraber, "0.3") \
 	CVAR_DEF_T (rt_ef_waves_stren, "1") \
-	CVAR_DEF_T (rt_ef_damage, "1") \
-	CVAR_DEF_T (rt_ef_damage_strength, "0.5") \
-	CVAR_DEF_T (rt_ef_liquid, "1") \
-	CVAR_DEF_T (rt_ef_liquid_strength, "0.51") \
-	CVAR_DEF_T (rt_waterdrops, "1") \
-	CVAR_DEF_T (rt_waterdrops_intensity, "1.0") \
+	CVAR_DEF_T (rt_ef_damage, QR_DEFAULT_EF_DAMAGE_STR) \
+	CVAR_DEF_T (rt_ef_damage_strength, QR_DEFAULT_EF_DAMAGE_STRENGTH_STR) \
+	CVAR_DEF_T (rt_ef_liquid, QR_DEFAULT_EF_LIQUID_STR) \
+	CVAR_DEF_T (rt_ef_liquid_strength, QR_DEFAULT_EF_LIQUID_STRENGTH_STR) \
+	CVAR_DEF_T (rt_waterdrops, QR_DEFAULT_WATERDROPS_STR) \
+	CVAR_DEF_T (rt_waterdrops_intensity, QR_DEFAULT_WATERDROPS_INTENSITY_STR) \
 	CVAR_DEF_T (rt_waterdrops_duration, "4.5") \
 	CVAR_DEF_T (rt_waterdrops_density, "1.0") \
+	CVAR_DEF_T (rt_blooddrops, "1") \
+	CVAR_DEF_T (rt_blooddrops_intensity, "1.0") \
+	CVAR_DEF_T (rt_blooddrops_duration, "9.0") \
+	CVAR_DEF_T (rt_blooddrops_density, "1.0") \
+	CVAR_DEF_T (rt_aciddrops, "1") \
+	CVAR_DEF_T (rt_aciddrops_intensity, "1.0") \
+	CVAR_DEF_T (rt_aciddrops_duration, "4.5") \
+	CVAR_DEF_T (rt_aciddrops_hit_duration, "1.2") \
+	CVAR_DEF_T (rt_aciddrops_density, "1.0") \
 	\
 	CVAR_DEF_T (rt_viewm_fovscale, "1.2") \
 	CVAR_DEF_T (rt_viewm_wide, "1.05") \
@@ -493,16 +488,34 @@ CVAR_DEF_T (rt_dyn_blas_update, "0") \
 	CVAR_DEF_T (rt_debugflags, "0") \
 	CVAR_DEF_T (rt_dtal_debug, "0") \
 	CVAR_DEF_T (rt_q2_depthgrad, "1") \
-	CVAR_DEF_T (rt_q2_lightstats, "1") \
 	CVAR_DEF_T (rt_reflrefr_earlyout, "1") \
 	CVAR_DEF_T (rt_nee_samples, "2") \
-	CVAR_DEF_T (rt_restir, "0") \
+	CVAR_DEF_T (rt_restir, "1") \
 	CVAR_DEF_T (rt_restir_candidates, "8") \
+	CVAR_DEF_T (rt_light_grid, "1") \
+	CVAR_DEF_T (rt_light_volume, "1") \
+	CVAR_DEF_T (rt_light_volume_weight, "0.25") \
+	CVAR_DEF_T (rt_light_volume_rays, "16") \
+	CVAR_DEF_T (rt_radiance_cache, "1") \
+	CVAR_DEF_T (rt_radiance_cache_age, "30") \
+	CVAR_DEF_T (rt_radiance_cache_split, "1") \
+	CVAR_DEF_T (rt_radiance_cache_cell, "10") \
+	CVAR_DEF_T (rt_radiance_cache_lod, "1024") \
+	CVAR_DEF_T (rt_restir_gi, "0") \
+	CVAR_DEF_T (rt_final_gather, "1") \
+	CVAR_DEF_T (rt_final_gather_quality, "0") \
+	CVAR_DEF_T (rt_ssdo, "1") \
+	CVAR_DEF_T (rt_ssdo_strength, "1.0") \
+	CVAR_DEF_T (rt_ssdo_radius, "18.0") \
+	CVAR_DEF_T (rt_async_compute, "1") \
+	CVAR_DEF_T (rt_transparency_froxel, "1") \
+	CVAR_DEF_T (rt_transparency_froxel_quality, "1") \
+	CVAR_DEF_T (rt_transparency_froxel_blend, "1") \
 	CVAR_DEF_T (rt_stats_panels, "0") \
+	CVAR_DEF_T (rt_stats_tab, "0") \
 	CVAR_DEF_T (rt_stats_interval, "0.2") \
 	CVAR_DEF_T (rt_end_task_delay_ms, "0") \
 	CVAR_DEF_T (rt_worldcensus, "0") \
-	CVAR_DEF_T (rt_worldlights_stats, "0") \
 	CVAR_DEF_T (rt_particle_volume, "1") \
 	CVAR_DEF_T (rt_particle_volume_check, "0") \
 	CVAR_DEF_T (rt_worldclusters_grid, "1")
@@ -517,10 +530,6 @@ cvar_t rt_upload_trace = {"rt_upload_trace", "0", CVAR_NONE};
 
 cvar_t rt_light_report_filter = {"rt_light_report_filter", "", 0};
 cvar_t r_particles_overflow = {"r_particles_overflow", "0", CVAR_ARCHIVE};
-
-// The sun editor is a mode, not a setting: it must not come back on after a
-// restart, which would grab the sun without anybody asking for it.
-cvar_t rt_sky_sun_edit = {"rt_sky_sun_edit", "0", 0};
 
 static void RT_LockCvar (cvar_t *var)
 {
@@ -575,6 +584,12 @@ static uint64_t rt_bench_dyn_blas_builds;
 static uint64_t rt_bench_dyn_blas_recreations;
 static double   rt_bench_dyn_blas_create_ms;
 static uint32_t rt_bench_dyn_blas_samples;
+static uint64_t rt_bench_static_world_rebuilds;
+static uint64_t rt_bench_static_movable_rebuilds;
+static uint64_t rt_bench_static_movable_refits;
+static uint64_t rt_bench_tlas_recreations;
+static uint32_t rt_bench_instanced_mesh_max;
+static uint64_t rt_bench_instanced_instance_sum;
 static uint32_t rt_bench_dyn_filter_id[QR_DYNAMIC_BLAS_FILTER_MAX];
 static uint64_t rt_bench_dyn_filter_builds[QR_DYNAMIC_BLAS_FILTER_MAX];
 static uint64_t rt_bench_dyn_filter_recreates[QR_DYNAMIC_BLAS_FILTER_MAX];
@@ -639,6 +654,7 @@ static THREAD_LOCAL rt_prof_tls_t *rt_prof_tls;
 static qboolean          rt_upload_trace_on;
 static qboolean          rt_dyn_blas_sorted_on;
 static qboolean          rt_dyn_blas_update_on = true;
+static qboolean          rt_movable_blas_refit_on = true;
 static uint32_t          rt_dyn_blas_headroom_on = 25;
 extern atomic_uint32_t   rs_alias_enhanced_draws;
 extern atomic_uint32_t   rs_alias_pose_draws, rs_alias_pose_static, rs_alias_pose_repeat;
@@ -773,28 +789,52 @@ static void RT_Prof_ResetWindow (void *unused)
 }
 
 static double   rt_bench_last_frame_end;
-static QrFrameStats rt_bench_renderer_stats;
-static uint32_t     rt_end_task_serial;
-static uint32_t     rt_end_task_current_serial;
-static uint32_t     rt_end_task_finished_serial;
-static double       rt_end_task_finished_ms;
-static QrFrameStats rt_end_task_finished_stats;
-static uint32_t     rt_bench_pending_end_serial;
-static int          rt_bench_pending_end_index;
+static QrFrameStats            rt_bench_renderer_stats;
+static QrComposePostGpuTimings rt_bench_compose_post_stats;
+static uint32_t                rt_end_task_serial;
+static uint32_t                rt_end_task_current_serial;
+static uint32_t                rt_end_task_finished_serial;
+static double                  rt_end_task_finished_ms;
+static QrFrameStats            rt_end_task_finished_stats;
+static QrComposePostGpuTimings rt_end_task_finished_compose_post;
+static uint32_t                rt_bench_pending_end_serial;
+static int                     rt_bench_pending_end_index;
+
+static double          rt_bench_host_detail_sum[RT_HOST_DETAIL_COUNT];
+static int             rt_bench_host_detail_frames;
+static atomic_uint32_t rt_bench_churn_frame[RT_CHURN_COUNT];
+static uint64_t        rt_bench_churn_sum[RT_CHURN_COUNT];
+
+static double   rt_critpath_wave_start;
+static double   rt_critpath_branch_end[RT_CRITPATH_BRANCH_COUNT];
+static double   rt_critpath_vm_end;
+static double   rt_critpath_gui_end;
+static double   rt_bench_critpath_wave_sum_ms;
+static double   rt_bench_critpath_wave_max_ms;
+static uint32_t rt_bench_critpath_wins[RT_CRITPATH_BRANCH_COUNT];
+static uint32_t rt_bench_critpath_gui_after_vm;
+static uint32_t rt_bench_critpath_frames;
+
+static double   rt_bench_idtech8_sum[14];
+static uint32_t rt_bench_idtech8_async_frames;
+static uint32_t rt_bench_idtech8_samples;
+static double   rt_bench_compose_post_sum[7];
+static uint32_t rt_bench_compose_post_samples;
 
 #define RT_BENCH_FRAME_CAPACITY 32768
 
 typedef struct
 {
-	double       timeMs;
-	double       intervalMs;
-	double       hostIntervalMs;
-	double       clientTime;
-	double       slots[RT_PROF_COUNT];
-	QrFrameStats renderer;
-	int          keyGame;
-	int          paused;
-	int          signon;
+	double                  timeMs;
+	double                  intervalMs;
+	double                  hostIntervalMs;
+	double                  clientTime;
+	double                  slots[RT_PROF_COUNT];
+	QrFrameStats            renderer;
+	QrComposePostGpuTimings composePost;
+	int                     keyGame;
+	int                     paused;
+	int                     signon;
 } rt_bench_frame_t;
 
 static rt_bench_frame_t *rt_bench_frame_samples;
@@ -824,14 +864,43 @@ void RT_Bench_Start (void)
 	RT_Prof_Lock ();
 	memset (rt_bench_frame_slots, 0, sizeof (rt_bench_frame_slots));
 	memset (&rt_bench_renderer_stats, 0, sizeof (rt_bench_renderer_stats));
+	rt_bench_compose_post_stats = (QrComposePostGpuTimings){0};
 	memset (rt_bench_sum, 0, sizeof (rt_bench_sum));
 	memset (rt_bench_max, 0, sizeof (rt_bench_max));
 	memset (rt_bench_host_sum, 0, sizeof (rt_bench_host_sum));
+	for (int i = 0; i < RT_HOST_DETAIL_COUNT; ++i)
+		rt_bench_host_detail_sum[i] = 0.0;
+	for (int i = 0; i < RT_CHURN_COUNT; ++i)
+	{
+		rt_bench_churn_sum[i] = 0u;
+		Atomic_StoreUInt32 (&rt_bench_churn_frame[i], 0u);
+	}
+	rt_critpath_wave_start = 0.0;
+	for (int i = 0; i < RT_CRITPATH_BRANCH_COUNT; ++i)
+	{
+		rt_critpath_branch_end[i] = 0.0;
+		rt_bench_critpath_wins[i] = 0u;
+	}
+	rt_critpath_vm_end = 0.0;
+	rt_critpath_gui_end = 0.0;
+	rt_bench_critpath_wave_sum_ms = 0.0;
+	rt_bench_critpath_wave_max_ms = 0.0;
+	rt_bench_critpath_gui_after_vm = 0;
+	rt_bench_critpath_frames = 0;
+	for (int i = 0; i < 14; ++i)
+		rt_bench_idtech8_sum[i] = 0.0;
+	rt_bench_idtech8_async_frames = 0;
+	rt_bench_idtech8_samples = 0;
+	for (int i = 0; i < 7; ++i)
+		rt_bench_compose_post_sum[i] = 0.0;
+	rt_bench_compose_post_samples = 0;
 	rt_end_task_finished_serial = 0;
 	memset (&rt_end_task_finished_stats, 0, sizeof (rt_end_task_finished_stats));
+	rt_end_task_finished_compose_post = (QrComposePostGpuTimings){0};
 	rt_bench_pending_end_serial = 0;
 	RT_Prof_Unlock ();
 	rt_bench_host_frames = 0;
+	rt_bench_host_detail_frames = 0;
 	rt_bench_covered_surfaces_sum = 0;
 	rt_bench_covered_models_sum = 0;
 	rt_bench_covered_emissive_us_sum = 0;
@@ -839,15 +908,13 @@ void RT_Bench_Start (void)
 	rt_bench_dyn_blas_recreations = 0;
 	rt_bench_dyn_blas_create_ms = 0;
 	rt_bench_dyn_blas_samples = 0;
+	rt_bench_static_world_rebuilds = 0;
+	rt_bench_static_movable_rebuilds = 0;
+	rt_bench_static_movable_refits = 0;
+	rt_bench_tlas_recreations = 0;
+	rt_bench_instanced_mesh_max = 0;
+	rt_bench_instanced_instance_sum = 0;
 	rt_bench_dyn_filter_count = 0;
-	rt_cluster_cache_hits = 0;
-	rt_cluster_cache_misses = 0;
-	rt_cluster_miss_set = 0;
-	rt_cluster_miss_move = 0;
-	rt_cluster_miss_other = 0;
-	rt_cluster_pub_skips = 0;
-	rt_cluster_pub_copies = 0;
-	rt_cluster_last_pub_mask = 0;
 	rt_particles_dropped = 0;
 	rt_particles_emit_culled = 0;
 	rt_particles_emit_faded = 0;
@@ -897,6 +964,95 @@ void RT_Bench_HostFrame (void)
 	++rt_bench_host_frames;
 }
 
+void RT_Bench_RecordHostDetail (const double detail_ms[RT_HOST_DETAIL_COUNT])
+{
+	if (!rt_bench_active || !detail_ms)
+		return;
+
+	for (int i = 0; i < RT_HOST_DETAIL_COUNT; ++i)
+		rt_bench_host_detail_sum[i] += detail_ms[i];
+	++rt_bench_host_detail_frames;
+}
+
+void RT_Bench_AddChurn (int counter, uint32_t count)
+{
+	if (!rt_bench_active || counter < 0 || counter >= RT_CHURN_COUNT || count == 0u)
+		return;
+
+	Atomic_AddUInt32 (&rt_bench_churn_frame[counter], count);
+}
+
+void RT_CritPath_BeginWave (void)
+{
+	if (!rt_bench_active)
+		return;
+
+	rt_critpath_wave_start = Sys_DoubleTime ();
+	for (int i = 0; i < RT_CRITPATH_BRANCH_COUNT; ++i)
+		rt_critpath_branch_end[i] = 0.0;
+	rt_critpath_vm_end = 0.0;
+}
+
+void RT_CritPath_EndBranch (int branch)
+{
+	if (!rt_bench_active || branch < 0 || branch >= RT_CRITPATH_BRANCH_COUNT)
+		return;
+
+	const double now = Sys_DoubleTime ();
+	RT_Prof_Lock ();
+	if (now > rt_critpath_branch_end[branch])
+		rt_critpath_branch_end[branch] = now;
+	RT_Prof_Unlock ();
+}
+
+void RT_CritPath_EndViewModel (void)
+{
+	if (!rt_bench_active)
+		return;
+
+	rt_critpath_vm_end = Sys_DoubleTime ();
+}
+
+void RT_CritPath_EndGui (void)
+{
+	if (!rt_bench_active)
+		return;
+
+	rt_critpath_gui_end = Sys_DoubleTime ();
+}
+
+void RT_CritPath_ResolveFrame (void)
+{
+	if (!rt_bench_active || rt_critpath_wave_start <= 0.0)
+		return;
+
+	int    winner = -1;
+	double max_end = 0.0;
+	for (int i = 0; i < RT_CRITPATH_BRANCH_COUNT; ++i)
+	{
+		if (rt_critpath_branch_end[i] > max_end)
+		{
+			max_end = rt_critpath_branch_end[i];
+			winner = i;
+		}
+	}
+
+	if (winner >= 0 && max_end >= rt_critpath_wave_start)
+	{
+		const double span_ms = (max_end - rt_critpath_wave_start) * 1000.0;
+		RT_Prof_Lock ();
+		rt_bench_critpath_wave_sum_ms += span_ms;
+		if (span_ms > rt_bench_critpath_wave_max_ms)
+			rt_bench_critpath_wave_max_ms = span_ms;
+		rt_bench_critpath_wins[winner]++;
+		if (rt_critpath_gui_end > rt_critpath_vm_end && rt_critpath_vm_end > 0.0)
+			rt_bench_critpath_gui_after_vm++;
+		rt_bench_critpath_frames++;
+		RT_Prof_Unlock ();
+	}
+	rt_critpath_wave_start = 0.0;
+}
+
 double RT_Prof_Begin (void)
 {
 	return (RT_StatsPanel (RT_STATS_PROFILE) || rt_bench_active) ? Sys_DoubleTime () : 0.0;
@@ -939,6 +1095,14 @@ void RT_Prof_FrameStart (void)
 		qrSetDynamicShapeRefit (vulkan_globals.instance, dyn_blas_update);
 	}
 
+	const qboolean movable_blas_refit = CVAR_TO_BOOL (rt_movable_blas_refit);
+
+	if (movable_blas_refit != rt_movable_blas_refit_on)
+	{
+		rt_movable_blas_refit_on = movable_blas_refit;
+		qrSetMovableBlasRefit (vulkan_globals.instance, movable_blas_refit);
+	}
+
 	const uint32_t dyn_blas_headroom = (uint32_t)CLAMP (0.0f, rt_dyn_blas_headroom.value, 100.0f);
 
 	if (dyn_blas_headroom != rt_dyn_blas_headroom_on)
@@ -956,6 +1120,9 @@ void RT_Prof_FrameStart (void)
 		RT_Prof_Lock ();
 		memset (rt_bench_frame_slots, 0, sizeof (rt_bench_frame_slots));
 		memset (&rt_bench_renderer_stats, 0, sizeof (rt_bench_renderer_stats));
+		rt_bench_compose_post_stats = (QrComposePostGpuTimings){0};
+		for (int i = 0; i < RT_CHURN_COUNT; ++i)
+			Atomic_StoreUInt32 (&rt_bench_churn_frame[i], 0u);
 		RT_Prof_Unlock ();
 	}
 
@@ -973,6 +1140,62 @@ void RT_Prof_FrameStart (void)
 	qrSetUploadLockTracing (vulkan_globals.instance, upload_trace);
 	if (upload_trace)
 		qrUploadLockStatsReset (vulkan_globals.instance);
+}
+
+static void RT_Prof_RecordBenchSample (double now, uint32_t end_serial)
+{
+	RT_Prof_Lock ();
+	if (rt_bench_frame_sample_count < RT_BENCH_FRAME_CAPACITY)
+	{
+		rt_bench_frame_t *sample = &rt_bench_frame_samples[rt_bench_frame_sample_count++];
+		sample->timeMs = (now - rt_bench_start_time) * 1000.0;
+		sample->intervalMs = rt_bench_last_frame_end > 0.0 ? (now - rt_bench_last_frame_end) * 1000.0 : 0.0;
+		sample->hostIntervalMs = host_rawframetime * 1000.0;
+		sample->clientTime = cl.time;
+		for (int i = 0; i < RT_PROF_COUNT; ++i)
+			sample->slots[i] = rt_bench_frame_slots[i];
+		sample->renderer = rt_bench_renderer_stats;
+		sample->composePost = rt_bench_compose_post_stats;
+		sample->keyGame = key_dest == key_game;
+		sample->paused = sv.paused || cl.paused;
+		sample->signon = cls.signon;
+
+		if (end_serial != 0)
+		{
+			sample->slots[RT_PROF_DRAWFRAME] = 0.0;
+			sample->renderer = (QrFrameStats){0};
+			sample->composePost = (QrComposePostGpuTimings){0};
+
+			if (RT_EndFrameConsumesEarlyResult (end_serial, rt_end_task_finished_serial))
+			{
+				sample->slots[RT_PROF_DRAWFRAME] += rt_end_task_finished_ms;
+				sample->renderer = rt_end_task_finished_stats;
+				sample->composePost = rt_end_task_finished_compose_post;
+				rt_end_task_finished_serial = 0;
+			}
+			else
+			{
+				rt_bench_pending_end_serial = end_serial;
+				rt_bench_pending_end_index = rt_bench_frame_sample_count - 1;
+			}
+		}
+	}
+	for (int i = 0; i < RT_PROF_COUNT; ++i)
+	{
+		if (rt_bench_frame_slots[i] > rt_bench_max[i])
+			rt_bench_max[i] = rt_bench_frame_slots[i];
+	}
+
+	rt_bench_covered_surfaces_sum += Atomic_LoadUInt32 (&rs_covered_surfaces);
+	rt_bench_covered_models_sum += Atomic_LoadUInt32 (&rs_covered_models);
+	rt_bench_covered_emissive_us_sum += Atomic_LoadUInt32 (&rs_covered_emissive_us);
+	if (cl_numvisedicts > 0)
+		rt_bench_churn_sum[RT_CHURN_VISEDICTS] += (uint64_t)cl_numvisedicts;
+	for (int i = 1; i < RT_CHURN_COUNT; ++i)
+		rt_bench_churn_sum[i] += Atomic_ExchangeUInt32 (&rt_bench_churn_frame[i], 0u);
+	RT_Prof_Unlock ();
+	rt_bench_last_frame_end = now;
+	++rt_bench_frames;
 }
 
 void RT_Prof_FrameEnd (void)
@@ -1000,51 +1223,7 @@ void RT_Prof_FrameEnd (void)
 
 	RT_ProfWindowEndFrame (&rt_prof_window, &rt_prof_window_sync);
 	if (rt_bench_active)
-	{
-		const double now = Sys_DoubleTime ();
-		RT_Prof_Lock ();
-		if (rt_bench_frame_sample_count < RT_BENCH_FRAME_CAPACITY)
-		{
-			rt_bench_frame_t *sample = &rt_bench_frame_samples[rt_bench_frame_sample_count++];
-			sample->timeMs = (now - rt_bench_start_time) * 1000.0;
-			sample->intervalMs = rt_bench_last_frame_end > 0.0 ? (now - rt_bench_last_frame_end) * 1000.0 : 0.0;
-			sample->hostIntervalMs = host_rawframetime * 1000.0;
-			sample->clientTime = cl.time;
-			memcpy (sample->slots, rt_bench_frame_slots, sizeof (sample->slots));
-			sample->renderer = rt_bench_renderer_stats;
-			sample->keyGame = key_dest == key_game;
-			sample->paused = sv.paused || cl.paused;
-			sample->signon = cls.signon;
-
-			if (end_serial != 0)
-			{
-				sample->slots[RT_PROF_DRAWFRAME] = 0.0;
-				memset (&sample->renderer, 0, sizeof (sample->renderer));
-
-				if (RT_EndFrameConsumesEarlyResult (end_serial, rt_end_task_finished_serial))
-				{
-					sample->slots[RT_PROF_DRAWFRAME] += rt_end_task_finished_ms;
-					sample->renderer = rt_end_task_finished_stats;
-					rt_end_task_finished_serial = 0;
-				}
-				else
-				{
-					rt_bench_pending_end_serial = end_serial;
-					rt_bench_pending_end_index = rt_bench_frame_sample_count - 1;
-				}
-			}
-		}
-		for (int i = 0; i < RT_PROF_COUNT; ++i)
-			if (rt_bench_frame_slots[i] > rt_bench_max[i])
-				rt_bench_max[i] = rt_bench_frame_slots[i];
-
-		rt_bench_covered_surfaces_sum += Atomic_LoadUInt32 (&rs_covered_surfaces);
-		rt_bench_covered_models_sum += Atomic_LoadUInt32 (&rs_covered_models);
-		rt_bench_covered_emissive_us_sum += Atomic_LoadUInt32 (&rs_covered_emissive_us);
-		RT_Prof_Unlock ();
-		rt_bench_last_frame_end = now;
-		++rt_bench_frames;
-	}
+		RT_Prof_RecordBenchSample (Sys_DoubleTime (), end_serial);
 
 	if (rt_upload_trace_on)
 	{
@@ -1161,22 +1340,76 @@ static void RT_Bench_AddDynamicFilterStats (const QrFrameStats *stats)
 	}
 }
 
+static void RT_Bench_AddRendererStats (const QrFrameStats *stats)
+{
+	rt_bench_dyn_blas_builds += stats->dynamicBlasBuilds;
+	rt_bench_dyn_blas_recreations += stats->dynamicBlasRecreations;
+	rt_bench_dyn_blas_create_ms += stats->dynamicBlasCreateMs;
+	rt_bench_static_world_rebuilds += stats->staticWorldRebuilds;
+	rt_bench_static_movable_rebuilds += stats->staticMovableRebuilds;
+	rt_bench_static_movable_refits += stats->staticMovableRefits;
+	rt_bench_tlas_recreations += stats->tlasRecreations;
+	if (stats->instancedMeshCount > rt_bench_instanced_mesh_max)
+		rt_bench_instanced_mesh_max = stats->instancedMeshCount;
+	rt_bench_instanced_instance_sum += stats->instancedInstanceCount;
+	++rt_bench_dyn_blas_samples;
+	RT_Bench_AddDynamicFilterStats (stats);
+}
+
+static void RT_Bench_AccumulateGpuSubpasses (const QrIdTech8GpuTimings *id8, const QrComposePostGpuTimings *cp)
+{
+	if (id8 && id8->valid)
+	{
+		rt_bench_idtech8_sum[0] += id8->lightGridMs;
+		rt_bench_idtech8_sum[1] += id8->lightVolumeTraceMs;
+		rt_bench_idtech8_sum[2] += id8->lightVolumeShadeMs;
+		rt_bench_idtech8_sum[3] += id8->lightVolumeIntegrateMs;
+		rt_bench_idtech8_sum[4] += id8->wrcWarmupMs;
+		rt_bench_idtech8_sum[5] += id8->finalGatherMs;
+		rt_bench_idtech8_sum[6] += id8->giDenoiseMs;
+		rt_bench_idtech8_sum[7] += id8->giUpscaleMs;
+		rt_bench_idtech8_sum[8] += id8->indSpecHiZMs;
+		rt_bench_idtech8_sum[9] += id8->indSpecTraceMs;
+		rt_bench_idtech8_sum[10] += id8->indSpecUpscaleMs;
+		rt_bench_idtech8_sum[11] += id8->ssdoTraceMs;
+		rt_bench_idtech8_sum[12] += id8->ssdoDenoiseMs;
+		rt_bench_idtech8_sum[13] += id8->froxelsMs;
+		if (id8->asyncComputeActive)
+			++rt_bench_idtech8_async_frames;
+		++rt_bench_idtech8_samples;
+	}
+	if (cp && cp->valid)
+	{
+		rt_bench_compose_post_sum[0] += cp->composeTemporalMs;
+		rt_bench_compose_post_sum[1] += cp->composeAtrousMs;
+		rt_bench_compose_post_sum[2] += cp->composeOverlayMs;
+		rt_bench_compose_post_sum[3] += cp->composeOpticalMs;
+		rt_bench_compose_post_sum[4] += cp->composeFlareMs;
+		rt_bench_compose_post_sum[5] += cp->postFinishMs;
+		rt_bench_compose_post_sum[6] += cp->postCopyMs;
+		++rt_bench_compose_post_samples;
+	}
+}
+
 static void RT_Prof_RecordRenderer (void)
 {
-	QrFrameStats stats = {0};
+	QrFrameStats            stats = {0};
+	QrIdTech8GpuTimings     id8 = {0};
+	QrComposePostGpuTimings cp = {0};
 
 	if (qrGetFrameStatsEx (vulkan_globals.instance, &stats) != QR_SUCCESS || !stats.cpuTimingValid)
 		return;
+
+	const qboolean have_id8 = (qrGetIdTech8GpuTimings (vulkan_globals.instance, &id8) == QR_SUCCESS);
+	const qboolean have_cp = (qrGetComposePostGpuTimings (vulkan_globals.instance, &cp) == QR_SUCCESS);
 
 	RT_Prof_Lock ();
 	if (rt_bench_active)
 	{
 		rt_bench_renderer_stats = stats;
-		rt_bench_dyn_blas_builds += stats.dynamicBlasBuilds;
-		rt_bench_dyn_blas_recreations += stats.dynamicBlasRecreations;
-		rt_bench_dyn_blas_create_ms += stats.dynamicBlasCreateMs;
-		++rt_bench_dyn_blas_samples;
-		RT_Bench_AddDynamicFilterStats (&stats);
+		rt_bench_compose_post_stats = have_cp ? cp : (QrComposePostGpuTimings){0};
+		RT_Bench_AddRendererStats (&stats);
+		RT_Bench_AccumulateGpuSubpasses (have_id8 ? &id8 : NULL, have_cp ? &cp : NULL);
 	}
 
 	++rt_renderer_cpu_samples;
@@ -1191,10 +1424,12 @@ static void RT_Prof_RecordRenderer (void)
 
 typedef struct
 {
-	uint32_t serial;
-	double ms;
-	qboolean measured;
-	const QrFrameStats *stats;
+	uint32_t                       serial;
+	double                         ms;
+	qboolean                       measured;
+	const QrFrameStats            *stats;
+	const QrIdTech8GpuTimings     *id8;
+	const QrComposePostGpuTimings *cp;
 } rt_prof_end_result_t;
 
 static void RT_Prof_RecordEndResult (void *context)
@@ -1203,9 +1438,11 @@ static void RT_Prof_RecordEndResult (void *context)
 	if (!result->measured)
 		return;
 
-	const double ms = result->ms;
-	const uint32_t serial = result->serial;
-	const QrFrameStats *stats = result->stats;
+	const double                         ms = result->ms;
+	const uint32_t                       serial = result->serial;
+	const QrFrameStats                  *stats = result->stats;
+	const QrIdTech8GpuTimings           *id8 = result->id8;
+	const QrComposePostGpuTimings       *cp = result->cp;
 
 	rt_prof_sum[RT_PROF_DRAWFRAME] += ms;
 	if (ms > rt_prof_ms[RT_PROF_DRAWFRAME])
@@ -1223,11 +1460,8 @@ static void RT_Prof_RecordEndResult (void *context)
 
 		if (rt_bench_active)
 		{
-			rt_bench_dyn_blas_builds += stats->dynamicBlasBuilds;
-			rt_bench_dyn_blas_recreations += stats->dynamicBlasRecreations;
-			rt_bench_dyn_blas_create_ms += stats->dynamicBlasCreateMs;
-			++rt_bench_dyn_blas_samples;
-			RT_Bench_AddDynamicFilterStats (stats);
+			RT_Bench_AddRendererStats (stats);
+			RT_Bench_AccumulateGpuSubpasses (id8, cp);
 		}
 	}
 
@@ -1244,6 +1478,8 @@ static void RT_Prof_RecordEndResult (void *context)
 			sample->slots[RT_PROF_DRAWFRAME] += ms;
 			if (stats)
 				sample->renderer = *stats;
+			if (cp)
+				sample->composePost = *cp;
 			rt_bench_pending_end_serial = 0;
 		}
 		else
@@ -1254,17 +1490,24 @@ static void RT_Prof_RecordEndResult (void *context)
 				rt_end_task_finished_stats = *stats;
 			else
 				memset (&rt_end_task_finished_stats, 0, sizeof (rt_end_task_finished_stats));
+			if (cp)
+				rt_end_task_finished_compose_post = *cp;
+			else
+				rt_end_task_finished_compose_post = (QrComposePostGpuTimings){0};
 		}
 	}
 }
 
-static void RT_Prof_EndTaskRecord (uint32_t serial, double start, const QrFrameStats *stats)
+static void RT_Prof_EndTaskRecord (uint32_t serial, double start, const QrFrameStats *stats,
+                                   const QrIdTech8GpuTimings *id8, const QrComposePostGpuTimings *cp)
 {
 	rt_prof_end_result_t result = {
 		.serial = serial,
 		.ms = start != 0.0 ? (Sys_DoubleTime () - start) * 1000.0 : 0.0,
 		.measured = start != 0.0,
 		.stats = stats,
+		.id8 = id8,
+		.cp = cp,
 	};
 	RT_ProfWindowRecordEnd (&rt_prof_window, &rt_prof_window_sync, RT_Prof_RecordEndResult, &result);
 }
@@ -1295,22 +1538,6 @@ static void RT_Prof_PublishWindow (void *unused, unsigned frames, double elapsed
 	}
 	rt_prof_report.rendererSamples = rt_renderer_cpu_samples;
 
-	rt_prof_report.clusterCacheHits = rt_cluster_cache_hits;
-	rt_prof_report.clusterCacheMisses = rt_cluster_cache_misses;
-	rt_prof_report.clusterMissSet = rt_cluster_miss_set;
-	rt_prof_report.clusterMissMove = rt_cluster_miss_move;
-	rt_prof_report.clusterMissOther = rt_cluster_miss_other;
-	rt_prof_report.clusterDirty = rt_cluster_last_dirty;
-	rt_prof_report.clusterMoveFootprint = rt_cluster_last_move_footprint;
-	rt_prof_report.clusterGrants = rt_cluster_last_grants;
-	rt_prof_report.clusterDenied = rt_cluster_last_denied;
-	rt_prof_report.clusterGated = rt_cluster_last_gated;
-	rt_prof_report.clusterLights = rt_cluster_last_lights;
-	rt_prof_report.clusterAttempts = rt_cluster_last_attempts;
-	rt_prof_report.clusterDropped = rt_cluster_last_dropped;
-	rt_prof_report.clusterPublicationMask = rt_cluster_last_pub_mask;
-	rt_prof_report.clusterPublicationSkips = rt_cluster_pub_skips;
-	rt_prof_report.clusterPublicationCopies = rt_cluster_pub_copies;
 	rt_prof_report.particlesClassic = rt_particles_classic;
 	rt_prof_report.particlesFte = rt_particles_fte;
 	rt_prof_report.particlesVertices = rt_particles_vertices;
@@ -1352,14 +1579,6 @@ void RT_Prof_Update (void)
 
 	if (!rt_bench_active)
 	{
-		rt_cluster_cache_hits = 0;
-		rt_cluster_cache_misses = 0;
-		rt_cluster_miss_set = 0;
-		rt_cluster_miss_move = 0;
-		rt_cluster_miss_other = 0;
-		rt_cluster_pub_skips = 0;
-		rt_cluster_pub_copies = 0;
-		rt_cluster_last_pub_mask = 0;
 		rt_particles_dropped = 0;
 		rt_particles_emit_culled = 0;
 		rt_particles_emit_faded = 0;
@@ -1398,6 +1617,52 @@ static void RT_Bench_Column (FILE *f, const char *prefix, const char *name)
 	fputs ("_ms", f);
 }
 
+static void RT_Bench_WriteComposeSubpassCsv (FILE *f, const QrComposePostGpuTimings *cp)
+{
+	char line[192];
+
+	if (!cp->valid)
+	{
+		fputs (",0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000", f);
+		return;
+	}
+
+	q_snprintf (line, sizeof (line), ",%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f",
+	            cp->composeTemporalMs, cp->composeAtrousMs, cp->composeOverlayMs,
+	            cp->composeOpticalMs, cp->composeFlareMs, cp->postFinishMs, cp->postCopyMs);
+	fputs (line, f);
+}
+
+static void RT_Bench_WriteFrameRow (FILE *f, const rt_bench_frame_t *sample, int index)
+{
+	const QrFrameStats *stats = &sample->renderer;
+	char                buf[256];
+
+	q_snprintf (buf, sizeof (buf), "%d,%.4f,%.4f,%.4f,%.6f,%d,%d,%d,%u,%.4f", index, sample->timeMs,
+	            sample->intervalMs, sample->hostIntervalMs, sample->clientTime,
+	            sample->keyGame, sample->paused, sample->signon, stats->gpuTimingValid, stats->gpuFrameMs);
+	fputs (buf, f);
+	for (int j = 0; j < RT_PROF_COUNT; ++j)
+	{
+		q_snprintf (buf, sizeof (buf), ",%.4f", sample->slots[j]);
+		fputs (buf, f);
+	}
+	for (int j = 0; j < QR_CPU_PASS_COUNT; ++j)
+	{
+		q_snprintf (buf, sizeof (buf), ",%.4f", stats->cpuPassMs[j]);
+		fputs (buf, f);
+	}
+	for (int j = 0; j < QR_GPU_PASS_COUNT; ++j)
+	{
+		q_snprintf (buf, sizeof (buf), ",%.4f", stats->gpuPassMs[j]);
+		fputs (buf, f);
+	}
+	RT_Bench_WriteComposeSubpassCsv (f, &sample->composePost);
+	q_snprintf (buf, sizeof (buf), ",%u,%u,%u,%u\n", stats->apiCallsGeometry, stats->apiCallsRasterized,
+	            stats->apiCallsLights, stats->renderedUiOnly);
+	fputs (buf, f);
+}
+
 static void RT_Bench_WriteFrames (FILE *log, const char *demo)
 {
 	char stamp[32];
@@ -1429,24 +1694,12 @@ static void RT_Bench_WriteFrames (FILE *log, const char *demo)
 		RT_Bench_Column (f, "cpu.draw.", qrGetCpuPassName (i));
 	for (int i = 0; i < QR_GPU_PASS_COUNT; ++i)
 		RT_Bench_Column (f, "gpu.", qrGetGpuPassName (i));
+	fputs (",gpu.sub.compose_temporal_ms,gpu.sub.compose_atrous_ms,gpu.sub.compose_overlay_ms,"
+	       "gpu.sub.compose_optical_ms,gpu.sub.compose_flare_ms,gpu.sub.post_finish_ms,gpu.sub.post_copy_ms", f);
 	fputs (",calls_geometry,calls_raster,calls_lights,ui_only\n", f);
 
 	for (int i = 0; i < rt_bench_frame_sample_count; ++i)
-	{
-		const rt_bench_frame_t *sample = &rt_bench_frame_samples[i];
-		const QrFrameStats *stats = &sample->renderer;
-		fprintf (f, "%d,%.4f,%.4f,%.4f,%.6f,%d,%d,%d,%u,%.4f", i, sample->timeMs,
-		         sample->intervalMs, sample->hostIntervalMs, sample->clientTime,
-		         sample->keyGame, sample->paused, sample->signon, stats->gpuTimingValid, stats->gpuFrameMs);
-		for (int j = 0; j < RT_PROF_COUNT; ++j)
-			fprintf (f, ",%.4f", sample->slots[j]);
-		for (int j = 0; j < QR_CPU_PASS_COUNT; ++j)
-			fprintf (f, ",%.4f", stats->cpuPassMs[j]);
-		for (int j = 0; j < QR_GPU_PASS_COUNT; ++j)
-			fprintf (f, ",%.4f", stats->gpuPassMs[j]);
-		fprintf (f, ",%u,%u,%u,%u\n", stats->apiCallsGeometry, stats->apiCallsRasterized,
-		         stats->apiCallsLights, stats->renderedUiOnly);
-	}
+		RT_Bench_WriteFrameRow (f, &rt_bench_frame_samples[i], i);
 	fclose (f);
 	fprintf (log, "frame_samples file=%s samples=%d dropped=%d\n", name,
 	         rt_bench_frame_sample_count, rt_bench_frames - rt_bench_frame_sample_count);
@@ -1467,6 +1720,185 @@ static void RT_Bench_ReportLightShaftSettings (FILE *f)
 	RT_Bench_Setting (f, "rt_light_shafts_sun");
 	RT_Bench_Setting (f, "rt_light_shafts_debug");
 	RT_Bench_Setting (f, "rt_light_shafts_rays");
+}
+
+static void RT_Bench_ReportIdTech8Settings (FILE *f)
+{
+	RT_Bench_Setting (f, "rt_light_grid");
+	RT_Bench_Setting (f, "rt_light_volume");
+	RT_Bench_Setting (f, "rt_light_volume_weight");
+	RT_Bench_Setting (f, "rt_light_volume_rays");
+	RT_Bench_Setting (f, "rt_radiance_cache");
+	RT_Bench_Setting (f, "rt_radiance_cache_age");
+	RT_Bench_Setting (f, "rt_radiance_cache_split");
+	RT_Bench_Setting (f, "rt_radiance_cache_cell");
+	RT_Bench_Setting (f, "rt_radiance_cache_lod");
+	RT_Bench_Setting (f, "rt_restir_gi");
+	RT_Bench_Setting (f, "rt_final_gather");
+	RT_Bench_Setting (f, "rt_final_gather_quality");
+	RT_Bench_Setting (f, "rt_ssdo");
+	RT_Bench_Setting (f, "rt_ssdo_strength");
+	RT_Bench_Setting (f, "rt_ssdo_radius");
+	RT_Bench_Setting (f, "rt_async_compute");
+	RT_Bench_Setting (f, "rt_transparency_froxel");
+	RT_Bench_Setting (f, "rt_transparency_froxel_quality");
+	RT_Bench_Setting (f, "rt_transparency_froxel_blend");
+}
+
+static void RT_Bench_ReportAccelStats (FILE *f)
+{
+	if (rt_bench_dyn_blas_samples == 0)
+		return;
+
+	char buf[512];
+	q_snprintf (buf, sizeof (buf),
+	            "as.dynamic builds_avg=%.2f recreations_avg=%.2f create_avg_ms=%.3f samples=%u\n"
+	            "as.static world_rebuilds=%llu movable_rebuilds=%llu movable_refits=%llu "
+	            "tlas_recreations=%llu instanced_meshes=%u instanced_instances_avg=%.2f\n",
+	            (double)rt_bench_dyn_blas_builds / rt_bench_dyn_blas_samples,
+	            (double)rt_bench_dyn_blas_recreations / rt_bench_dyn_blas_samples,
+	            rt_bench_dyn_blas_create_ms / rt_bench_dyn_blas_samples,
+	            rt_bench_dyn_blas_samples,
+	            (unsigned long long)rt_bench_static_world_rebuilds,
+	            (unsigned long long)rt_bench_static_movable_rebuilds,
+	            (unsigned long long)rt_bench_static_movable_refits,
+	            (unsigned long long)rt_bench_tlas_recreations,
+	            rt_bench_instanced_mesh_max,
+	            (double)rt_bench_instanced_instance_sum / rt_bench_dyn_blas_samples);
+	fputs (buf, f);
+}
+
+static void RT_Bench_ReportHostDetailAndCritpath (FILE *f)
+{
+	char line[512];
+
+	if (rt_bench_host_detail_frames > 0)
+	{
+		const double hd = (double)rt_bench_host_detail_frames;
+		q_snprintf (
+			line, sizeof (line),
+			"host.detail end_sync_ms=%.3f input_cmd_ms=%.3f sv_frame_ms=%.3f cl_relink_ms=%.3f "
+			"scr_update_ms=%.3f post_particles_ms=%.3f audio_ms=%.3f frames=%d\n",
+			rt_bench_host_detail_sum[RT_HOST_DETAIL_END_SYNC] / hd,
+			rt_bench_host_detail_sum[RT_HOST_DETAIL_INPUT_CMD] / hd,
+			rt_bench_host_detail_sum[RT_HOST_DETAIL_SV_FRAME] / hd,
+			rt_bench_host_detail_sum[RT_HOST_DETAIL_CL_RELINK] / hd,
+			rt_bench_host_detail_sum[RT_HOST_DETAIL_SCR_UPDATE] / hd,
+			rt_bench_host_detail_sum[RT_HOST_DETAIL_POST_PARTICLES] / hd,
+			rt_bench_host_detail_sum[RT_HOST_DETAIL_AUDIO] / hd,
+			rt_bench_host_detail_frames);
+		fputs (line, f);
+	}
+
+	if (rt_bench_critpath_frames > 0)
+	{
+		static const char *const cp_names[RT_CRITPATH_BRANCH_COUNT] = {
+			"sky", "ents_c0", "ents_c1", "ents_c2", "ents_c3", "ents_c4", "ents_c5", "alpha", "particles"
+		};
+		const double cpf = (double)rt_bench_critpath_frames;
+		q_snprintf (line, sizeof (line),
+		            "cpu.critpath wave_avg_ms=%.3f wave_max_ms=%.3f gui_after_vm=%u frames=%u",
+		            rt_bench_critpath_wave_sum_ms / cpf, rt_bench_critpath_wave_max_ms,
+		            rt_bench_critpath_gui_after_vm, rt_bench_critpath_frames);
+		fputs (line, f);
+		for (int i = 0; i < RT_CRITPATH_BRANCH_COUNT; ++i)
+		{
+			q_snprintf (line, sizeof (line), " %s=%u", cp_names[i], rt_bench_critpath_wins[i]);
+			fputs (line, f);
+		}
+		fputc ('\n', f);
+	}
+}
+
+static void RT_Bench_ReportGpuSubpasses (FILE *f)
+{
+	char line[512];
+
+	if (rt_bench_idtech8_samples > 0)
+	{
+		const double s = (double)rt_bench_idtech8_samples;
+		q_snprintf (
+			line, sizeof (line),
+			"gpu.idtech8 samples=%u async_frames=%u light_grid_ms=%.3f lv_trace_ms=%.3f lv_shade_ms=%.3f "
+			"lv_integ_ms=%.3f wrc_warmup_ms=%.3f fg_trace_ms=%.3f gi_denoise_ms=%.3f gi_upscale_ms=%.3f "
+			"spec_hiz_ms=%.3f spec_trace_ms=%.3f spec_upscale_ms=%.3f ssdo_trace_ms=%.3f ssdo_denoise_ms=%.3f "
+			"froxels_ms=%.3f\n",
+			rt_bench_idtech8_samples, rt_bench_idtech8_async_frames,
+			rt_bench_idtech8_sum[0] / s, rt_bench_idtech8_sum[1] / s,
+			rt_bench_idtech8_sum[2] / s, rt_bench_idtech8_sum[3] / s,
+			rt_bench_idtech8_sum[4] / s, rt_bench_idtech8_sum[5] / s,
+			rt_bench_idtech8_sum[6] / s, rt_bench_idtech8_sum[7] / s,
+			rt_bench_idtech8_sum[8] / s, rt_bench_idtech8_sum[9] / s,
+			rt_bench_idtech8_sum[10] / s, rt_bench_idtech8_sum[11] / s,
+			rt_bench_idtech8_sum[12] / s, rt_bench_idtech8_sum[13] / s);
+		fputs (line, f);
+	}
+
+	if (rt_bench_compose_post_samples > 0)
+	{
+		const double s = (double)rt_bench_compose_post_samples;
+		q_snprintf (
+			line, sizeof (line),
+			"gpu.subpass samples=%u compose_temporal_ms=%.3f compose_atrous_ms=%.3f "
+			"compose_overlay_ms=%.3f compose_optical_ms=%.3f compose_flare_ms=%.3f "
+			"post_finish_ms=%.3f post_copy_ms=%.3f\n",
+			rt_bench_compose_post_samples,
+			rt_bench_compose_post_sum[0] / s, rt_bench_compose_post_sum[1] / s,
+			rt_bench_compose_post_sum[2] / s, rt_bench_compose_post_sum[3] / s,
+			rt_bench_compose_post_sum[4] / s, rt_bench_compose_post_sum[5] / s,
+			rt_bench_compose_post_sum[6] / s);
+		fputs (line, f);
+	}
+}
+
+static void RT_Bench_ReportChurn (FILE *f, int frames)
+{
+	char line[512];
+
+	q_snprintf (
+		line, sizeof (line),
+		"churn.entities visedicts_avg=%.1f static_alias_avg=%.1f dyn_alias_avg=%.1f dyn_alias_verts_avg=%.1f "
+		"dyn_alias_singlepose_avg=%.1f dyn_alias_rotate_avg=%.1f dyn_alias_md3_avg=%.1f brush_ents_avg=%.1f "
+		"dyn_brush_batches_avg=%.1f dyn_brush_verts_avg=%.1f sprites_avg=%.1f\n",
+		(double)rt_bench_churn_sum[RT_CHURN_VISEDICTS] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_STATIC_ALIAS] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_DYN_ALIAS_DRAWS] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_DYN_ALIAS_VERTS] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_DYN_ALIAS_SINGLEPOSE] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_DYN_ALIAS_ROTATE] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_DYN_ALIAS_MD3] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_BRUSH_ENTS] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_DYN_BRUSH_BATCHES] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_DYN_BRUSH_VERTS] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_SPRITE_ENTS] / frames);
+	fputs (line, f);
+
+	q_snprintf (
+		line, sizeof (line),
+		"churn.world sky_batches_avg=%.1f sky_verts_avg=%.1f water_batches_avg=%.1f water_verts_avg=%.1f "
+		"anim_batches_avg=%.1f anim_verts_avg=%.1f\n",
+		(double)rt_bench_churn_sum[RT_CHURN_SKY_BATCHES] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_SKY_VERTS] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_WATER_BATCHES] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_WATER_VERTS] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_ANIM_BATCHES] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_ANIM_VERTS] / frames);
+	fputs (line, f);
+
+	q_snprintf (
+		line, sizeof (line),
+		"churn.lights wmodel_total_avg=%.1f wmodel_anim_avg=%.1f wmodel_styled_avg=%.1f\n",
+		(double)rt_bench_churn_sum[RT_CHURN_WLIGHTS_TOTAL] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_WLIGHTS_ANIM] / frames,
+		(double)rt_bench_churn_sum[RT_CHURN_WLIGHTS_STYLED] / frames);
+	fputs (line, f);
+}
+
+static void RT_Bench_ReportPhase1Details (FILE *f, int frames)
+{
+	RT_Bench_ReportHostDetailAndCritpath (f);
+	RT_Bench_ReportGpuSubpasses (f);
+	RT_Bench_ReportChurn (f, frames);
 }
 
 qboolean RT_Bench_Report (const char *demo)
@@ -1499,11 +1931,6 @@ qboolean RT_Bench_Report (const char *demo)
 	double slotMax[RT_PROF_COUNT];
 	double hostSum[RT_HOST_SPEED_COUNT];
 	const int interrupted = rt_bench_interrupted;
-	const int clusterHits = rt_cluster_cache_hits;
-	const int clusterMisses = rt_cluster_cache_misses;
-	const int clusterSet = rt_cluster_miss_set;
-	const int clusterMove = rt_cluster_miss_move;
-	const int clusterOther = rt_cluster_miss_other;
 
 	memcpy (slotSum, rt_bench_sum, sizeof (slotSum));
 	memcpy (slotMax, rt_bench_max, sizeof (slotMax));
@@ -1591,23 +2018,21 @@ qboolean RT_Bench_Report (const char *demo)
 	const int                hostFrames = rt_bench_host_frames > 0 ? rt_bench_host_frames : 1;
 
 	for (int i = 0; i < RT_HOST_SPEED_COUNT; i++)
-		fprintf (f, "host.pass   %-17s avg_ms=%.2f\n", hostPasses[i], hostSum[i] / hostFrames);
+	{
+		char passLine[128];
+		q_snprintf (passLine, sizeof (passLine), "host.pass   %-17s avg_ms=%.2f\n", hostPasses[i],
+		            hostSum[i] / hostFrames);
+		fputs (passLine, f);
+	}
 
-	fprintf (f, "cpu.cluster %-17s hits=%d misses=%d set=%d move=%d other=%d pubskips=%d pubcopies=%d\n", "lists",
-	         clusterHits, clusterMisses, clusterSet,
-	         clusterMove, clusterOther, rt_cluster_pub_skips, rt_cluster_pub_copies);
+	RT_Bench_ReportPhase1Details (f, frames);
 
 	fprintf (f, "brush.covered surfaces_avg=%.1f models_avg=%.1f emissive_avg_ms=%.3f\n",
 	         (double)rt_bench_covered_surfaces_sum / frames,
 	         (double)rt_bench_covered_models_sum / frames,
 	         (double)rt_bench_covered_emissive_us_sum / frames / 1000.0);
 
-	if (rt_bench_dyn_blas_samples > 0)
-		fprintf (f, "as.dynamic builds_avg=%.2f recreations_avg=%.2f create_avg_ms=%.3f samples=%u\n",
-		         (double)rt_bench_dyn_blas_builds / rt_bench_dyn_blas_samples,
-		         (double)rt_bench_dyn_blas_recreations / rt_bench_dyn_blas_samples,
-		         rt_bench_dyn_blas_create_ms / rt_bench_dyn_blas_samples,
-		         rt_bench_dyn_blas_samples);
+	RT_Bench_ReportAccelStats (f);
 
 	for (uint32_t i = 0; i < rt_bench_dyn_filter_count && rt_bench_dyn_blas_samples > 0; i++)
 		fprintf (f, "as.filter filter=0x%08x builds_avg=%.2f recreates_avg=%.2f pfail_avg=%.2f sord_avg=%.2f sset_avg=%.2f scount_avg=%.2f sshape_avg=%.2f len_avg=%.1f len_min=%u len_max=%u len_first=%u len_last=%u env_avg=%.1f env_min=%u env_max=%u fdelta_avg=%+.2f fdelta_min=%d fdelta_max=%d len_samples=%u env_prims_avg=%.0f len_prims_avg=%.0f\n",
@@ -1661,15 +2086,13 @@ qboolean RT_Bench_Report (const char *demo)
 	RT_Bench_Setting (f, "rt_world_batch_merge");
 	RT_Bench_Setting (f, "rt_brush_persistent");
 	RT_Bench_Setting (f, "rt_alias_persistent");
+	RT_Bench_Setting (f, "rt_alias_instancing");
 	RT_Bench_Setting (f, "rt_dyn_blas_sorted");
 	RT_Bench_Setting (f, "rt_dyn_blas_update");
+	RT_Bench_Setting (f, "rt_movable_blas_refit");
 	RT_Bench_Setting (f, "rt_dyn_blas_headroom");
 	RT_Bench_Setting (f, "rt_upload_trace");
 	RT_Bench_Setting (f, "rt_wmodel_lights_batch");
-	RT_Bench_Setting (f, "rt_cluster_incremental");
-	RT_Bench_Setting (f, "rt_cluster_sampling");
-	RT_Bench_Setting (f, "rt_cluster_water_cross");
-	RT_Bench_Setting (f, "rt_cluster_dlights");
 	RT_Bench_Setting (f, "rt_light_reach_static");
 	RT_Bench_Setting (f, "rt_light_reach_dynamic");
 	RT_Bench_Setting (f, "rt_light_styles");
@@ -1693,7 +2116,6 @@ qboolean RT_Bench_Report (const char *demo)
 	RT_Bench_Setting (f, "rt_dtal_lod");
 	RT_Bench_Setting (f, "rt_dtal_lod_start");
 	RT_Bench_Setting (f, "rt_dtal_lod_screen");
-	RT_Bench_Setting (f, "rt_q2_lightstats");
 	RT_Bench_Setting (f, "rt_shadowrays");
 	RT_Bench_Setting (f, "rt_sky_godrays");
 	RT_Bench_Setting (f, "rt_sky_godrays_intensity");
@@ -1724,8 +2146,12 @@ qboolean RT_Bench_Report (const char *demo)
 	RT_Bench_Setting (f, "rt_nee_samples");
 	RT_Bench_Setting (f, "rt_restir");
 	RT_Bench_Setting (f, "rt_restir_candidates");
+	RT_Bench_ReportIdTech8Settings (f);
 	RT_Bench_Setting (f, "rt_renderscale");
 	RT_Bench_Setting (f, "rt_upscale_fsr31");
+	RT_Bench_Setting (f, "rt_upscale_fsr4");
+	RT_Bench_Setting (f, "rt_framegen");
+	RT_Bench_Setting (f, "rt_framegen_async");
 	RT_Bench_Setting (f, "rt_upscale_dlss");
 	RT_Bench_Setting (f, "rt_stats_panels");
 	RT_Bench_Setting (f, "r_particles");
@@ -1757,13 +2183,23 @@ qboolean RT_Bench_Report (const char *demo)
 }
 
 
+qboolean RT_StatsEnabled (void)
+{
+	return CVAR_TO_UINT32 (rt_stats_panels) != 0;
+}
+
+int RT_StatsActiveTab (void)
+{
+	const int tab = (int)CVAR_TO_FLOAT (rt_stats_tab);
+	return CLAMP (0, tab, RT_STATS_TAB_COUNT - 1);
+}
+
 /*
 ================
 RT_StatsPanel
 
 One bit per panel number, so the readouts share a single switch and a single
-line in the config file. The command is the only writer of the cvar, which is
-why the value can be read straight from here.
+line in the config file. The unified overlay enables all data panels at once.
 ================
 */
 qboolean RT_StatsPanel (int panel)
@@ -1776,26 +2212,15 @@ qboolean RT_StatsPanel (int panel)
 
 /*
 ================
-RT_StatsPanelsFixup -- keeps the panels cvar a level
-
-The command writes the panels of a level, but the cvar is archived, and a value
-written before the command took levels can name a panel without the ones below
-it: an old "rt_stats 3" was the CPU panel alone, a mask of 4. The readout has no
-such state any more, so the panels below a set one are folded in --- the smallest
-level that shows everything the value asked for --- and the value is written
-back, which is what makes the config, the dump and the benchmark log name a
-level too. A value that is not one of the eight masks at all (a huge or negative
-number typed in the console) folds into the level of no panels, which is off.
+RT_StatsPanelsFixup -- keeps the panels cvar unified (0 = off, 15 = all panels on)
 ================
 */
 static void RT_StatsPanelsFixup (cvar_t *var)
 {
-	const float    raw = var->value;
-	const unsigned mask = (raw > 0.0f && raw < 8.0f) ? (unsigned)raw : 0u;
-	const unsigned level = mask | (mask >> 1) | (mask >> 2);
+	const float target = (var->value > 0.0f) ? 15.0f : 0.0f;
 
-	if (mask != level)
-		Cvar_SetValueQuick (var, (float)level);
+	if (var->value != target)
+		Cvar_SetValueQuick (var, target);
 
 	RT_StatsGuiReset ();
 }
@@ -1840,17 +2265,6 @@ const char *RT_ProfSlotName (int slot)
 		{ RT_PROF_ELIGHTS, "elights" },
 		{ RT_PROF_WMODEL_LIGHTS, "wmodel lights" },
 		{ RT_PROF_TELEPORTS, "teleports" },
-		{ RT_PROF_CLUSTERS, "clusters" },
-		{ RT_PROF_CLUSTERS_LISTS, "clust lists" },
-		{ RT_PROF_CLUSTERS_RESOLVE, "clust resolve" },
-		{ RT_PROF_CLUSTERS_VIS, "clust vis" },
-		{ RT_PROF_CLUSTERS_TOPUP, "clust topup" },
-		{ RT_PROF_CLUSTERS_MARK, "clust mark" },
-		{ RT_PROF_CLUSTERS_GRID, "clust grid" },
-		{ RT_PROF_CLUSTERS_FILL, "clust fill" },
-		{ RT_PROF_CLUSTERS_TAIL, "clust tail" },
-		{ RT_PROF_CLUSTERS_UPLOAD, "clust upload" },
-		{ RT_PROF_CLUSTERS_PUBLISH, "clust publish" },
 		{ RT_PROF_DRAWFRAME, "qrDrawFrame" },
 		{ RT_PROF_WAIT, "wait" },
 		{ RT_PROF_FRAME, "frame" },
@@ -1869,6 +2283,9 @@ const char *RT_ProfSlotName (int slot)
 		{ RT_PROF_PARTICLES_FILL, "particles fill" },
 		{ RT_PROF_PARTICLES_UPLOAD, "particles upload" },
 		{ RT_PROF_FTE_CONVERT, "fte convert" },
+		{ RT_PROF_GUI, "gui" },
+		{ RT_PROF_LIGHT_FLUSH, "light flush" },
+		{ RT_PROF_GRID_REACH, "grid reach" },
 	};
 
 	int i;
@@ -1894,7 +2311,13 @@ void RT_StatsCapture (rt_stats_snapshot_t *snap)
 	snap->panels = CVAR_TO_UINT32 (rt_stats_panels);
 
 	if (vulkan_globals.instance != NULL)
+	{
 		snap->haveGpu = (qrGetFrameStatsEx (vulkan_globals.instance, &snap->gpu) == QR_SUCCESS);
+		snap->haveIdTech8Timings =
+			(qrGetIdTech8GpuTimings (vulkan_globals.instance, &snap->idTech8Timings) == QR_SUCCESS);
+		snap->haveComposePostTimings =
+			(qrGetComposePostGpuTimings (vulkan_globals.instance, &snap->composePostTimings) == QR_SUCCESS);
+	}
 
 	if (rt_prof_report.valid)
 	{
@@ -1905,11 +2328,106 @@ void RT_StatsCapture (rt_stats_snapshot_t *snap)
 	if (cl.worldmodel != NULL)
 	{
 		RT_WorldMapStats (&snap->world);
-		RT_WorldLightStats (&snap->world);
 		snap->haveWorld = true;
 	}
 }
 
+
+/*
+================
+rt_light_volume_local_add / _clear / _list
+
+The GPU irradiance volumes support eight hand-placed local 10^3 volumes on top of the six
+cascades. Positions and bounds stay in Quake units; qr_spatial_adapter converts to meters.
+================
+*/
+static void RT_LightVolumeLocalAdd_f (void)
+{
+	const int argc = Cmd_Argc ();
+	float     origin[3] = { r_origin[0], r_origin[1], r_origin[2] };
+	int       slot = RT_LIGHT_VOLUME_LOCAL_ERR_BOUNDS;
+
+	if (argc >= 7)
+	{
+		float half_extents[3];
+		origin[0] = (float)atof (Cmd_Argv (1));
+		origin[1] = (float)atof (Cmd_Argv (2));
+		origin[2] = (float)atof (Cmd_Argv (3));
+		half_extents[0] = (float)atof (Cmd_Argv (4));
+		half_extents[1] = (float)atof (Cmd_Argv (5));
+		half_extents[2] = (float)atof (Cmd_Argv (6));
+		slot = RT_LightVolumeLocalAddBox (origin, half_extents);
+	}
+	else if (argc == 5)
+	{
+		origin[0] = (float)atof (Cmd_Argv (1));
+		origin[1] = (float)atof (Cmd_Argv (2));
+		origin[2] = (float)atof (Cmd_Argv (3));
+		slot = RT_LightVolumeLocalAdd (origin, (float)atof (Cmd_Argv (4)));
+	}
+	else if (argc == 4)
+	{
+		const float half_extents[3] = {
+			(float)atof (Cmd_Argv (1)),
+			(float)atof (Cmd_Argv (2)),
+			(float)atof (Cmd_Argv (3)),
+		};
+		slot = RT_LightVolumeLocalAddBox (origin, half_extents);
+	}
+	else
+	{
+		const float bounds = (argc > 1) ? (float)atof (Cmd_Argv (1)) : 512.0f;
+		slot = RT_LightVolumeLocalAdd (origin, bounds);
+	}
+
+	if (slot == RT_LIGHT_VOLUME_LOCAL_ERR_BOUNDS)
+	{
+		Con_Printf ("rt_light_volume_local_add: bounds / half-extents must be greater than 0\n");
+		return;
+	}
+	if (slot == RT_LIGHT_VOLUME_LOCAL_ERR_FULL)
+	{
+		Con_Printf ("rt_light_volume_local_add: all %d slots are used; clear first\n",
+		            QR_LIGHT_VOLUME_MAX_LOCAL);
+		return;
+	}
+	if (slot < 0)
+	{
+		Con_Printf ("rt_light_volume_local_add: invalid origin\n");
+		return;
+	}
+
+	const rt_light_volume_local_t *volume = RT_LightVolumeLocalGet (slot);
+	Con_Printf ("rt_light_volume_local: slot %d at %.1f %.1f %.1f, half_extents %.1f %.1f %.1f\n",
+	            slot,
+	            volume->origin[0], volume->origin[1], volume->origin[2],
+	            volume->half_extents[0], volume->half_extents[1], volume->half_extents[2]);
+}
+
+static void RT_LightVolumeLocalClear_f (void)
+{
+	RT_LightVolumeLocalReset ();
+	Con_Printf ("rt_light_volume_local: cleared\n");
+}
+
+static void RT_LightVolumeLocalList_f (void)
+{
+	const int count = RT_LightVolumeLocalCount ();
+	if (count == 0)
+	{
+		Con_Printf ("rt_light_volume_local: no volumes\n");
+		return;
+	}
+
+	for (int i = 0; i < count; i++)
+	{
+		const rt_light_volume_local_t *volume = RT_LightVolumeLocalGet (i);
+		Con_Printf ("  %d: %.1f %.1f %.1f half_extents %.1f %.1f %.1f (bounds %.1f)\n", i,
+		            volume->origin[0], volume->origin[1], volume->origin[2],
+		            volume->half_extents[0], volume->half_extents[1], volume->half_extents[2],
+		            volume->bounds);
+	}
+}
 
 /*
 ================
@@ -1918,59 +2436,105 @@ RT_StatsPrintPanels -- state line printed by rt_stats after a change or a query
 */
 static void RT_StatsPrintPanels (const char *prefix)
 {
-	char on[8];
-	int  i, n = 0;
+	const int tab = RT_StatsActiveTab ();
 
-	for (i = RT_STATS_RAYS; i <= RT_STATS_WORLD; i++)
-		if (RT_StatsPanel (i))
-			on[n++] = (char)('0' + i);
-	on[n] = 0;
-
-	Con_Printf ("%s showing %s   (1 = ray counters, 2 = + GPU pass timings, 3 = + CPU profile, 4 = + the world report, 0 = off)\n",
-	            prefix, n ? on : "nothing");
+	Con_Printf ("%s %s (tab %d/%d: %s; Ctrl+Shift+Left/Right or 1..%d while open)\n",
+	            prefix, RT_StatsEnabled () ? "on" : "off", tab + 1, (int)RT_STATS_TAB_COUNT,
+	            RT_StatsTabName (tab), (int)RT_STATS_TAB_COUNT);
 }
 
 /*
 ================
-RT_Stats_f -- rt_stats 1, 2 or 3
+RT_Stats_f -- unified stats overlay toggle & tab selector
 
-The argument is the level of the readout, and each level stands for the panels
-of the ones below it: 1 is the ray counters, 2 adds the GPU pass timings and 3
-adds the CPU frame profile, which is all of it; 0 hides the readout. Without an
-argument the panels in force are printed, and anything else prints the usage.
+"rt_stats" without arguments toggles the overlay. Numeric arguments (1..4) and
+"on" keep existing scripts working by enabling the full profiler overlay; "0"
+and "off" hide it. "next", "prev" and "tab 1..6" switch the active view tab.
 ================
 */
+static qboolean RT_StatsApplyStepOrTabArg (const char *arg)
+{
+	const int argc = Cmd_Argc ();
+	if (argc == 2 && q_strcasecmp (arg, "next") == 0)
+		Cvar_SetValueQuick (&rt_stats_tab, (float)((RT_StatsActiveTab () + 1) % RT_STATS_TAB_COUNT));
+	else if (argc == 2 && q_strcasecmp (arg, "prev") == 0)
+		Cvar_SetValueQuick (&rt_stats_tab, (float)((RT_StatsActiveTab () + RT_STATS_TAB_COUNT - 1) % RT_STATS_TAB_COUNT));
+	else if (argc == 3 && q_strcasecmp (arg, "tab") == 0)
+		Cvar_SetValueQuick (&rt_stats_tab, (float)(CLAMP (1, atoi (Cmd_Argv (2)), RT_STATS_TAB_COUNT) - 1));
+	else
+		return false;
+
+	if (!RT_StatsEnabled ())
+		Cvar_SetValueQuick (&rt_stats_panels, 15.0f);
+	RT_StatsPrintPanels ("rt_stats is");
+	return true;
+}
+
 static void RT_Stats_f (void)
 {
-	const char *arg;
-	int         level;
-
 	if (Cmd_Argc () < 2)
 	{
+		Cvar_SetValueQuick (&rt_stats_panels, RT_StatsEnabled () ? 0.0f : 15.0f);
 		RT_StatsPrintPanels ("rt_stats is");
 		return;
 	}
 
-	arg = Cmd_Argv (1);
-
-	if (Cmd_Argc () > 2 || arg[0] == 0 || arg[1] != 0 || arg[0] < '0' || arg[0] > '0' + RT_STATS_WORLD)
+	const char *arg = Cmd_Argv (1);
+	if (Cmd_Argc () == 2 && (q_strcasecmp (arg, "0") == 0 || q_strcasecmp (arg, "off") == 0))
 	{
-		Con_Printf ("rt_stats: expected one level 0 to %d: 1 = ray counters, 2 = + GPU pass timings, 3 = + CPU profile, 4 = + the world report, 0 = off\n",
-		            (int)RT_STATS_WORLD);
+		Cvar_SetValueQuick (&rt_stats_panels, 0.0f);
+		RT_StatsPrintPanels ("rt_stats is");
 		return;
 	}
 
-	level = arg[0] - '0';
+	static const char *const on_aliases[] = {"1", "2", "3", "4", "on"};
+	if (Cmd_Argc () == 2)
+	{
+		for (size_t i = 0; i < countof (on_aliases); i++)
+		{
+			if (q_strcasecmp (arg, on_aliases[i]) == 0)
+			{
+				Cvar_SetValueQuick (&rt_stats_panels, 15.0f);
+				RT_StatsPrintPanels ("rt_stats is");
+				return;
+			}
+		}
+	}
 
-	// a level is the panels up to it, so the bits below the level's own are set too
-	Cvar_SetValueQuick (&rt_stats_panels, (float)((1u << level) - 1u));
-	RT_StatsPrintPanels ("rt_stats is");
+	if (RT_StatsApplyStepOrTabArg (arg))
+		return;
+
+	Con_Printf ("rt_stats: usage: rt_stats [on|off|1..4|next|prev|tab 1..%d] (Ctrl+Shift+Left/Right or 1..%d while open)\n",
+	            (int)RT_STATS_TAB_COUNT, (int)RT_STATS_TAB_COUNT);
 }
 
 static void RT_TestWaterDrops_f (void)
 {
-	Cvar_SetValueQuick (&rt_waterdrops, 1.0f);
-	RT_TriggerWaterDrops (Cmd_Argc () >= 2 && q_strcasecmp (Cmd_Argv (1), "slime") == 0);
+	const qboolean is_slime = (Cmd_Argc () >= 2 && q_strcasecmp (Cmd_Argv (1), "slime") == 0);
+	Cvar_SetValueQuick (is_slime ? &rt_aciddrops : &rt_waterdrops, 1.0f);
+	RT_TriggerWaterDrops (is_slime);
+}
+
+static void RT_TestBloodDrops_f (void)
+{
+	const int count = (Cmd_Argc () >= 2) ? CLAMP (1, atoi (Cmd_Argv (1)), QR_MAX_SCREEN_LIQUID_DROPS) : 1;
+	Cvar_SetValueQuick (&rt_blooddrops, 1.0f);
+	RT_SplashBloodDrops (count, count == 1 ? 0.65f : 1.0f);
+}
+
+static void RT_TestAcidDrops_f (void)
+{
+	Cvar_SetValueQuick (&rt_aciddrops, 1.0f);
+	if (Cmd_Argc () >= 2 && q_strcasecmp (Cmd_Argv (1), "emerge") == 0)
+	{
+		RT_TriggerWaterDrops (true);
+		return;
+	}
+	const qboolean explicit_hit = (Cmd_Argc () >= 2 && q_strcasecmp (Cmd_Argv (1), "hit") == 0);
+	const int      count = (Cmd_Argc () >= 2 && !explicit_hit)
+	                           ? CLAMP (1, atoi (Cmd_Argv (1)), QR_MAX_SCREEN_LIQUID_DROPS)
+	                           : 1;
+	RT_SplashAcidDrops (count);
 }
 
 /*
@@ -2000,6 +2564,120 @@ static SDL_mutex         *rt_stats_dump_mutex;
 static rt_stats_dump_job_t rt_stats_dump_job;
 static qboolean           rt_stats_dump_busy;
 
+static void RT_StatsDumpCacheRays (FILE *f, const rt_stats_snapshot_t *snap)
+{
+	static const char *const names[3] = {"cache hit", "cache miss", "cache active"};
+	char                     line[96];
+
+	for (int i = 0; i < 3; i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.rays", names[i],
+		            snap->gpu.raysPerCategory[6 + i]);
+		fputs (line, f);
+	}
+}
+
+static void RT_StatsDumpGpuCounts (FILE *f, const rt_stats_snapshot_t *snap)
+{
+	static const char *const ray_names[5] = {"primary", "refl refr", "indirect", "shadow dir", "shadow ind"};
+	const uint32_t           other_calls =
+		snap->gpu.apiCalls - snap->gpu.apiCallsGeometry - snap->gpu.apiCallsRasterized - snap->gpu.apiCallsLights;
+	const struct
+	{
+		const char *label;
+		uint32_t    value;
+	} calls[5] = {
+		{"rg entry points", snap->gpu.apiCalls},
+		{"geometry", snap->gpu.apiCallsGeometry},
+		{"raster", snap->gpu.apiCallsRasterized},
+		{"lights", snap->gpu.apiCallsLights},
+		{"other", other_calls},
+	};
+	char line[96];
+
+	q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.rays", "total", snap->gpu.raysTotal);
+	fputs (line, f);
+	for (int i = 0; i < 5; i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.rays", ray_names[i], snap->gpu.raysPerCategory[i]);
+		fputs (line, f);
+	}
+	RT_StatsDumpCacheRays (f, snap);
+	for (size_t i = 0; i < countof (calls); i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.calls", calls[i].label, calls[i].value);
+		fputs (line, f);
+	}
+}
+
+static void RT_StatsDumpIdTech8 (FILE *f, const rt_stats_snapshot_t *snap)
+{
+	if (!snap->haveIdTech8Timings)
+		return;
+
+	const QrIdTech8GpuTimings *t = &snap->idTech8Timings;
+	char line[128];
+
+	q_snprintf (line, sizeof (line), "%-11s %-17s %u\n", "gpu.idtech8", "async compute", t->asyncComputeActive);
+	fputs (line, f);
+	q_snprintf (line, sizeof (line), "%-11s %-17s %.2f\n", "gpu.idtech8", "fb vram mib",
+	            (double)t->framebufferAllocatedBytes / (1024.0 * 1024.0));
+	fputs (line, f);
+	if (!t->valid)
+		return;
+
+	const struct
+	{
+		const char *label;
+		float       ms;
+	} entries[] = {
+		{ "light grid", t->lightGridMs },
+		{ "lv trace", t->lightVolumeTraceMs },
+		{ "lv shade", t->lightVolumeShadeMs },
+		{ "lv integrate", t->lightVolumeIntegrateMs },
+		{ "wrc warmup", t->wrcWarmupMs },
+		{ "final gather", t->finalGatherMs },
+		{ "gi denoise", t->giDenoiseMs },
+		{ "gi upscale", t->giUpscaleMs },
+		{ "spec hiz", t->indSpecHiZMs },
+		{ "spec trace", t->indSpecTraceMs },
+		{ "spec upscale", t->indSpecUpscaleMs },
+		{ "ssdo trace", t->ssdoTraceMs },
+		{ "ssdo denoise", t->ssdoDenoiseMs },
+		{ "froxels", t->froxelsMs },
+		{ "direct restir", t->directRestirMs },
+		{ "compose", t->streamlinedComposeMs },
+	};
+	for (size_t i = 0; i < countof (entries); i++)
+	{
+		q_snprintf (line, sizeof (line), "%-11s %-17s %.3f\n", "gpu.idtech8", entries[i].label, entries[i].ms);
+		fputs (line, f);
+	}
+
+	if (snap->haveComposePostTimings && snap->composePostTimings.valid)
+	{
+		const QrComposePostGpuTimings *cp = &snap->composePostTimings;
+		const struct
+		{
+			const char *label;
+			float       ms;
+		} cp_entries[] = {
+			{ "compose temporal", cp->composeTemporalMs },
+			{ "compose atrous", cp->composeAtrousMs },
+			{ "compose overlay", cp->composeOverlayMs },
+			{ "compose optical", cp->composeOpticalMs },
+			{ "compose flare", cp->composeFlareMs },
+			{ "post finish", cp->postFinishMs },
+			{ "post copy", cp->postCopyMs },
+		};
+		for (size_t i = 0; i < countof (cp_entries); i++)
+		{
+			q_snprintf (line, sizeof (line), "%-11s %-17s %.3f\n", "gpu.subpass", cp_entries[i].label, cp_entries[i].ms);
+			fputs (line, f);
+		}
+	}
+}
+
 static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 {
 	const rt_stats_snapshot_t *snap = &job->snap;
@@ -2017,18 +2695,8 @@ static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 		else
 			fprintf (f, "%-11s %-17s %s\n", "gpu.pass", "timings", "unavailable, the GPU timer queries did not run");
 
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "total", snap->gpu.raysTotal);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "primary", snap->gpu.raysPerCategory[0]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "refl refr", snap->gpu.raysPerCategory[1]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "indirect", snap->gpu.raysPerCategory[2]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "shadow dir", snap->gpu.raysPerCategory[3]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.rays", "shadow ind", snap->gpu.raysPerCategory[4]);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "rg entry points", snap->gpu.apiCalls);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "geometry", snap->gpu.apiCallsGeometry);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "raster", snap->gpu.apiCallsRasterized);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "lights", snap->gpu.apiCallsLights);
-		fprintf (f, "%-11s %-17s %u\n", "gpu.calls", "other",
-			snap->gpu.apiCalls - snap->gpu.apiCallsGeometry - snap->gpu.apiCallsRasterized - snap->gpu.apiCallsLights);
+		RT_StatsDumpIdTech8 (f, snap);
+		RT_StatsDumpGpuCounts (f, snap);
 	}
 	else
 	{
@@ -2040,21 +2708,12 @@ static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 	if (snap->haveWorld)
 	{
 		fprintf (f, "%-11s %-17s %d\n", "world", "clusters", snap->world.clusters);
-		fprintf (f, "%-11s %-17s %d\n", "world", "without row", snap->world.clustersWithoutRow);
-		fprintf (f, "%-11s %-17s %d\n", "world", "pvs row bytes", snap->world.rowBytes);
-		fprintf (f, "%-11s %-17s %d\n", "world", "visdata bytes", snap->world.visdataBytes);
 		fprintf (f, "%-11s %-17s %d\n", "world", "sun tracing", snap->world.skyTracing);
 		fprintf (f, "%-11s %-17s %d\n", "world", "sky holding", snap->world.skyHolding);
 		fprintf (f, "%-11s %-17s %dx%dx%d\n", "world", "volume dims", snap->world.volumeDims[0],
 			snap->world.volumeDims[1], snap->world.volumeDims[2]);
 		fprintf (f, "%-11s %-17s %d\n", "world", "volume texels", snap->world.volumeTexels);
 		fprintf (f, "%-11s %-17s %d\n", "world", "volume empty", snap->world.volumeEmpty);
-		fprintf (f, "%-11s %-17s %d\n", "world", "lights", snap->world.lightsRegistered);
-		fprintf (f, "%-11s %-17s %d\n", "world", "lights dropped", snap->world.lightsDropped);
-		fprintf (f, "%-11s %-17s %d\n", "world", "slots granted", snap->world.slotsGranted);
-		fprintf (f, "%-11s %-17s %d\n", "world", "slots denied", snap->world.slotsDenied);
-		fprintf (f, "%-11s %-17s %d / %d / %d\n", "world", "demand", snap->world.demandMax,
-			snap->world.demandMedian, snap->world.demandP95);
 	}
 	else
 	{
@@ -2083,21 +2742,6 @@ static void RT_StatsDumpWrite (FILE *f, const rt_stats_dump_job_t *job)
 			for (i = 0; i < QR_CPU_PASS_COUNT; i++)
 				fprintf (f, "%-11s %-17s avg_ms=%.3f max_ms=%.3f\n", "cpu.draw", qrGetCpuPassName (i),
 				         snap->profile.rendererAverageMs[i], snap->profile.rendererMaxMs[i]);
-
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "cache hits", snap->profile.clusterCacheHits);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "cache misses", snap->profile.clusterCacheMisses);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "miss set", snap->profile.clusterMissSet);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "miss move", snap->profile.clusterMissMove);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "miss other", snap->profile.clusterMissOther);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "grants", snap->profile.clusterGrants);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "denied", snap->profile.clusterDenied);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "gated", snap->profile.clusterGated);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "lights", snap->profile.clusterLights);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "lights add", snap->profile.clusterAttempts);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "lights drop", snap->profile.clusterDropped);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "pub skips", snap->profile.clusterPublicationSkips);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "pub copies", snap->profile.clusterPublicationCopies);
-		fprintf (f, "%-11s %-17s %i\n", "cpu.cluster", "pub mask", snap->profile.clusterPublicationMask);
 	}
 	else
 	{
@@ -2187,8 +2831,8 @@ static void RT_StatsDump_f (void)
 
 	Con_Printf ("rt_stats_dump: appending the frame to %s\n", rt_stats_dump_job.path);
 
-	if (!RT_StatsPanel (RT_STATS_RAYS))
-		Con_Printf ("rt_stats_dump: the ray counters are counted when rt_stats 1 or higher is on\n");
+	if (!(RT_StatsEnabled () && RT_StatsActiveTab () == RT_STATS_TAB_RAYS_WORLD) && !RT_StatsRecording ())
+		Con_Printf ("rt_stats_dump: ray atomics are collected on the Rays/World tab or during rt_stats_dump_start\n");
 }
 
 
@@ -2242,6 +2886,21 @@ static void RT_StatsRecordField (FILE *f, int *first)
 	*first = 0;
 }
 
+static void RT_StatsRecordCacheRays (FILE *f, const rt_stats_snapshot_t *snap, int *first)
+{
+	char buf[32];
+
+	for (int idx = 6; idx <= 8; idx++)
+	{
+		RT_StatsRecordField (f, first);
+		if (snap->haveGpu)
+		{
+			q_snprintf (buf, sizeof (buf), "%u", snap->gpu.raysPerCategory[idx]);
+			fputs (buf, f);
+		}
+	}
+}
+
 static void RT_StatsRecordWrite (FILE *f, const rt_stats_record_job_t *job)
 {
 	char name[64];
@@ -2271,16 +2930,13 @@ static void RT_StatsRecordWrite (FILE *f, const rt_stats_record_job_t *job)
 		fprintf (f, ",cpu.draw.%s_avg_ms,cpu.draw.%s_max_ms", name, name);
 	}
 
-	fputs (",clust_cache_hits,clust_cache_misses,clust_miss_set,clust_miss_move,clust_miss_other,"
-	       "clust_grants,clust_denied,clust_gated,clust_lights,clust_attempts,clust_dropped,"
-	       "clust_dirty_max,clust_move_footprint,clust_pub_mask,clust_pub_skips,clust_pub_copies",
-	       f);
 	fputs (",rays_total,rays_primary,rays_refl_refr,rays_indirect,rays_shadow_dir,rays_shadow_ind,calls,calls_geometry,calls_raster,calls_lights,calls_other,rays_particle,"
 	       "particles_classic,particles_fte,particles_vertices,particles_smoke,particles_dropped,"
 	       "fte_convert_bytes,particle_upload_bytes,particles_cache_hits,particles_cache_misses,"
 	       "particles_cache_avg_ns,raster_upload_bytes,raster_upload_dropped_batches,"
 	       "cpu.window_id,cpu.window_frames,cpu.renderer_samples,particles_emit_culled,particles_emit_faded,"
-	       "particles_volume_samples,particles_volume_mismatch,particles_volume_lost,particles_volume_extra\n", f);
+	       "particles_volume_samples,particles_volume_mismatch,particles_volume_lost,particles_volume_extra,"
+	       "rays_cache_hit,rays_cache_miss,rays_cache_active\n", f);
 
 	for (i = 0; i < job->count; i++)
 	{
@@ -2344,39 +3000,6 @@ static void RT_StatsRecordWrite (FILE *f, const rt_stats_record_job_t *job)
 			if (snap->haveProfile && rep->rendererSamples > 0)
 				fprintf (f, "%.3f", rep->rendererMaxMs[j]);
 		}
-
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterCacheHits);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterCacheMisses);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterMissSet);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterMissMove);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterMissOther);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterGrants);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterDenied);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterGated);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterLights);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterAttempts);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterDropped);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterDirty);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterMoveFootprint);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterPublicationMask);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterPublicationSkips);
-		RT_StatsRecordField (f, &first);
-		if (snap->haveProfile) fprintf (f, "%i", rep->clusterPublicationCopies);
 
 		RT_StatsRecordField (f, &first);
 		if (snap->haveGpu) fprintf (f, "%u", snap->gpu.raysTotal);
@@ -2451,6 +3074,7 @@ static void RT_StatsRecordWrite (FILE *f, const rt_stats_record_job_t *job)
 		if (snap->haveProfile) fprintf (f, "%llu", (unsigned long long)rep->volumeVerifyLost);
 		RT_StatsRecordField (f, &first);
 		if (snap->haveProfile) fprintf (f, "%llu", (unsigned long long)rep->volumeVerifyExtra);
+		RT_StatsRecordCacheRays (f, snap, &first);
 
 		fputc ('\n', f);
 	}
@@ -2654,7 +3278,7 @@ void RT_LightReportDump_f (void)
 		stamp[0] = 0;
 
 	fprintf (f, "# rt_light_report_dump %s\n", stamp);
-	RT_ClusterLightDumpHeader (f);
+	RT_LightReportDumpHeader (f);
 
 	// Mirror every report line into the file in addition to the console.
 	rt_light_report_file = f;
@@ -2803,9 +3427,14 @@ static const char *VID_VsyncModeName (int mode)
 	}
 }
 
+static qboolean IsFrameGenEffectivelyActive (void);
+
 static QrPresentMode VID_PresentMode (void)
 {
-	switch ((int)vid_vsync.value)
+	const int mode = RT_ResolveVsyncModeForFrameGen (
+		(int)vid_vsync.value, VID_VSYNC_ON, IsFrameGenEffectivelyActive () ? 1 : 0);
+
+	switch (mode)
 	{
 	case VID_VSYNC_ADAPTIVE:  return QR_PRESENT_MODE_ADAPTIVE;
 	case VID_VSYNC_ON:        return QR_PRESENT_MODE_VSYNC;
@@ -2816,6 +3445,17 @@ static QrPresentMode VID_PresentMode (void)
 
 static void VID_Vsync_f (cvar_t *var)
 {
+	if (!RT_CanChangeVsyncMode (IsFrameGenEffectivelyActive () ? 1 : 0))
+	{
+		if ((int)var->value != VID_VSYNC_ON)
+		{
+			Cvar_SetValueQuick (var, (float)VID_VSYNC_ON);
+			return;
+		}
+		Con_Printf ("Video: vsync is required while frame generation is active\n");
+		return;
+	}
+
 	const int mode = (int)CLAMP (VID_VSYNC_ADAPTIVE, var->value, VID_VSYNC_OFF);
 
 	if ((int)var->value != mode)
@@ -2825,6 +3465,16 @@ static void VID_Vsync_f (cvar_t *var)
 		Con_Printf ("Video: vsync is off (immediate; tearing may occur)\n");
 	else
 		Con_Printf ("Video: vsync mode is %s\n", VID_VsyncModeName ((int)var->value));
+}
+
+static void VID_FrameGen_f (cvar_t *var)
+{
+	(void)var;
+	if (!RT_CanChangeVsyncMode (IsFrameGenEffectivelyActive () ? 1 : 0) &&
+	    (int)vid_vsync.value != VID_VSYNC_ON)
+	{
+		Cvar_SetValueQuick (&vid_vsync, (float)VID_VSYNC_ON);
+	}
 }
 
 static void VID_CloudsQuality_f (cvar_t *var)
@@ -3037,9 +3687,32 @@ static void VID_Test (void)
 VID_Unlock -- johnfitz
 ================
 */
+static void VID_MigrateLegacyExposureCvars (void)
+{
+	static qboolean legacy_exposure_migrated = false;
+
+	if (legacy_exposure_migrated)
+		return;
+
+	if (!qrIsLegacyExposureMeteringTuple (CVAR_TO_FLOAT (rt_exposure_low_percentile),
+	                                       CVAR_TO_FLOAT (rt_exposure_high_percentile),
+	                                       CVAR_TO_FLOAT (rt_exposure_min_luminance),
+	                                       CVAR_TO_FLOAT (rt_exposure_max_luminance)))
+	{
+		return;
+	}
+
+	legacy_exposure_migrated = true;
+	Cvar_SetValueQuick (&rt_exposure_low_percentile, QR_DEFAULT_EXPOSURE_LOW_PERCENTILE);
+	Cvar_SetValueQuick (&rt_exposure_high_percentile, QR_DEFAULT_EXPOSURE_HIGH_PERCENTILE);
+	Cvar_SetValueQuick (&rt_exposure_min_luminance, QR_DEFAULT_EXPOSURE_MIN_LUMINANCE);
+	Cvar_SetValueQuick (&rt_exposure_max_luminance, QR_DEFAULT_EXPOSURE_MAX_LUMINANCE);
+}
+
 static void VID_Unlock (void)
 {
 	vid_locked = false;
+	VID_MigrateLegacyExposureCvars ();
 	VID_SyncCvars ();
 }
 
@@ -3300,53 +3973,6 @@ void RT_GetAcidColor (float color[3])
 }
 
 #define RAD2DEG(a) ((a) / M_PI_DIV_180)
-
-static atomic_uint32_t rt_sun_edit_pending;
-static float           rt_sun_edit_pitch;
-static float           rt_sun_edit_yaw;
-
-// The crosshair is the view vector of the frame, bob and weapon kick included,
-// and the sun goes exactly where it points. The light, the god rays and the sky
-// read rt_sky_sun_pitch/rt_sky_sun_yaw through AngleVectors and take -forward as the
-// direction toward the sun, so the sun's sine of pitch is the view vector's own
-// z -- which is already -sin of the view pitch -- and its yaw is the view yaw
-// turned around.
-void RT_UpdateSunEditor (void)
-{
-	float pitch, yaw;
-
-	if (!CVAR_TO_BOOL (rt_sky_sun_edit) || !CVAR_TO_BOOL (rt_physical_sun))
-		return;
-
-	if (key_dest != key_game || (QR_Editor_Active () && !QR_Editor_Flying ()))
-		return;
-
-	pitch = (float)RAD2DEG (asin (CLAMP (-1.0f, vpn[2], 1.0f)));
-	yaw = anglemod ((float)RAD2DEG (atan2 (vpn[1], vpn[0])) + 180.0f);
-	if (yaw > 180.0f)
-		yaw -= 360.0f;
-
-	// Runs inside R_SetupViewBeforeMark on a render worker thread: publish the
-	// computed angles for main-thread cvar commit in RT_ApplyPendingSunEditor.
-	rt_sun_edit_pitch = pitch;
-	rt_sun_edit_yaw = yaw;
-	Atomic_StoreUInt32 (&rt_sun_edit_pending, 1);
-}
-
-void RT_ApplyPendingSunEditor (void)
-{
-	if (Tasks_IsWorker ())
-		return;
-
-	if (!Atomic_ExchangeUInt32 (&rt_sun_edit_pending, 0))
-		return;
-
-	if (!CVAR_TO_BOOL (rt_sky_sun_edit) || !CVAR_TO_BOOL (rt_physical_sun))
-		return;
-
-	Cvar_SetValueQuick (&rt_sky_sun_pitch, rt_sun_edit_pitch);
-	Cvar_SetValueQuick (&rt_sky_sun_yaw, rt_sun_edit_yaw);
-}
 
 void RT_GetSkyCloudsColor (float color[3])
 {
@@ -3677,20 +4303,42 @@ static void GL_InitInstance (void)
 	RT_MAT_Init ();
 	RT_LIGHT_Init ();
 
-	QR_Editor_Init (); // qr light editor console commands
 	PhotoCam_Init ();
+	if (COM_CheckParm ("-developer"))
+		Observer_Init ();
 
-	QR_GUI_Init (VID_GetWindow (), (void *)(intptr_t) vulkan_globals.instance, NULL, 0);
+	{
+		int   font_handle = -1;
+		int   font_size = COM_OpenFile ("gfx/Roboto-Regular.ttf", &font_handle, NULL);
+		void *font_data = NULL;
+
+		if (font_handle != -1)
+		{
+			if (font_size > 0)
+			{
+				font_data = malloc ((size_t)font_size);
+				if (font_data)
+					Sys_FileRead (font_handle, font_data, font_size);
+			}
+			COM_CloseFile (font_handle);
+		}
+
+		QR_GUI_Init (VID_GetWindow (), (void *)(intptr_t) vulkan_globals.instance, font_data, font_data ? font_size : 0);
+	}
 
 	Cmd_AddCommand ("rt_pfnreloadshaders", RT_ReloadShaders);
 	Cmd_AddCommand ("rt_light_report", RT_LightReport_f);
+	Cmd_AddCommand ("rt_light_grid_report", RT_LightGridReport_f);
+	Cmd_AddCommand ("rt_light_volume_local_add", RT_LightVolumeLocalAdd_f);
+	Cmd_AddCommand ("rt_light_volume_local_clear", RT_LightVolumeLocalClear_f);
+	Cmd_AddCommand ("rt_light_volume_local_list", RT_LightVolumeLocalList_f);
 	Cmd_AddCommand ("rt_light_report_dump", RT_LightReportDump_f);
-	Cmd_AddCommand ("rt_cluster_lists", RT_ClusterLists_f);
 	Cmd_AddCommand ("rt_dtal_rebuild", RT_DtalRebuild_f);
-	Cmd_AddCommand ("dlightspot", RT_DlightSpot_f);
 	Cmd_AddCommand ("fog", RT_Fog_Cmd);
 	Cmd_AddCommand ("rt_stats", RT_Stats_f);
 	Cmd_AddCommand ("rt_test_waterdrops", RT_TestWaterDrops_f);
+	Cmd_AddCommand ("rt_test_blooddrops", RT_TestBloodDrops_f);
+	Cmd_AddCommand ("rt_test_aciddrops", RT_TestAcidDrops_f);
 	Cmd_AddCommand ("rt_stats_dump", RT_StatsDump_f);
 	Cmd_AddCommand ("rt_stats_dump_start", RT_StatsDumpStart_f);
 	Cmd_AddCommand ("rt_stats_dump_end", RT_StatsDumpEnd_f);
@@ -3706,6 +4354,20 @@ static void GL_InitInstance (void)
 		vulkan_globals.secondary_cb_contexts[i].batch_verts = Mem_Alloc (sizeof (QrVertex) * MAX_BATCH_VERTS);
 		vulkan_globals.secondary_cb_contexts[i].batch_verts_count = 0;
 		vulkan_globals.secondary_cb_contexts[i].batch_indices_count = 0;
+	}
+
+	int num_workers = Tasks_NumWorkers ();
+	if (num_workers < 1)
+		num_workers = 1;
+	if (num_workers > MAX_TASK_WORKERS)
+		num_workers = MAX_TASK_WORKERS;
+	vulkan_globals.num_worker_cb_contexts = num_workers;
+	for (int i = 0; i < num_workers; i++)
+	{
+		vulkan_globals.worker_cb_contexts[i].batch_indices = Mem_Alloc (sizeof (uint32_t) * MAX_BATCH_INDICES);
+		vulkan_globals.worker_cb_contexts[i].batch_verts = Mem_Alloc (sizeof (QrVertex) * MAX_BATCH_VERTS);
+		vulkan_globals.worker_cb_contexts[i].batch_verts_count = 0;
+		vulkan_globals.worker_cb_contexts[i].batch_indices_count = 0;
 	}
 }
 
@@ -3732,8 +4394,13 @@ static QrResult VID_StartFrameWithFallback (QrStartFrameInfo *info)
 GL_BeginRenderingTask
 =================
 */
-void GL_BeginRenderingTask (void *unused)
+void GL_BeginRenderingTask (void *data)
 {
+	if (data != NULL && vulkan_globals.instance != QR_NULL_HANDLE)
+	{
+		qrSetHdrDisplay (vulkan_globals.instance, (const QrHdrDisplayInfo *)data);
+	}
+
 	QrStartFrameInfo info = {
 		.presentMode = VID_PresentMode (),
 		.maxFrameLatency = (uint32_t)CLAMP (0, (int)vid_maxframelatency.value, 1),
@@ -3758,6 +4425,16 @@ void GL_BeginRenderingTask (void *unused)
 	{
 		cb_context_t *cbx = &vulkan_globals.secondary_cb_contexts[cbx_index];
 		cbx->current_canvas = CANVAS_INVALID;
+
+		GL_SetCanvas (cbx, CANVAS_NONE);
+	}
+
+	for (int worker_index = 0; worker_index < vulkan_globals.num_worker_cb_contexts; ++worker_index)
+	{
+		cb_context_t *cbx = &vulkan_globals.worker_cb_contexts[worker_index];
+		cbx->current_canvas = CANVAS_INVALID;
+		cbx->batch_verts_count = 0;
+		cbx->batch_indices_count = 0;
 
 		GL_SetCanvas (cbx, CANVAS_NONE);
 	}
@@ -3805,6 +4482,8 @@ GL_BeginRendering
 */
 qboolean GL_BeginRendering (task_handle_t *begin_rendering_task, int *x, int *y, int *width, int *height)
 {
+	VID_MigrateLegacyExposureCvars ();
+
 	if (vid.restart_next_frame)
 	{
 		VID_Restart (false);
@@ -3815,7 +4494,14 @@ qboolean GL_BeginRendering (task_handle_t *begin_rendering_task, int *x, int *y,
 	*width = vid.width;
 	*height = vid.height;
 
-	*begin_rendering_task = Task_AllocateAndAssignFunc (GL_BeginRenderingTask, NULL, 0);
+	QrHdrDisplayInfo hdr_info = {
+		.mode = (QrHdrDisplayMode)CLAMP (0, CVAR_TO_INT32 (rt_hdr_mode), (int)QR_HDR_DISPLAY_MODE_AUTO),
+		.peakBrightnessNits = CVAR_TO_FLOAT (rt_hdr_peak_nits),
+		.paperWhiteNits = CVAR_TO_FLOAT (rt_hdr_paper_white),
+	};
+	COMPILE_TIME_ASSERT (hdr_display_payload_fits, sizeof (hdr_info) <= 32);
+
+	*begin_rendering_task = Task_AllocateAndAssignFunc (GL_BeginRenderingTask, &hdr_info, sizeof (hdr_info));
 
 	return true;
 }
@@ -3833,6 +4519,67 @@ static QrRenderSharpenTechnique GetSharpenTechniqueFromCvar ()
 	default:
 		return QR_RENDER_SHARPEN_TECHNIQUE_NONE;
 	}
+}
+
+static qboolean IsFsr4UpscalerRuntimeAvailable (void)
+{
+#ifndef _WIN32
+	return false;
+#else
+	return vulkan_globals.instance != NULL &&
+	       qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4) != 0;
+#endif
+}
+
+#ifdef _WIN32
+static qboolean IsFrameGenModeRuntimeAvailable (int mode)
+{
+	if (mode == QR_FRAME_GENERATION_MODE_OFF)
+		return true;
+	if (!vulkan_globals.instance ||
+	    (mode != QR_FRAME_GENERATION_MODE_FSR4 && mode != QR_FRAME_GENERATION_MODE_FSR3))
+		return false;
+	return qrIsFrameGenerationAvailable (vulkan_globals.instance, (QrFrameGenerationMode)mode) != 0;
+}
+#endif
+
+static qboolean IsFrameGenEffectivelyActive (void)
+{
+#ifndef _WIN32
+	return false;
+#else
+	const int mode = CVAR_TO_INT32 (rt_framegen);
+	return mode != QR_FRAME_GENERATION_MODE_OFF && IsFrameGenModeRuntimeAvailable (mode);
+#endif
+}
+
+static qboolean ApplyFsr4UpscaleCvar (QrDrawFrameRenderResolutionParams *pDst)
+{
+#ifndef _WIN32
+	(void)pDst;
+	return false;
+#else
+	static const QrRenderResolutionMode kModes[6] = {
+		QR_RENDER_RESOLUTION_MODE_NATIVE_AA,
+		QR_RENDER_RESOLUTION_MODE_QUALITY,
+		QR_RENDER_RESOLUTION_MODE_BALANCED,
+		QR_RENDER_RESOLUTION_MODE_PERFORMANCE,
+		QR_RENDER_RESOLUTION_MODE_ULTRA_PERFORMANCE,
+		QR_RENDER_RESOLUTION_MODE_CUSTOM,
+	};
+	int amdFsr4 = CVAR_TO_INT32 (rt_upscale_fsr4);
+	if (amdFsr4 < 1 || amdFsr4 > 6 || !IsFsr4UpscalerRuntimeAvailable ())
+		return false;
+	pDst->upscaleTechnique = QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4;
+	pDst->resolutionMode = kModes[amdFsr4 - 1];
+	return true;
+#endif
+}
+
+static qboolean IsFsrTechnique (QrRenderUpscaleTechnique technique)
+{
+	return technique == QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3 ||
+	       technique == QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4;
 }
 
 static void UpscaleCvarsToQray (QrDrawFrameRenderResolutionParams *pDst)
@@ -3904,8 +4651,10 @@ static void UpscaleCvarsToQray (QrDrawFrameRenderResolutionParams *pDst)
 		break;
 	}
 
-	// both disabled
-	if (nvDlss == 0 && amdFsr31 == 0)
+	const qboolean amdFsr4Set = ApplyFsr4UpscaleCvar (pDst);
+
+	// all disabled
+	if (nvDlss == 0 && amdFsr31 == 0 && !amdFsr4Set)
 	{
 		pDst->upscaleTechnique = QR_RENDER_UPSCALE_TECHNIQUE_NEAREST;
 		pDst->resolutionMode = QR_RENDER_RESOLUTION_MODE_CUSTOM;
@@ -3926,13 +4675,13 @@ static const char *GetUpscalerOptionName (int i, QrRenderUpscaleTechnique techni
 	case 0:
 		return "Off";
     case 1:
-		return (technique == QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3) ? "Native AA" : "Quality";
+		return IsFsrTechnique (technique) ? "Native AA" : "Quality";
 	case 2:
-		return (technique == QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3) ? "Quality" : "Balanced";
+		return IsFsrTechnique (technique) ? "Quality" : "Balanced";
 	case 3:
-		return (technique == QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3) ? "Balanced" : "Performance";
+		return IsFsrTechnique (technique) ? "Balanced" : "Performance";
 	case 4:
-		return (technique == QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3) ? "Performance" : "Ultra Performance";
+		return IsFsrTechnique (technique) ? "Performance" : "Ultra Performance";
 	case 5:
 		return "Ultra Performance";
 	default:
@@ -3980,8 +4729,9 @@ typedef struct gl_draw_frame_snapshot_s
 	QrPostEffectsColorGradingParams              post_color_grading;
 	QrPostEffectsDistortionParams                post_distortion;
 	QrPostEffectsMotionBlurParams                post_motion_blur;
-	QrPostEffectsWaterDropsParams                post_waterdrops;
+	QrPostEffectsScreenLiquidsParams             post_screen_liquids;
 	QrSmokeRenderMode                            smoke_render_mode;
+	QrFrameGenerationInfo                        frame_generation;
 } gl_draw_frame_snapshot_t;
 
 static QrFloat3D RT_ParseFloat3Cvar (const cvar_t *var, float fallback)
@@ -4020,6 +4770,19 @@ struct gl_end_rendering_context_s
 
 #define DEG2RAD(a) ((a)*M_PI_DIV_180)
 #define FROMCOLOR255(a) {((a)[0] / 255.0f), ((a)[1] / 255.0f), ((a)[2] / 255.0f)}
+
+static QrFrameGenerationInfo CaptureFrameGenerationInfo (void)
+{
+	QrFrameGenerationInfo fg = {0};
+#ifdef _WIN32
+	int mode = CVAR_TO_INT32 (rt_framegen);
+	if (mode < 0 || mode > 2)
+		mode = 0;
+	fg.mode = (QrFrameGenerationMode)mode;
+	fg.allowAsyncCompute = CVAR_TO_BOOL (rt_framegen_async) ? QR_TRUE : QR_FALSE;
+#endif
+	return fg;
+}
 
 static gl_draw_frame_snapshot_t *GL_CreateDrawFrameSnapshot (const QrDrawFrameInfo *info)
 {
@@ -4092,13 +4855,14 @@ static gl_draw_frame_snapshot_t *GL_CreateDrawFrameSnapshot (const QrDrawFrameIn
 	COPY_POST_EFFECT (pColorGrading, post_color_grading);
 	COPY_POST_EFFECT (pDistortion, post_distortion);
 	COPY_POST_EFFECT (pMotionBlur, post_motion_blur);
-	COPY_POST_EFFECT (pWaterDrops, post_waterdrops);
+	COPY_POST_EFFECT (pScreenLiquids, post_screen_liquids);
 
 #undef COPY_POST_EFFECT
 
 	snapshot->smoke_render_mode = (R_SmokeGetMode () == 1)
 		? QR_SMOKE_RENDER_MODE_LEGACY
 		: QR_SMOKE_RENDER_MODE_VOLUMETRIC;
+	snapshot->frame_generation = CaptureFrameGenerationInfo ();
 
 	return snapshot;
 }
@@ -4115,9 +4879,6 @@ extern qboolean rt_lavaeffects;
 extern float rt_ef_damage_pulse;
 extern float rt_ef_liquid_pulse;
 extern float rt_ef_pickup_pulse;
-extern float    rt_waterdrops_wetness;
-extern float    rt_waterdrops_elapsed;
-extern qboolean rt_waterdrops_is_slime;
 
 static void ResolutionToQray (QrDrawFrameRenderResolutionParams *dst, const QrExtent2D winsize)
 {
@@ -4478,18 +5239,62 @@ static QrPostEffectsMotionBlurParams GL_BuildMotionBlurParams (void)
 	};
 }
 
-static QrPostEffectsWaterDropsParams GL_BuildWaterDropsParams (void)
+static float GL_SrgbToLinear (float c)
 {
-	const float waterdrops_duration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_waterdrops_duration), 12.0f);
-	return (QrPostEffectsWaterDropsParams){
-		.isActive = CVAR_TO_BOOL (rt_waterdrops) && rt_waterdrops_wetness > 1e-4f,
-		.wetness = CLAMP (0.0f, rt_waterdrops_wetness, 1.0f),
-		.elapsed = rt_waterdrops_elapsed,
-		.intensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_waterdrops_intensity), 2.0f),
-		.density = CLAMP (0.25f, CVAR_TO_FLOAT (rt_waterdrops_density), 2.0f),
-		.flowSpeed = CLAMP (0.35f, 4.5f / waterdrops_duration, 2.5f),
-		.tint = rt_waterdrops_is_slime ? (QrFloat3D){{0.65f, 1.05f, 0.55f}} : (QrFloat3D){{1.0f, 1.0f, 1.0f}},
+	const float s = CLAMP (0.0f, c, 1.0f);
+	return (s <= 0.04045f) ? (s / 12.92f) : powf ((s + 0.055f) / 1.055f, 2.4f);
+}
+
+static QrFloat3D GL_GetLinearAcidTint (void)
+{
+	float acid_rgb[3];
+	RT_GetAcidColor (acid_rgb);
+	return (QrFloat3D){{
+		GL_SrgbToLinear (acid_rgb[0]),
+		GL_SrgbToLinear (acid_rgb[1]),
+		GL_SrgbToLinear (acid_rgb[2]),
+	}};
+}
+
+static QrPostEffectsScreenLiquidsParams GL_BuildScreenLiquidsParams (qboolean frozen)
+{
+	QrScreenLiquidsFlags flags = 0u;
+	if (frozen)
+		flags |= QR_SCREEN_LIQUIDS_FROZEN_BIT;
+	if (rt_lavaeffects || M_ForcedUnderwater ())
+		flags |= QR_SCREEN_LIQUIDS_IGNORE_CAMERA_MEDIA_BIT;
+
+	return (QrPostEffectsScreenLiquidsParams){
+		.waterEnabled = CVAR_TO_BOOL (rt_waterdrops) ? QR_TRUE : QR_FALSE,
+		.waterIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_waterdrops_intensity), 2.0f),
+		.waterDuration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_waterdrops_duration), 12.0f),
+		.waterDensity = CLAMP (0.25f, CVAR_TO_FLOAT (rt_waterdrops_density), 2.0f),
+		.waterTint = (QrFloat3D){{1.0f, 1.0f, 1.0f}},
+
+		.bloodEnabled = CVAR_TO_BOOL (rt_blooddrops) ? QR_TRUE : QR_FALSE,
+		.bloodIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_blooddrops_intensity), 2.0f),
+		.bloodDuration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_blooddrops_duration), 24.0f),
+		.bloodDensity = CLAMP (0.25f, CVAR_TO_FLOAT (rt_blooddrops_density), 2.0f),
+		.bloodTint = (QrFloat3D){{0.85f, 0.032f, 0.018f}},
+
+		.acidEnabled = CVAR_TO_BOOL (rt_aciddrops) ? QR_TRUE : QR_FALSE,
+		.acidIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_aciddrops_intensity), 2.0f),
+		.acidDuration = CLAMP (1.0f, CVAR_TO_FLOAT (rt_aciddrops_duration), 12.0f),
+		.acidHitDuration = CLAMP (0.25f, CVAR_TO_FLOAT (rt_aciddrops_hit_duration), 6.0f),
+		.acidDensity = CLAMP (0.25f, CVAR_TO_FLOAT (rt_aciddrops_density), 2.0f),
+		.acidTint = GL_GetLinearAcidTint (),
+
+		.flags = flags,
 	};
+}
+
+static const QrPostEffectsScreenLiquidsParams *GL_ResolveScreenLiquidsPostEffect (
+	QrPostEffectsScreenLiquidsParams *storage, qboolean frozen)
+{
+	if (cl.intermission)
+		return NULL;
+	*storage = GL_BuildScreenLiquidsParams (frozen);
+	return storage;
 }
 
 static void GL_ResolveColorTintEffect (QrPostEffectColorTint *tint_effect)
@@ -4551,17 +5356,48 @@ static float VID_EffectiveRayLength (void)
 	return q_max (10000.0f, diag * 2.5f);
 }
 
+static void RT_FillIdTech8Illumination (QrDrawFrameIlluminationParams *p)
+{
+	p->idTech8Configured = QR_TRUE;
+	p->lightGridEnabled = CVAR_TO_BOOL (rt_light_grid) ? 1u : 0u;
+	p->lightVolumeEnabled = CVAR_TO_BOOL (rt_light_volume) ? 1u : 0u;
+	p->lightVolumeWeight = CLAMP (0.0f, CVAR_TO_FLOAT (rt_light_volume_weight), 1.0f);
+	p->lightVolumeRays = (uint32_t)CLAMP (16.0f, CVAR_TO_FLOAT (rt_light_volume_rays), 64.0f);
+	RT_LightVolumeLocalFill (p);
+	p->radianceCacheEnabled = CVAR_TO_BOOL (rt_radiance_cache) ? 1u : 0u;
+	p->radianceCacheCellSize = CLAMP (1.0f, CVAR_TO_FLOAT (rt_radiance_cache_cell), 256.0f);
+	p->radianceCacheLodDistance = CLAMP (64.0f, CVAR_TO_FLOAT (rt_radiance_cache_lod), 65536.0f);
+	p->radianceCacheAge = CLAMP (0.0f, CVAR_TO_FLOAT (rt_radiance_cache_age), 600.0f);
+	p->radianceCacheSplitEnabled = CVAR_TO_BOOL (rt_radiance_cache_split) ? 1u : 0u;
+	p->restirGiEnabled = CVAR_TO_BOOL (rt_restir_gi) ? 1u : 0u;
+	p->finalGatherEnabled = CVAR_TO_BOOL (rt_final_gather) ? 1u : 0u;
+	p->finalGatherQuality = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_final_gather_quality), 1);
+	p->ssdoEnabled = CVAR_TO_BOOL (rt_ssdo) ? 1u : 0u;
+	p->ssdoStrength = CLAMP (0.0f, CVAR_TO_FLOAT (rt_ssdo_strength), 4.0f);
+	p->ssdoRadius = CLAMP (0.0f, CVAR_TO_FLOAT (rt_ssdo_radius), 128.0f);
+	p->asyncComputeEnabled = CVAR_TO_BOOL (rt_async_compute) ? 1u : 0u;
+	p->transparencyFroxelEnabled = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_transparency_froxel), 2);
+	p->transparencyFroxelQuality = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_transparency_froxel_quality), 2);
+	p->transparencyFroxelBlend = CLAMP (0.0f, CVAR_TO_FLOAT (rt_transparency_froxel_blend), 1.0f);
+}
+
+static uint32_t GL_ResolveStatsDebugDrawFlags (uint32_t base_flags)
+{
+	uint32_t flags = base_flags | QR_DEBUG_DRAW_Q2RTX_CORE_BIT;
+	if ((RT_StatsEnabled () && RT_StatsActiveTab () == RT_STATS_TAB_RAYS_WORLD) || RT_StatsRecording ())
+		flags |= QR_DEBUG_DRAW_STATS_BIT;
+	if (RT_StatsEnabled () || rt_bench_active)
+		flags |= QR_DEBUG_DRAW_PASS_STATS_BIT;
+	return flags;
+}
+
 static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 {
 	const QrExtent2D winsize = {.width = vid.width, .height = vid.height};
-	const qboolean editor_active = QR_Editor_Active ();
 
 	QrDrawFrameRenderResolutionParams resolution_params = {0};
 	ResolutionToQray (&resolution_params, winsize);
 	UpscaleCvarsToQray (&resolution_params);
-
-	const float q2_lightstats_value = CVAR_TO_FLOAT (rt_q2_lightstats);
-	const uint32_t q2_lightstats_mode = (q2_lightstats_value < 0.0f || q2_lightstats_value > 4.0f) ? 1u : (uint32_t)q2_lightstats_value;
 
 	// Single- vs double-sample NEE in the direct pass. The estimator divides by
 	// the count, so both values are unbiased; the range cannot go above 2 because
@@ -4585,7 +5421,6 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.specularSensitivityToChange = CVAR_TO_FLOAT (rt_sensit_spec),
 		.polygonalLightSpotlightFactor = 2.0f,
 		.q2DepthGradMode = CVAR_TO_UINT32 (rt_q2_depthgrad) != 0,
-		.q2LightStatsMode = q2_lightstats_mode,
 		.reflRefrEarlyOut = CVAR_TO_BOOL (rt_reflrefr_earlyout),
 		.neeLightSamples = nee_samples,
 		.restirEnabled = CVAR_TO_BOOL (rt_restir) ? 1u : 0u,
@@ -4604,6 +5439,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.fixedAlbedo = CVAR_TO_BOOL (rt_no_textures) ? 2.0f : 0.0f,
 		.lightUniqueIdIgnoreFirstPersonViewerShadows = NULL,
 	};
+	RT_FillIdTech8Illumination (&illum_params);
 
 	QrDrawFrameBloomParams bloom_params = {
 		.bloomIntensity = 0.0f,
@@ -4627,7 +5463,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.exposureHighPercentile = CVAR_TO_FLOAT (rt_exposure_high_percentile),
 		.minAdaptedLuminance = CVAR_TO_FLOAT (rt_exposure_min_luminance),
 		.maxAdaptedLuminance = CVAR_TO_FLOAT (rt_exposure_max_luminance),
-		.tonemapType = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_tonemap), 4),
+		.tonemapType = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_tonemap), (int32_t)QR_TONEMAP_MODE_MAX),
 	};
 
 	vec3_t water_color;
@@ -4652,7 +5488,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.indexOfRefractionWater = CVAR_TO_FLOAT (rt_refr_water),
 		.waterWaveSpeed = METRIC_TO_QUAKEUNIT (CVAR_TO_FLOAT (rt_water_speed)),
 		.waterWaveNormalStrength = CVAR_TO_FLOAT (rt_water_normstren),
-		.turbWarpStrength = editor_active ? 0.0f : CVAR_TO_FLOAT (rt_turb_warp),
+		.turbWarpStrength = CVAR_TO_FLOAT (rt_turb_warp),
 		.waterColor = RT_VEC3 (water_color),
 		.acidColor = RT_VEC3 (acid_color),
 		.waterWaveTextureDerivativesMultiplier = CVAR_TO_FLOAT (rt_water_normsharp),
@@ -4692,7 +5528,6 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	else
 	{
 		VectorCopy (skyflatcolor, sky_base_color);
-		VectorScale (sky_base_color, skyBrightness, sky_base_color);
 	}
 
 	if (materials_only)
@@ -4833,7 +5668,7 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	QrPostEffectsBloomParams bloom_effect = GL_BuildBloomPostParams ();
 
 	const qboolean show_near_dof =
-		!cl.intermission && !editor_active && CVAR_TO_BOOL (r_drawviewmodel) && cl.stats[STAT_HEALTH] > 0;
+		!cl.intermission && CVAR_TO_BOOL (r_drawviewmodel) && cl.stats[STAT_HEALTH] > 0;
 	QrPostEffectsNearDofParams near_dof_effect = GL_BuildNearDofParams (show_near_dof);
 
 	static QrPostEffectsSharpenParams sharpen_effect = {0};
@@ -4875,50 +5710,23 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	QrPostEffectsColorGradingParams color_grading_effect = GL_BuildColorGradingParams ();
 	QrPostEffectsDistortionParams distortion_effect = GL_BuildDistortionParams ();
 	QrPostEffectsMotionBlurParams motion_blur_effect = GL_BuildMotionBlurParams ();
-	QrPostEffectsWaterDropsParams waterdrops_effect = GL_BuildWaterDropsParams ();
+	QrPostEffectsScreenLiquidsParams screen_liquids_effect;
 
 	QrDrawFrameDebugParams debug_params = {
-		.drawFlags = CVAR_TO_UINT32 (rt_debugflags),
+		.drawFlags = GL_ResolveStatsDebugDrawFlags (CVAR_TO_UINT32 (rt_debugflags)),
 	};
-	debug_params.drawFlags |= QR_DEBUG_DRAW_Q2RTX_CORE_BIT;
-	if (RT_StatsPanel (RT_STATS_RAYS))
-	{
-		debug_params.drawFlags |= QR_DEBUG_DRAW_STATS_BIT;
-	}
-	if (RT_StatsPanel (RT_STATS_PASSES) || rt_bench_active)
-	{
-		debug_params.drawFlags |= QR_DEBUG_DRAW_PASS_STATS_BIT;
-	}
 
 	const float ray_length = VID_EffectiveRayLength ();
 	float cameranear = GL_GetCameraNear (DEG2RAD (r_fovx), DEG2RAD (r_fovy));
 	float camerafar = q_max (GL_GetCameraFar (), ray_length);
 
-	// The editor, photocam and observer can freeze the world clock; keep a
+	// Photocam and observer can freeze the world clock; keep a
 	// continuous render clock synced to cl.time on map changes and advance it
 	// monotonically only when unfrozen so toggling pause never teleports clouds.
-	static double    rt_render_frame_time = 0.0;
-	static double    rt_render_last_cl_time = 0.0;
-	static uint32_t  rt_render_last_ticks = 0;
-	static qboolean  rt_render_clock_init = false;
-	static qmodel_t *rt_render_clock_world = NULL;
-	const qboolean   held_clock = QR_Editor_Frozen () || PhotoCam_Active () || Observer_Active ();
-	const uint32_t   now_ticks = (uint32_t)SDL_GetTicks ();
-	const double     cl_time_sec = (double)cl.time;
-	if (!rt_render_clock_init || rt_render_clock_world != cl.worldmodel || cl_time_sec + 0.1 < rt_render_last_cl_time)
-	{
-		rt_render_frame_time = cl_time_sec;
-		rt_render_clock_init = true;
-		rt_render_clock_world = cl.worldmodel;
-	}
-	else if (!held_clock)
-	{
-		const uint32_t delta_ms = now_ticks - rt_render_last_ticks;
-		rt_render_frame_time += (double)delta_ms / 1000.0;
-	}
-	rt_render_last_ticks = now_ticks;
-	rt_render_last_cl_time = cl_time_sec;
-	const double frame_time = rt_render_frame_time;
+	static rt_render_clock_t rt_render_clock = {0};
+	const qboolean           held_clock = RT_RenderClockHeld (cl.paused, PhotoCam_Frozen (), Observer_Frozen ()) != 0;
+	const double             frame_time = RT_RenderClockStep (
+		&rt_render_clock, cl.worldmodel, (double)cl.time, (uint32_t)SDL_GetTicks (), held_clock);
 
 	QrDrawFrameInfo info = {
 		.worldUpVector = {0, 0, 1},
@@ -4944,25 +5752,25 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 		.postEffectParams =
 			{
 				.pChromaticAberration = &chromatic_aberration_effect,
-				.pWaves = (!editor_active && CVAR_TO_INT32(r_waterwarp) == 1) ? &waves_effect : NULL,
-				.pColorTint = (cl.intermission || editor_active) ? NULL : &tint_effect,
-				.pRadialBlur = (cl.intermission || editor_active) ? NULL : &radial_effect,
+				.pWaves = (CVAR_TO_INT32(r_waterwarp) == 1) ? &waves_effect : NULL,
+				.pColorTint = cl.intermission ? NULL : &tint_effect,
+				.pRadialBlur = cl.intermission ? NULL : &radial_effect,
 				.pBloom = &bloom_effect,
 				.pNearDof = show_near_dof ? &near_dof_effect : NULL,
 				.pSharpen = &sharpen_effect,
 				.pVignette = &vignette_effect,
 				.pFilmGrain = &filmgrain_effect,
 				.localExposure = CLAMP (0.0f, CVAR_TO_FLOAT (rt_local_exposure), 1.0f),
-				.pGameplayFeedback = (cl.intermission || editor_active) ? NULL : &feedback_effect,
+				.pGameplayFeedback = cl.intermission ? NULL : &feedback_effect,
 				.pLensFlare = &lens_flare_effect,
 				.pColorGrading = &color_grading_effect,
 				.pDistortion = &distortion_effect,
 				.pMotionBlur = &motion_blur_effect,
-				.pWaterDrops = (cl.intermission || editor_active) ? NULL : &waterdrops_effect,
+				.pScreenLiquids = GL_ResolveScreenLiquidsPostEffect (&screen_liquids_effect, held_clock),
 			},
 		.pDebugParams = &debug_params,
 		.renderUiOnly = RT_ShouldRenderUiOnly (cl.worldmodel != NULL, cls.signon == SIGNONS),
-		.enableCpuProfiling = RT_StatsPanel (RT_STATS_PROFILE) || rt_bench_active,
+		.enableCpuProfiling = RT_StatsEnabled () || rt_bench_active,
 	};
 	memcpy (info.view, vulkan_globals.view_matrix, 16 * sizeof(float));
 
@@ -4997,6 +5805,7 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 	VID_SubmitPendingScreenshot ();
 
 	QR_CHECK (qrSetSmokeRenderMode (vulkan_globals.instance, snapshot->smoke_render_mode));
+	QR_CHECK (qrSetFrameGeneration (vulkan_globals.instance, &snapshot->frame_generation));
 
 	double prof_start = RT_Prof_Begin ();
 	QrResult r = qrDrawFrame (vulkan_globals.instance, &snapshot->info);
@@ -5004,10 +5813,16 @@ static void GL_EndRenderingTask (end_rendering_parms_t *parms)
 
 	if (parms->serial != 0)
 	{
-		QrFrameStats stats = {0};
-		const qboolean stats_valid = (r == QR_SUCCESS && snapshot->info.enableCpuProfiling) && qrGetFrameStatsEx (vulkan_globals.instance, &stats) == QR_SUCCESS && stats.cpuTimingValid;
+		QrFrameStats            stats = {0};
+		QrIdTech8GpuTimings     id8 = {0};
+		QrComposePostGpuTimings cp = {0};
+		const qboolean stats_valid = (r == QR_SUCCESS && snapshot->info.enableCpuProfiling) &&
+		                             qrGetFrameStatsEx (vulkan_globals.instance, &stats) == QR_SUCCESS && stats.cpuTimingValid;
+		const qboolean id8_valid = stats_valid && qrGetIdTech8GpuTimings (vulkan_globals.instance, &id8) == QR_SUCCESS;
+		const qboolean cp_valid = stats_valid && qrGetComposePostGpuTimings (vulkan_globals.instance, &cp) == QR_SUCCESS;
 
-		RT_Prof_EndTaskRecord (parms->serial, prof_start, stats_valid ? &stats : NULL);
+		RT_Prof_EndTaskRecord (parms->serial, prof_start, stats_valid ? &stats : NULL,
+		                       id8_valid ? &id8 : NULL, cp_valid ? &cp : NULL);
 	}
 	else
 	{
@@ -5083,6 +5898,14 @@ void VID_Shutdown (void)
 				Mem_Free (vulkan_globals.secondary_cb_contexts[i].batch_indices);
 				Mem_Free (vulkan_globals.secondary_cb_contexts[i].batch_verts);
 			}
+			for (int i = 0; i < vulkan_globals.num_worker_cb_contexts; i++)
+			{
+				Mem_Free (vulkan_globals.worker_cb_contexts[i].batch_indices);
+				Mem_Free (vulkan_globals.worker_cb_contexts[i].batch_verts);
+				vulkan_globals.worker_cb_contexts[i].batch_indices = NULL;
+				vulkan_globals.worker_cb_contexts[i].batch_verts = NULL;
+			}
+			vulkan_globals.num_worker_cb_contexts = 0;
 		}
 
 		SDL_QuitSubSystem (SDL_INIT_VIDEO);
@@ -5188,37 +6011,6 @@ static void VID_InitModelist (void)
 	}
 }
 
-static void RT_SunEditChanged_f (cvar_t *var)
-{
-	(void)var;
-
-	if (CVAR_TO_BOOL (rt_sky_sun_edit))
-	{
-		Atomic_StoreUInt32 (&rt_sun_edit_pending, 0);
-		Con_Printf ("Sun editor: the sun follows the crosshair, press fire to leave it there.\n");
-
-		if (!CVAR_TO_BOOL (rt_physical_sky))
-		{
-			Con_Printf ("Sun editor: rt_physical_sky is 0, and the classic sky has no sun to place -- set rt_physical_sky 1 first.\n");
-		}
-		else if (CVAR_TO_FLOAT (rt_sky_sun) <= 0.0f)
-		{
-			Con_Printf ("Sun editor: rt_sky_sun is 0, so there is no sun to see -- set rt_sky_sun 1 first.\n");
-		}
-	}
-	else
-	{
-		if (!Tasks_IsWorker () && Atomic_ExchangeUInt32 (&rt_sun_edit_pending, 0) && CVAR_TO_BOOL (rt_physical_sun))
-		{
-			Cvar_SetValueQuick (&rt_sky_sun_pitch, rt_sun_edit_pitch);
-			Cvar_SetValueQuick (&rt_sky_sun_yaw, rt_sun_edit_yaw);
-		}
-		Con_Printf ("Sun placed: rt_sky_sun_pitch %s, rt_sky_sun_yaw %s\n", rt_sky_sun_pitch.string, rt_sky_sun_yaw.string);
-	}
-
-	QR_Editor_SunPlacement (CVAR_TO_BOOL (rt_sky_sun_edit));
-}
-
 static void RT_SunPreset_f (cvar_t *var)
 {
 	const int preset = CLAMP (0, CVAR_TO_INT32 (rt_sky_sun_preset), 7);
@@ -5279,12 +6071,6 @@ static void RT_WorldCensusChanged_f (cvar_t *var)
 {
 	(void)var;
 	RT_WorldCensus ();
-}
-
-static void RT_WorldLightsStatsChanged_f (cvar_t *var)
-{
-	(void)var;
-	RT_UploadWorldLights ();
 }
 
 static QrFogVolume rt_fog_volumes[QR_MAX_FOG_VOLUMES];
@@ -5481,22 +6267,16 @@ void VID_Init (void)
 
 		RT_LockCvar (&rt_enable_pvs);
 		RT_LockCvar (&rt_nee_samples);
-		RT_LockCvar (&rt_restir);
-		RT_LockCvar (&rt_restir_candidates);
+		/* Keep rt_restir and rt_restir_candidates unlocked so A/B benchmark configs can toggle them. */
 		RT_LockCvar (&rt_reflrefr_depth);
 
 		Cvar_RegisterVariable (&rt_upload_trace);
 
-		/* Read-only: the incremental composition is the only mode the renderer selects. The
-		   legacy non-incremental path (0) composes every list of the scene on every frame, and
-		   the light a scene keeps was measured to flicker in it; an engine-side Cvar_SetROM is
-		   the only way to select it. A saved 0 in a configuration is ignored. */
-		rt_cluster_incremental.flags |= CVAR_ROM;
+		/* Legacy cluster list toggles are unlocked and default OFF while id Tech 8 Light Grid is active. */
 
 		Cvar_SetROM ("rt_globallight_mult", "10");
 
 		Cvar_RegisterVariable (&rt_light_report_filter);
-		Cvar_RegisterVariable (&rt_sky_sun_edit);
 		Cvar_RegisterVariable (&r_particles_overflow);
 
 		Cvar_SetCallback (&rt_particle_resolve_cache, RT_ParticleResolveCacheChanged_f);
@@ -5519,7 +6299,7 @@ void VID_Init (void)
 	Cvar_SetCallback (&rt_sky_sun_preset, RT_SunPreset_f);
 	Cvar_SetCallback (&rt_sky_clouds_quality, VID_CloudsQuality_f);
 	VID_CloudsQuality_f (&rt_sky_clouds_quality);
-	Cvar_SetCallback (&rt_sky_sun_edit, RT_SunEditChanged_f);
+	Cvar_SetCallback (&rt_framegen, VID_FrameGen_f);
 	Cvar_SetCallback (&rt_light_styles, RT_LightStylesChanged_f);
 	Cvar_SetCallback (&rt_light_styles_reach, RT_LightStylesChanged_f);
 	Cvar_SetCallback (&rt_brush_persistent, RT_BrushPersistentChanged_f);
@@ -5536,7 +6316,6 @@ void VID_Init (void)
 	Cvar_SetCallback (&rt_dtal_lod_screen, RT_DtalLodChanged_f);
 	Cvar_SetCallback (&rt_dtal_lod_maxbands, RT_DtalLodChanged_f);
 	Cvar_SetCallback (&rt_worldcensus, RT_WorldCensusChanged_f);
-	Cvar_SetCallback (&rt_worldlights_stats, RT_WorldLightsStatsChanged_f);
 
 	Cmd_AddCommand ("vid_unlock", VID_Unlock);     // johnfitz
 	Cmd_AddCommand ("vid_restart", VID_Restart_f); // johnfitz
@@ -5669,13 +6448,7 @@ void VID_Init (void)
 
 static void VID_UpdateMouseGrab (void)
 {
-	if (SNDEQ_DialogActive () || (QR_Editor_PanelOpen () && key_dest == key_game))
-	{
-		IN_FreeCursorForGui ();
-		SDL_ShowCursor (SDL_DISABLE);
-		QR_GUI_SetMouseCursor (1);
-	}
-	else if (key_dest == key_console || key_dest == key_menu)
+	if (key_dest == key_console || key_dest == key_menu)
 	{
 		if (modestate == MS_WINDOWED)
 			IN_Deactivate (true);
@@ -5792,13 +6565,14 @@ void VID_Toggle (void)
 	}
 }
 
-#define UPSCALER_OFF  0
+#define UPSCALER_OFF   0
 #define UPSCALER_FSR31 1
-#define UPSCALER_DLSS 2
+#define UPSCALER_FSR4  2
+#define UPSCALER_DLSS  3
 
 static int GetUpscalerDefaultQuality (int type)
 {
-	return (type == UPSCALER_FSR31) ? 2 : 1;
+	return (type == UPSCALER_FSR31 || type == UPSCALER_FSR4) ? 2 : 1;
 }
 
 // For settings that are not applied during vid_restart
@@ -5809,6 +6583,7 @@ typedef struct
 	int vid_filter;
 	int upscaler_type;
 	int upscaler_quality;
+	int framegen_mode;
 } vid_menu_settings_t;
 
 static vid_menu_settings_t menu_settings;
@@ -5840,10 +6615,22 @@ void VID_SyncCvars (void)
 	{
 		int fsr31 = CVAR_TO_INT32 (rt_upscale_fsr31);
 		int dlss = CVAR_TO_INT32 (rt_upscale_dlss);
-		if (fsr31 > 0)      { menu_settings.upscaler_type = UPSCALER_FSR31; menu_settings.upscaler_quality = CLAMP (0, fsr31, 6); }
+		int fsr4 = CVAR_TO_INT32 (rt_upscale_fsr4);
+		if (fsr4 > 0 && IsFsr4UpscalerRuntimeAvailable ())
+		{
+			menu_settings.upscaler_type = UPSCALER_FSR4;
+			menu_settings.upscaler_quality = CLAMP (0, fsr4, 6);
+		}
+		else if (fsr31 > 0) { menu_settings.upscaler_type = UPSCALER_FSR31; menu_settings.upscaler_quality = CLAMP (0, fsr31, 6); }
 		else if (dlss > 0)  { menu_settings.upscaler_type = UPSCALER_DLSS;  menu_settings.upscaler_quality = CLAMP (0, dlss, 4); }
+		else if (fsr4 > 0)  { menu_settings.upscaler_type = UPSCALER_FSR4;  menu_settings.upscaler_quality = 0; }
 		else                { menu_settings.upscaler_type = UPSCALER_OFF;   menu_settings.upscaler_quality = 0; }
 	}
+#ifdef _WIN32
+	menu_settings.framegen_mode = CLAMP (0, CVAR_TO_INT32 (rt_framegen), 2);
+#else
+	menu_settings.framegen_mode = 0;
+#endif
 	menu_settings.vid_filter = CLAMP (0, (int)vid_filter.value, 1);
 
 	vid_changed = false;
@@ -5864,6 +6651,7 @@ enum
 
 	VID_OPT_UPSCALER,
 	VID_OPT_UPSCALER_QUALITY,
+	VID_OPT_FRAMEGEN,
 
 
 	VID_OPT_VSYNC,
@@ -6013,6 +6801,13 @@ static void VID_Menu_ChooseNextMode (int dir)
 
 static void VID_Menu_ChooseNextVsync (int dir)
 {
+	if (!RT_CanChangeVsyncMode (IsFrameGenEffectivelyActive () ? 1 : 0))
+	{
+		if ((int)vid_vsync.value != VID_VSYNC_ON)
+			Cvar_SetValueQuick (&vid_vsync, (float)VID_VSYNC_ON);
+		return;
+	}
+
 	int mode = (int)vid_vsync.value + dir;
 
 	if (mode < VID_VSYNC_ADAPTIVE)
@@ -6123,14 +6918,33 @@ static void VID_Menu_ChooseNextRate (int dir)
 }
 
 
+static qboolean IsMenuUpscalerTypeAvailable (int type)
+{
+	switch (type)
+	{
+	case UPSCALER_FSR31: return qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3) != 0;
+	case UPSCALER_FSR4:  return true;
+	case UPSCALER_DLSS:  return qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_NVIDIA_DLSS) != 0;
+	default:             return true;
+	}
+}
+
+static int GetMenuUpscalerMaxQuality (int type)
+{
+	if (!IsMenuUpscalerTypeAvailable (type))
+		return 0;
+	switch (type)
+	{
+	case UPSCALER_FSR31: return 6;
+	case UPSCALER_FSR4:  return IsFsr4UpscalerRuntimeAvailable () ? 6 : 0;
+	case UPSCALER_DLSS:  return 4;
+	default:             return 0;
+	}
+}
+
 static void VID_Menu_ChooseNextAA (int vidopt, int dir)
 {
-	QrBool32 fsr31_ok = qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3);
-	QrBool32 dlss_ok = qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_NVIDIA_DLSS);
-
 	const int prev_type = menu_settings.upscaler_type;
-	const int maxq_fsr31 = fsr31_ok ? 6 : 0;
-	const int maxq_dlss = dlss_ok ? 4 : 0;
 
 	if (vidopt == VID_OPT_UPSCALER)
 	{
@@ -6138,24 +6952,17 @@ static void VID_Menu_ChooseNextAA (int vidopt, int dir)
 			menu_settings.upscaler_type += dir < 0 ? -1 : 1;
 			if (menu_settings.upscaler_type < 0) menu_settings.upscaler_type = UPSCALER_DLSS;
 			if (menu_settings.upscaler_type > UPSCALER_DLSS) menu_settings.upscaler_type = UPSCALER_OFF;
-		} while (
-			(menu_settings.upscaler_type == UPSCALER_FSR31 && !fsr31_ok) ||
-			(menu_settings.upscaler_type == UPSCALER_DLSS  && !dlss_ok));
+		} while (!IsMenuUpscalerTypeAvailable (menu_settings.upscaler_type));
 
 		if (menu_settings.upscaler_type != prev_type)
 		{
-			menu_settings.upscaler_quality = (menu_settings.upscaler_type == UPSCALER_OFF) ? 0 : GetUpscalerDefaultQuality (menu_settings.upscaler_type);
+			menu_settings.upscaler_quality = (menu_settings.upscaler_type == UPSCALER_OFF)
+				? 0 : GetUpscalerDefaultQuality (menu_settings.upscaler_type);
 		}
 	}
 	else if (vidopt == VID_OPT_UPSCALER_QUALITY)
 	{
-		int maxq;
-		switch (menu_settings.upscaler_type)
-		{
-		case UPSCALER_FSR31: maxq = maxq_fsr31; break;
-		case UPSCALER_DLSS:  maxq = maxq_dlss; break;
-		default:             maxq = 0; break;
-		}
+		const int maxq = GetMenuUpscalerMaxQuality (menu_settings.upscaler_type);
 		if (maxq > 0)
 		{
 			menu_settings.upscaler_quality += dir < 0 ? -1 : 1;
@@ -6206,9 +7013,13 @@ static void VID_Menu_ApplyUpscaler (int vidopt, int dir)
 {
 	VID_Menu_ChooseNextAA (vidopt, dir);
 
+	if (menu_settings.upscaler_type == UPSCALER_FSR4 && !IsFsr4UpscalerRuntimeAvailable ())
+		return;
+
 	int q = menu_settings.upscaler_quality;
 	if (menu_settings.upscaler_type != UPSCALER_OFF && q < 1)
 		q = GetUpscalerDefaultQuality (menu_settings.upscaler_type);
+	Cvar_SetValueQuick (&rt_upscale_fsr4, (menu_settings.upscaler_type == UPSCALER_FSR4) ? q : 0);
 	Cvar_SetValueQuick (&rt_upscale_fsr31, (menu_settings.upscaler_type == UPSCALER_FSR31) ? q : 0);
 	Cvar_SetValueQuick (&rt_upscale_dlss, (menu_settings.upscaler_type == UPSCALER_DLSS) ? q : 0);
 }
@@ -6221,6 +7032,7 @@ static void VID_Menu_DrawUpscaler (cb_context_t *cbx, int y)
 	switch (menu_settings.upscaler_type)
 	{
 	case UPSCALER_FSR31: name = "AMD FSR 3.1"; break;
+	case UPSCALER_FSR4:  name = "AMD FSR 4"; break;
 	case UPSCALER_DLSS:  name = "Nvidia DLSS"; break;
 	default:             break;
 	}
@@ -6233,15 +7045,60 @@ static void VID_Menu_DrawUpscalerQuality (cb_context_t *cbx, int y)
 	int q = menu_settings.upscaler_quality;
 
 	M_Print (cbx, 16, y, "            Preset");
+	if (menu_settings.upscaler_type == UPSCALER_FSR4 && !IsFsr4UpscalerRuntimeAvailable ())
+	{
+#ifndef _WIN32
+		M_Print (cbx, 184, y, "Not available on Linux");
+#else
+		M_Print (cbx, 184, y, "Not available");
+#endif
+		return;
+	}
 	switch (menu_settings.upscaler_type)
 	{
 	case UPSCALER_FSR31: tech = QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR3; break;
+	case UPSCALER_FSR4:  tech = QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4; break;
 	case UPSCALER_DLSS:  tech = QR_RENDER_UPSCALE_TECHNIQUE_NVIDIA_DLSS; break;
 	default:             tech = QR_RENDER_UPSCALE_TECHNIQUE_NEAREST; q = 0; break;
 	}
 	if (q < 1 && menu_settings.upscaler_type != UPSCALER_OFF)
 		q = GetUpscalerDefaultQuality (menu_settings.upscaler_type);
 	M_Print (cbx, 184, y, GetUpscalerOptionName (q, tech));
+}
+
+static void VID_Menu_CycleFrameGen (int dir)
+{
+	const int cur = CLAMP (0, menu_settings.framegen_mode, 2);
+	const int next = (cur + (dir < 0 ? 2 : 1)) % 3;
+	menu_settings.framegen_mode = next;
+#ifdef _WIN32
+	if (next == 0 || IsFrameGenModeRuntimeAvailable (next))
+		Cvar_SetValueQuick (&rt_framegen, (float)next);
+#endif
+}
+
+static void VID_Menu_DrawFrameGen (cb_context_t *cbx, int y)
+{
+	const int mode = CLAMP (0, menu_settings.framegen_mode, 2);
+	const char *label;
+
+	M_Print (cbx, 16, y, "  Frame generation");
+#ifndef _WIN32
+	if (mode == QR_FRAME_GENERATION_MODE_FSR4)
+		label = "FSR 4: Not available on Linux";
+	else if (mode == QR_FRAME_GENERATION_MODE_FSR3)
+		label = "FSR 3: Not available on Linux";
+	else
+		label = "Not available on Linux";
+#else
+	if (mode == QR_FRAME_GENERATION_MODE_FSR4)
+		label = IsFrameGenModeRuntimeAvailable (mode) ? "AMD FSR 4" : "FSR 4: Not available";
+	else if (mode == QR_FRAME_GENERATION_MODE_FSR3)
+		label = IsFrameGenModeRuntimeAvailable (mode) ? "AMD FSR 3" : "FSR 3: Not available";
+	else
+		label = "Off";
+#endif
+	M_Print (cbx, 184, y, label);
 }
 
 static void VID_Menu_Adjust (int dir)
@@ -6267,6 +7124,9 @@ static void VID_Menu_Adjust (int dir)
 	case VID_OPT_UPSCALER:
 	case VID_OPT_UPSCALER_QUALITY:
 		VID_Menu_ApplyUpscaler (video_options_cursor, dir);
+		break;
+	case VID_OPT_FRAMEGEN:
+		VID_Menu_CycleFrameGen (dir);
 		break;
 	case VID_OPT_MATERIALS_ONLY:
 		Cvar_SetValueQuick (&rt_materials_only, !CVAR_TO_BOOL (rt_materials_only));
@@ -6365,6 +7225,32 @@ void M_Video_Key (int key)
 	VID_MenuKey (key);
 }
 
+static void VID_MenuDrawUpscalerSection (cb_context_t *cbx, int opt, int *y)
+{
+	switch (opt)
+	{
+	case VID_OPT_UPSCALER:
+		*y += 8; // separate
+		VID_Menu_DrawUpscaler (cbx, *y);
+		break;
+	case VID_OPT_UPSCALER_QUALITY:
+		VID_Menu_DrawUpscalerQuality (cbx, *y);
+		break;
+	case VID_OPT_FRAMEGEN:
+		VID_Menu_DrawFrameGen (cbx, *y);
+		break;
+	default:
+		break;
+	}
+}
+
+static const char *VID_Menu_GetVsyncLabel (void)
+{
+	if (!RT_CanChangeVsyncMode (IsFrameGenEffectivelyActive () ? 1 : 0))
+		return "vsync (Frame Gen)";
+	return VID_VsyncModeName ((int)vid_vsync.value);
+}
+
 /*
 ================
 VID_MenuDraw
@@ -6420,18 +7306,9 @@ static void VID_MenuDraw (cb_context_t *cbx)
 			break;
 
 
-		case VID_OPT_UPSCALER:
-			y += 8; // separate
-			VID_Menu_DrawUpscaler (cbx, y);
-			break;
-		case VID_OPT_UPSCALER_QUALITY:
-			VID_Menu_DrawUpscalerQuality (cbx, y);
-			break;
-
-
 		case VID_OPT_VSYNC:
 			M_Print (cbx, 16, y, "     Vertical sync");
-			M_Print (cbx, 184, y, VID_VsyncModeName ((int)vid_vsync.value));
+			M_Print (cbx, 184, y, VID_Menu_GetVsyncLabel ());
 			break;
 		case VID_OPT_MAX_FPS:
 			M_Print (cbx, 16, y, "           Max FPS");
@@ -6469,6 +7346,9 @@ static void VID_MenuDraw (cb_context_t *cbx)
 		case VID_OPT_TEXTURE_FILTER:
 			M_Print (cbx, 16, y, " Texture filtering");
 			M_Print (cbx, 184, y, VID_Menu_GetTextureFilterName ());
+			break;
+		default:
+			VID_MenuDrawUpscalerSection (cbx, i, &y);
 			break;
 		}
 

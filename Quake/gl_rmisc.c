@@ -24,13 +24,17 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // r_misc.c
 
 #include "quakedef.h"
-#include "qr_editor.h"
+#include "tasks.h"
 #include "photocam.h"
 #include "observer.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
 #include "rt_distortions.h"
 #include "rt_weapon_fx.h"
+#include "r_fluid_fx.h"
+#include "qr_physics.h"
+#include "rt_effects.h"
 #include <float.h>
 
 // johnfitz -- new cvars
@@ -236,7 +240,9 @@ void R_Init (void)
 
 	R_InitParticles ();
 	R_SmokeInit ();
+	RT_Effects_Init ();
 	RT_WeaponFX_Init ();
+	R_FluidFX_Init ();
 
 	Sky_Init (); // johnfitz
 	Fog_Init (); // johnfitz
@@ -395,13 +401,15 @@ R_NewMap
 */
 void R_NewMap (void)
 {
-	int      i;
+	int i;
 
-	// The editor's picked surfaces and its material snapshot belong to the map
-	// that is being replaced; close it before any of that is freed.
-	QR_Editor_OnNewMap ();
+	assert (!Tasks_IsWorker ());
+	Host_SynchronizePostDrawTasks ();
+	GL_SynchronizeEndRenderingTask ();
+
 	PhotoCam_OnNewMap ();
 	Observer_OnNewMap ();
+	RT_LightVolumeLocalReset ();
 	RT_Distortion_Clear ();
 
 	// Load per-map materials (if not already loaded during Mod_LoadBrushModel,
@@ -429,6 +437,7 @@ void R_NewMap (void)
 	r_viewleaf = NULL;
 	R_ClearParticles ();
 	R_SmokeClear ();
+	RT_Effects_NewMap (cl.mapname);
 	RT_WeaponFX_Clear ();
 #ifdef PSET_SCRIPT
 	PScript_ClearParticles ();
@@ -437,8 +446,9 @@ void R_NewMap (void)
 
 	GL_BuildLightmaps ();
 	GL_BuildBModelVertexBuffer ();
+	QR_Physics_OnNewMap ();
 	RT_WorldCensus ();
-	RT_UploadWorldLights ();
+	RT_UploadSkyVisibility ();
 	RT_StaticMovableClear ();
 	RT_StaticAliasClear ();
 	// RT: submit world geometry once
@@ -459,6 +469,8 @@ void R_NewMap (void)
 	RT_ParseElights ();
 	RT_BuildStyledLightIndex ();
 	RT_ParseTeleports();
+	R_FluidFX_OnMapLoad ();
+	R_GpuParticles_UploadMapMedia ();
 
 // !!!SHIPPING HACK!!!
 	if (strcmp (cl.worldmodel->name, "maps/e4m6.bsp") == 0)

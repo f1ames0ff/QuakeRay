@@ -31,6 +31,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rt_dtal_groups.h"
 #include "rt_dtal_lod.h"
 #include "rt_lights.h"
+#include "rt_light_volume_local.h"
+#include "rt_phase12_helpers.h"
 #include "gl_heap.h"
 
 extern cvar_t r_oldskyleaf;
@@ -43,7 +45,6 @@ extern cvar_t rt_enable_pvs;
 extern cvar_t rt_reflrefr_depth;
 extern cvar_t rt_teleport_portals;
 extern cvar_t rt_emis_light_intensity;
-extern cvar_t rt_cluster_dlights;
 extern cvar_t rt_light_styles;
 extern cvar_t rt_light_styles_reach;
 extern cvar_t rt_wmodel_lights_batch;
@@ -81,7 +82,6 @@ extern cvar_t rt_materials_only;
 extern cvar_t rt_dtal_debug;
 extern cvar_t rt_light_report_filter;
 extern cvar_t rt_worldcensus;
-extern cvar_t rt_worldlights_stats;
 extern cvar_t rt_worldclusters_grid;
 extern cvar_t rt_particle_volume;
 extern cvar_t rt_particle_volume_check;
@@ -145,6 +145,14 @@ static gltexture_t      *rt_wldlights_emissive_tex[MAX_WORLDLIGHTS_COUNT];
 /* The map's lights as handed to the renderer, and the center each one is placed by. */
 static QrTexturedAreaLightUploadInfo rt_wldlights_emissive_upload[MAX_WORLDLIGHTS_COUNT];
 static vec3_t                        rt_wldlights_emissive_center[MAX_WORLDLIGHTS_COUNT];
+static int                           rt_wldlights_dynamic_idx[MAX_WORLDLIGHTS_COUNT];
+static int                           rt_wldlights_dynamic_count = 0;
+static qboolean                      rt_wldlights_upload_baked = false;
+static float                         rt_wldlights_baked_emis_intensity = -1.0f;
+static float                         rt_wldlights_baked_global_mult = -1.0f;
+static float                         rt_wldlights_baked_brightness = -1.0f;
+static qboolean                      rt_wldlights_baked_light_styles = false;
+static vec3_t                        rt_wldlights_baked_light_color = { -1.0f, -1.0f, -1.0f };
 
 /* Whether a style of a stored light is accepted by the reach test of RT_SurfaceLightStyleScale.
    The answer only changes with the light list itself or with the reach cvar, never per frame:
@@ -914,6 +922,8 @@ typedef struct rt_uploadsurf_state_t
 	gltexture_t *diffuse_tex;
 	gltexture_t *light_tex;
 	gltexture_t *lightmap_tex;
+	QrTransform  transform;
+	qboolean     has_transform;
 	qboolean     alpha_test;
 	qboolean     alpha_transmission;
 	float        alpha;
@@ -923,6 +933,10 @@ typedef struct rt_uploadsurf_state_t
 	qboolean     is_acid;
 	qboolean     is_teleport;
 	qboolean     is_animated;
+	qboolean     has_light_styles;
+	qboolean     emission_ray_only;
+	qboolean     may_emit_light;
+	qboolean     has_precomputed_flags;
 } rt_uploadsurf_state_t;
 
 static void RT_EmitEmissiveWireTriangle (const QrFloat3D *p0, const QrFloat3D *p1, const QrFloat3D *p2)
@@ -985,7 +999,7 @@ typedef struct
 	qboolean          set;
 } rt_surfacepackent_entry_t;
 
-#define RT_SURFACEPACK_ENT_SIZE 512
+#define RT_SURFACEPACK_ENT_SIZE 2048
 
 typedef struct
 {
@@ -993,8 +1007,22 @@ typedef struct
 	rt_surfacepackent_entry_t entries[RT_SURFACEPACK_ENT_SIZE];
 } rt_surfacepackent_cache_t;
 
+static inline uint32_t RT_LoadNonZeroGeneration (atomic_uint32_t *gen)
+{
+	const uint32_t v = Atomic_LoadUInt32 (gen);
+	return v ? v : 1u;
+}
+
+static inline void RT_BumpNonZeroGeneration (atomic_uint32_t *gen)
+{
+	uint32_t next = RT_LoadNonZeroGeneration (gen) + 1u;
+	if (next == 0u)
+		next = 1u;
+	Atomic_StoreUInt32 (gen, next);
+}
+
 static rt_surfacepack_entry_t    *rt_surfacepack;
-static uint32_t                   rt_surfacepack_generation = 1;
+static atomic_uint32_t            rt_surfacepack_generation;
 static THREAD_LOCAL rt_surfacepackent_cache_t rt_surfacepack_ent;
 static const qmodel_t            *rt_surfacepack_model;
 static int                        rt_surfacepack_size;
@@ -1015,10 +1043,7 @@ static void RT_SurfacePacksReset (void)
 	rt_surfacepack = NULL;
 	rt_surfacepack_model = NULL;
 	rt_surfacepack_size = 0;
-	rt_surfacepack_generation++;
-
-	if (rt_surfacepack_generation == 0)
-		rt_surfacepack_generation = 1;
+	RT_BumpNonZeroGeneration (&rt_surfacepack_generation);
 
 	const qmodel_t *model = cl.worldmodel;
 
@@ -1028,28 +1053,6 @@ static void RT_SurfacePacksReset (void)
 	rt_surfacepack = Mem_Alloc (sizeof (rt_surfacepack[0]) * (size_t) model->numsurfaces);
 	rt_surfacepack_model = model;
 	rt_surfacepack_size = model->numsurfaces;
-}
-
-/*
-================
-RT_InvalidateSurfacePackCache
-
-Clears the world surface-pack cache entries and bumps the generation so every
-worker's thread-local entity surface-pack cache refreshes on the next frame
-(e.g. when the material editor toggles light_styles mid-map). Must be called on
-the main thread outside the render tasks (before V_RenderView / Tasks_Submit).
-================
-*/
-void RT_InvalidateSurfacePackCache (void)
-{
-	assert (!Tasks_IsWorker ());
-
-	if (rt_surfacepack && rt_surfacepack_size > 0)
-		memset (rt_surfacepack, 0, sizeof (rt_surfacepack[0]) * (size_t) rt_surfacepack_size);
-
-	rt_surfacepack_generation++;
-	if (rt_surfacepack_generation == 0)
-		rt_surfacepack_generation = 1;
 }
 
 static uint32_t RT_SurfacePackLightStyles (
@@ -1115,11 +1118,12 @@ static uint32_t RT_PackSurfaceLightStyles (const rt_uploadsurf_state_t *s, const
 		/* Direct mapped, as the brush cluster cache is: a collision only costs the lookup. The
 		   faces of a model are visited in order, so a stride index keeps them in step, and the
 		   entity moves the window so that two models do not share it. */
+		const uint32_t             surfpack_gen = RT_LoadNonZeroGeneration (&rt_surfacepack_generation);
 		const size_t               index = (((size_t) (s->surf - s->model->surfaces)) + ((uintptr_t) s->ent >> 4)) % RT_SURFACEPACK_ENT_SIZE;
-		if (RT_CacheGenerationStale (rt_surfacepack_ent.generation, rt_surfacepack_generation))
+		if (RT_CacheGenerationStale (rt_surfacepack_ent.generation, surfpack_gen))
 		{
 			memset (rt_surfacepack_ent.entries, 0, sizeof (rt_surfacepack_ent.entries));
-			rt_surfacepack_ent.generation = rt_surfacepack_generation;
+			rt_surfacepack_ent.generation = surfpack_gen;
 		}
 
 		rt_surfacepackent_entry_t *ententry = &rt_surfacepack_ent.entries[index];
@@ -1157,6 +1161,12 @@ static uint32_t RT_PackSurfaceLightStyles (const rt_uploadsurf_state_t *s, const
 	return packed;
 }
 
+#define RT_STATIC_BRUSH_MAX_GEOMS 512
+#define RT_STATIC_BRUSH_MAX_VERTS 262144
+
+static qboolean RT_BrushSurfaceCanEmitLight (const msurface_t *surf);
+static void     RT_AddEmissiveLight (const rt_uploadsurf_state_t *s);
+
 typedef struct rt_movable_model_s
 {
 	struct rt_movable_model_s *next;
@@ -1165,14 +1175,33 @@ typedef struct rt_movable_model_s
 	int                        numBatches;
 	int                        maxBatches;
 	uint64_t                  *batchUniqueIDs;
+	msurface_t               **emissiveSurfs;
+	int                        numEmissiveSurfs;
 	vec3_t                     lastOrigin;
 	vec3_t                     lastAngles;
 	QrTransform                lastTransform;
 	qboolean                   hidden;
 } rt_movable_model_t;
 
-static rt_movable_model_t *rt_movable_models;
+typedef struct rt_static_brush_entry_s
+{
+	entity_t    *ent;
+	msurface_t **emissiveSurfs;
+	int          numEmissiveSurfs;
+} rt_static_brush_entry_t;
+
+static rt_movable_model_t      *rt_movable_models;
 static THREAD_LOCAL rt_movable_model_t *rt_movable_upload_entry;
+static rt_static_brush_entry_t *rt_static_brushes;
+static int                      rt_static_brush_count;
+static int                      rt_static_brush_cap;
+static uint32_t                 rt_static_brush_generation = 1u;
+static int                      rt_static_brush_num_statics = -1;
+static qboolean                 rt_static_brush_drawentities = false;
+static qboolean                 rt_static_brush_lightmap = false;
+static THREAD_LOCAL qboolean    rt_static_brush_upload_active;
+static int                      rt_static_brush_uploaded_batches;
+static int                      rt_static_brush_uploaded_verts;
 
 static qboolean RT_StaticMovableEligible (const qmodel_t *model, const entity_t *owner)
 {
@@ -1196,6 +1225,42 @@ static qboolean RT_StaticMovableEligible (const qmodel_t *model, const entity_t 
 	return true;
 }
 
+static void RT_CollectBrushModelEmissiveSurfs (const qmodel_t *model, msurface_t ***out_surfs, int *out_count)
+{
+	if (*out_surfs != NULL)
+	{
+		Mem_Free ((void *) *out_surfs);
+		*out_surfs = NULL;
+	}
+	*out_count = 0;
+
+	if (model == NULL || model->nummodelsurfaces <= 0)
+		return;
+
+	int count = 0;
+	for (int i = 0; i < model->nummodelsurfaces; i++)
+	{
+		const msurface_t *surf = &model->surfaces[model->firstmodelsurface + i];
+		if (RT_BrushSurfaceCanEmitLight (surf))
+			count++;
+	}
+
+	if (count <= 0)
+		return;
+
+	msurface_t **list = (msurface_t **)Mem_Alloc (sizeof (uintptr_t) * (size_t)count);
+	int          cursor = 0;
+	for (int i = 0; i < model->nummodelsurfaces; i++)
+	{
+		msurface_t *surf = &model->surfaces[model->firstmodelsurface + i];
+		if (RT_BrushSurfaceCanEmitLight (surf))
+			list[cursor++] = surf;
+	}
+
+	*out_surfs = list;
+	*out_count = cursor;
+}
+
 void RT_StaticMovableClear (void)
 {
 	extern qmodel_t mod_known[];
@@ -1212,6 +1277,8 @@ void RT_StaticMovableClear (void)
 
 		if (entry->batchUniqueIDs != NULL)
 			Mem_Free (entry->batchUniqueIDs);
+		if (entry->emissiveSurfs != NULL)
+			Mem_Free ((void *) entry->emissiveSurfs);
 
 		Mem_Free (entry);
 		entry = next;
@@ -1219,6 +1286,73 @@ void RT_StaticMovableClear (void)
 
 	rt_movable_models = NULL;
 	rt_movable_upload_entry = NULL;
+
+	if (rt_static_brushes != NULL)
+	{
+		for (int i = 0; i < rt_static_brush_count; i++)
+		{
+			if (rt_static_brushes[i].ent != NULL)
+			{
+				rt_static_brushes[i].ent->rt_static_brush_gen = 0u;
+				rt_static_brushes[i].ent->rt_static_brush_entry = 0;
+				rt_static_brushes[i].ent->rt_static_brush_emissive = 0;
+			}
+			if (rt_static_brushes[i].emissiveSurfs != NULL)
+				Mem_Free ((void *) rt_static_brushes[i].emissiveSurfs);
+		}
+		Mem_Free (rt_static_brushes);
+		rt_static_brushes = NULL;
+	}
+
+	rt_static_brush_count = 0;
+	rt_static_brush_cap = 0;
+	if (++rt_static_brush_generation == 0u)
+		rt_static_brush_generation = 1u;
+	rt_static_brush_num_statics = -1;
+	rt_static_brush_upload_active = false;
+}
+
+qboolean RT_StaticBrushNeedsSubmit (void)
+{
+	if (!CVAR_TO_BOOL (rt_brush_persistent))
+		return false;
+
+	const qboolean drawentities = CVAR_TO_BOOL (r_drawentities);
+	return cl.num_statics != rt_static_brush_num_statics ||
+	       drawentities != rt_static_brush_drawentities ||
+	       r_lightmap_cheatsafe != rt_static_brush_lightmap;
+}
+
+static void RT_StaticBrushPrepareEntities (void)
+{
+	if (!rt_static_brush_drawentities || rt_static_brush_lightmap ||
+	    cl.static_entities == NULL || cl.num_statics <= 0)
+		return;
+
+	for (int i = 0; i < cl.num_statics; i++)
+	{
+		entity_t *e = cl.static_entities[i];
+		if (e == NULL || e->model == NULL || e->model == cl.worldmodel || e->model->rt_movable != NULL)
+			continue;
+		if (!RT_StaticMovableEligible (e->model, e))
+			continue;
+
+		if (rt_static_brush_count == rt_static_brush_cap)
+		{
+			const int new_cap = rt_static_brush_cap > 0 ? rt_static_brush_cap * 2 : 64;
+			rt_static_brush_entry_t *grown =
+				(rt_static_brush_entry_t *)Mem_Realloc (
+					(void *)rt_static_brushes, sizeof (rt_static_brush_entry_t) * (size_t)new_cap);
+			if (grown == NULL)
+				break;
+			rt_static_brushes = grown;
+			rt_static_brush_cap = new_cap;
+		}
+
+		rt_static_brush_entry_t *sb = &rt_static_brushes[rt_static_brush_count++];
+		*sb = (rt_static_brush_entry_t){0};
+		sb->ent = e;
+	}
 }
 
 void RT_StaticMovablePrepare (void)
@@ -1230,6 +1364,10 @@ void RT_StaticMovablePrepare (void)
 
 	if (!CVAR_TO_BOOL (rt_brush_persistent))
 		return;
+
+	rt_static_brush_num_statics = cl.num_statics;
+	rt_static_brush_drawentities = CVAR_TO_BOOL (r_drawentities);
+	rt_static_brush_lightmap = r_lightmap_cheatsafe;
 
 	for (int m = 0; m < mod_numknown; m++)
 	{
@@ -1269,6 +1407,8 @@ void RT_StaticMovablePrepare (void)
 		rt_movable_models = entry;
 		model->rt_movable = entry;
 	}
+
+	RT_StaticBrushPrepareEntities ();
 }
 
 static void RT_StaticMovableRecordBatch (uint64_t uniqueID)
@@ -1285,6 +1425,45 @@ static void RT_StaticMovableRecordBatch (uint64_t uniqueID)
 	}
 
 	entry->batchUniqueIDs[entry->numBatches++] = uniqueID;
+}
+
+static void RT_StaticBrushUploadEntities (cb_context_t *cbx)
+{
+	rt_static_brush_uploaded_batches = 0;
+	rt_static_brush_uploaded_verts = 0;
+
+	if (!CVAR_TO_BOOL (rt_brush_persistent) || !rt_static_brush_drawentities || rt_static_brush_lightmap)
+		return;
+
+	for (int i = 0; i < rt_static_brush_count; i++)
+	{
+		rt_static_brush_entry_t *sb = &rt_static_brushes[i];
+		entity_t                *owner = sb->ent;
+
+		if (owner == NULL || owner->model == NULL || !RT_StaticMovableEligible (owner->model, owner))
+			continue;
+
+		int model_verts = 0;
+		for (int s = 0; s < owner->model->nummodelsurfaces; s++)
+			model_verts += owner->model->surfaces[owner->model->firstmodelsurface + s].numedges;
+
+		if (rt_static_brush_uploaded_batches + owner->model->nummodelsurfaces > RT_STATIC_BRUSH_MAX_GEOMS ||
+		    rt_static_brush_uploaded_verts + model_verts > RT_STATIC_BRUSH_MAX_VERTS)
+			continue;
+
+		rt_static_brush_upload_active = true;
+		R_ClearTextureChains (owner->model, chain_model_0);
+		for (int s = 0; s < owner->model->nummodelsurfaces; s++)
+			R_ChainSurface (&owner->model->surfaces[owner->model->firstmodelsurface + s], chain_model_0);
+
+		R_DrawTextureChains (cbx, owner->model, owner, chain_model_0, RT_GetEntityUniqueId (owner));
+		rt_static_brush_upload_active = false;
+
+		RT_CollectBrushModelEmissiveSurfs (owner->model, &sb->emissiveSurfs, &sb->numEmissiveSurfs);
+		owner->rt_static_brush_gen = rt_static_brush_generation;
+		owner->rt_static_brush_entry = i + 1;
+		owner->rt_static_brush_emissive = sb->numEmissiveSurfs > 0 ? 1 : 0;
+	}
 }
 
 void RT_StaticMovableUpload (cb_context_t *cbx)
@@ -1314,24 +1493,143 @@ void RT_StaticMovableUpload (cb_context_t *cbx)
 			R_ChainSurface (&entry->model->surfaces[entry->model->firstmodelsurface + i], chain_model_0);
 
 		R_DrawTextureChains (cbx, entry->model, owner, chain_model_0, RT_GetEntityUniqueId (owner));
+		RT_CollectBrushModelEmissiveSurfs (entry->model, &entry->emissiveSurfs, &entry->numEmissiveSurfs);
 
 		rt_movable_upload_entry = NULL;
 	}
+
+	RT_StaticBrushUploadEntities (cbx);
+}
+
+qboolean RT_StaticMovableCoversEntity (const entity_t *e)
+{
+	const rt_movable_model_t *entry;
+
+	if (rt_movable_upload_entry != NULL || rt_static_brush_upload_active)
+		return false;
+
+	if (e == NULL || e->model == NULL || e->model == cl.worldmodel || e->model->type != mod_brush)
+		return false;
+
+	entry = e->model->rt_movable;
+	if (entry == NULL || entry->numBatches == 0)
+		return false;
+
+	if (ENTALPHA_DECODE (e->alpha) < 1.0f)
+		return false;
+
+	if (entry->ownerIndex <= 0 || entry->ownerIndex >= cl.num_entities)
+		return false;
+
+	return &cl.entities[entry->ownerIndex] == e;
+}
+
+qboolean RT_StaticBrushCoversEntity (const entity_t *e)
+{
+	if (rt_movable_upload_entry != NULL || rt_static_brush_upload_active)
+		return false;
+
+	if (e == NULL || e->model == NULL || e->model == cl.worldmodel || e->model->type != mod_brush)
+		return false;
+
+	if (e->rt_static_brush_gen == 0u || e->rt_static_brush_gen != rt_static_brush_generation)
+		return false;
+
+	if (!CVAR_TO_BOOL (rt_brush_persistent) || ENTALPHA_DECODE (e->alpha) < 1.0f)
+		return false;
+
+	return e->rt_static_brush_entry > 0 && e->rt_static_brush_entry <= rt_static_brush_count &&
+	       rt_static_brushes[e->rt_static_brush_entry - 1].ent == e;
+}
+
+static void RT_EmitBrushEmissiveSurfs (
+	entity_t *e, int entuniqueid, msurface_t *const *surfs, int num_surfs, qmodel_t *model)
+{
+	if (num_surfs <= 0 || surfs == NULL)
+		return;
+
+	const QrTransform transf = RT_GetBrushModelMatrix (e);
+	const float       entalpha = ENTALPHA_DECODE (e->alpha);
+	const int         ent_frame = e->frame;
+	const double      prof_lights = RT_Prof_Begin ();
+
+	for (int i = 0; i < num_surfs; i++)
+	{
+		msurface_t  *s = surfs[i];
+		texture_t   *t = s->texinfo->texture;
+		gltexture_t *diffuse_tex = R_TextureAnimation (t, ent_frame)->gltexture;
+		gltexture_t *light_tex = RT_CanonicalLightTex (t, ent_frame);
+
+		rt_uploadsurf_state_t st = {
+			.entuniqueid = entuniqueid,
+			.ent = e,
+			.model = model,
+			.surf = s,
+			.diffuse_tex = diffuse_tex,
+			.light_tex = light_tex,
+			.transform = transf,
+			.has_transform = true,
+			.alpha = entalpha,
+		};
+
+		RT_AddEmissiveLight (&st);
+	}
+
+	if (prof_lights != 0.0)
+		Atomic_AddUInt32 (&rs_covered_emissive_us, (uint32_t)((Sys_DoubleTime () - prof_lights) * 1e6));
+
+	RT_Prof_End (RT_PROF_BRUSH_LIGHTS, prof_lights);
+}
+
+qboolean RT_StaticMovableTryFastDraw (entity_t *e, int entuniqueid)
+{
+	if (rt_light_report_filter.string[0] != '\0' || !RT_StaticMovableCoversEntity (e))
+		return false;
+
+	const rt_movable_model_t *entry = e->model->rt_movable;
+	const uint32_t            num_surfs = (uint32_t)e->model->nummodelsurfaces;
+
+	Atomic_AddUInt32 (&rs_brushpolys, num_surfs);
+	Atomic_AddUInt32 (&rs_covered_surfaces, num_surfs);
+	Atomic_AddUInt32 (&rs_covered_models, 1u);
+
+	RT_EmitBrushEmissiveSurfs (e, entuniqueid, entry->emissiveSurfs, entry->numEmissiveSurfs, e->model);
+	return true;
+}
+
+qboolean RT_StaticBrushTryFastDraw (entity_t *e, int entuniqueid)
+{
+	if (rt_light_report_filter.string[0] != '\0' || !RT_StaticBrushCoversEntity (e))
+		return false;
+
+	const rt_static_brush_entry_t *sb = &rt_static_brushes[e->rt_static_brush_entry - 1];
+	const uint32_t                 num_surfs = (uint32_t)e->model->nummodelsurfaces;
+
+	Atomic_AddUInt32 (&rs_brushpolys, num_surfs);
+	Atomic_AddUInt32 (&rs_covered_surfaces, num_surfs);
+	Atomic_AddUInt32 (&rs_covered_models, 1u);
+
+	RT_EmitBrushEmissiveSurfs (e, entuniqueid, sb->emissiveSurfs, sb->numEmissiveSurfs, e->model);
+	return true;
+}
+
+qboolean RT_StaticBrushOrMovableFastSkipNoEmissive (entity_t *e)
+{
+	if (rt_light_report_filter.string[0] != '\0' || CVAR_TO_BOOL (rt_enable_pvs))
+		return false;
+
+	if (RT_StaticMovableCoversEntity (e))
+		return e->model->rt_movable->numEmissiveSurfs == 0;
+
+	if (RT_StaticBrushCoversEntity (e))
+		return e->rt_static_brush_emissive == 0;
+
+	return false;
 }
 
 static qboolean RT_StaticMovableCovers (const rt_uploadsurf_state_t *s)
 {
-	const rt_movable_model_t *entry;
-
-	if (rt_movable_upload_entry != NULL)
-		return false;
-
-	if (s->model == NULL || s->model == cl.worldmodel || s->model->type != mod_brush)
-		return false;
-
-	entry = s->model->rt_movable;
-
-	if (entry == NULL || entry->numBatches == 0)
+	if (rt_movable_upload_entry != NULL || rt_static_brush_upload_active)
 		return false;
 
 	if (s->is_warp || s->is_teleport || s->alpha < 1.0f)
@@ -1340,10 +1638,7 @@ static qboolean RT_StaticMovableCovers (const rt_uploadsurf_state_t *s)
 	if (s->surf->texinfo->texture->anim_total != 0)
 		return false;
 
-	if (entry->ownerIndex <= 0 || entry->ownerIndex >= cl.num_entities)
-		return false;
-
-	return &cl.entities[entry->ownerIndex] == s->ent;
+	return RT_StaticMovableCoversEntity (s->ent) || RT_StaticBrushCoversEntity (s->ent);
 }
 
 static void RT_StaticMovableApplyTransform (const rt_movable_model_t *entry, const QrTransform *transform)
@@ -1432,6 +1727,90 @@ static qboolean RT_IsStaticBatchGeometry (const rt_uploadsurf_state_t *s)
 	       RT_IsStaticWorldWarpSurface (s->surf, s->surf->texinfo->texture);
 }
 
+static void RT_FlushRasterizedBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s,
+                                     gltexture_t *diffuse_tex, float alpha)
+{
+	QrRasterizedGeometryUploadInfo info = {
+		.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
+		.vertexCount = cbx->batch_verts_count,
+		.pVertices = cbx->batch_verts,
+		.indexCount = cbx->batch_indices_count,
+		.pIndices = cbx->batch_indices,
+		.transform = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent),
+		.color = RT_COLOR_WHITE,
+		.texCoordScale = {diffuse_tex ? diffuse_tex->rtuvscale[0] : 1.0f,
+		                  diffuse_tex ? diffuse_tex->rtuvscale[1] : 1.0f},
+		.texCoordOffset = {diffuse_tex ? diffuse_tex->rtuvoffset[0] : 0.0f,
+		                   diffuse_tex ? diffuse_tex->rtuvoffset[1] : 0.0f},
+		.material = diffuse_tex ? RT_RASTER_MATERIAL (diffuse_tex) : greytexture->rtmaterial,
+		.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
+		                 (RT_UV_TRANSFORM_ACTIVE (diffuse_tex) ? QR_RASTERIZED_GEOMETRY_STATE_TEXCOORD_TRANSFORM : 0),
+		.blendFuncSrc = 0,
+		.blendFuncDst = 0,
+	};
+
+	if (s->alpha_test)
+		info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_ALPHA_TEST;
+
+	if (alpha < 1.0f)
+	{
+		info.color.data[3] = alpha;
+		info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_BLEND_ENABLE;
+		info.blendFuncSrc = QR_BLEND_FACTOR_SRC_ALPHA;
+		info.blendFuncDst = QR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+	}
+	else
+	{
+		info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_DEPTH_WRITE;
+	}
+
+	const double prof_upload = RT_Prof_Begin ();
+	QrResult     r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
+	RT_Prof_End (RT_PROF_BRUSH_UPLOAD, prof_upload);
+	QR_CHECK (r);
+}
+
+static QrGeometryType RT_ResolveBatchGeomType (qboolean is_static_geom)
+{
+	if (rt_movable_upload_entry != NULL)
+		return QR_GEOMETRY_TYPE_STATIC_MOVABLE;
+	if (is_static_geom || rt_static_brush_upload_active)
+		return QR_GEOMETRY_TYPE_STATIC;
+	return QR_GEOMETRY_TYPE_DYNAMIC;
+}
+
+static void RT_RecordBatchFlushStats (
+	const rt_uploadsurf_state_t *s, const QrGeometryUploadInfo *info, int num_surf_verts)
+{
+	if (RT_Bench_Active () && info->geomType == QR_GEOMETRY_TYPE_DYNAMIC)
+	{
+		if (s->ent != NULL)
+		{
+			RT_Bench_AddChurn (RT_CHURN_DYN_BRUSH_BATCHES, 1u);
+			RT_Bench_AddChurn (RT_CHURN_DYN_BRUSH_VERTS, (uint32_t)num_surf_verts);
+		}
+		else if (s->is_warp)
+		{
+			RT_Bench_AddChurn (RT_CHURN_WATER_BATCHES, 1u);
+			RT_Bench_AddChurn (RT_CHURN_WATER_VERTS, (uint32_t)num_surf_verts);
+		}
+		else if (s->is_animated)
+		{
+			RT_Bench_AddChurn (RT_CHURN_ANIM_BATCHES, 1u);
+			RT_Bench_AddChurn (RT_CHURN_ANIM_VERTS, (uint32_t)num_surf_verts);
+		}
+	}
+
+	if (rt_movable_upload_entry != NULL)
+		RT_StaticMovableRecordBatch (info->uniqueID);
+
+	if (rt_static_brush_upload_active)
+	{
+		rt_static_brush_uploaded_batches++;
+		rt_static_brush_uploaded_verts += num_surf_verts;
+	}
+}
+
 static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, uint32_t *brushpasses)
 {
 	if (cbx->batch_verts_count == 0 || cbx->batch_indices_count == 0)
@@ -1477,45 +1856,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 
 		// worldmodel must be uploaded only once
 		assert (!is_static_geom);
-
-		QrRasterizedGeometryUploadInfo info = {
-			.renderType = QR_RASTERIZED_GEOMETRY_RENDER_TYPE_DEFAULT,
-			.vertexCount = num_surf_verts,
-			.pVertices = vertices,
-			.indexCount = num_surf_indices,
-			.pIndices = indices,
-			.transform = RT_GetBrushModelMatrix (s->ent),
-			.color = RT_COLOR_WHITE,
-			.texCoordScale = {diffuse_tex ? diffuse_tex->rtuvscale[0] : 1.0f, diffuse_tex ? diffuse_tex->rtuvscale[1] : 1.0f},
-			.texCoordOffset = {diffuse_tex ? diffuse_tex->rtuvoffset[0] : 0.0f, diffuse_tex ? diffuse_tex->rtuvoffset[1] : 0.0f},
-			.material = diffuse_tex ? RT_RASTER_MATERIAL (diffuse_tex) : greytexture->rtmaterial,
-			.pipelineState = QR_RASTERIZED_GEOMETRY_STATE_DEPTH_TEST |
-			                 (RT_UV_TRANSFORM_ACTIVE (diffuse_tex) ? QR_RASTERIZED_GEOMETRY_STATE_TEXCOORD_TRANSFORM : 0),
-			.blendFuncSrc = 0,
-			.blendFuncDst = 0,
-		};
-
-		if (s->alpha_test)
-		{
-			info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_ALPHA_TEST;
-		}
-
-		if (alpha < 1.0f)
-		{
-			info.color.data[3] = alpha;
-			info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_BLEND_ENABLE;
-			info.blendFuncSrc = QR_BLEND_FACTOR_SRC_ALPHA;
-			info.blendFuncDst = QR_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-		}
-		else
-		{
-			info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_DEPTH_WRITE;
-		}
-
-		const double prof_upload = RT_Prof_Begin ();
-		QrResult r = qrUploadRasterizedGeometry (vulkan_globals.instance, &info, NULL, NULL);
-		RT_Prof_End (RT_PROF_BRUSH_UPLOAD, prof_upload);
-		QR_CHECK (r);
+		RT_FlushRasterizedBatch (cbx, s, diffuse_tex, alpha);
 	}
 	else
 	{
@@ -1532,8 +1873,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 			    (RT_UV_TRANSFORM_ACTIVE (diffuse_tex) ? QR_GEOMETRY_UPLOAD_TEXCOORD_TRANSFORM_BIT : 0) |
 			    (cbx->batch_emission_ray_only ? QR_GEOMETRY_UPLOAD_EMISSION_RAY_ONLY_BIT : 0) |
                 QR_GEOMETRY_UPLOAD_GENERATE_NORMALS_BIT,
-			.geomType = rt_movable_upload_entry != NULL ? QR_GEOMETRY_TYPE_STATIC_MOVABLE :
-			            (is_static_geom ? QR_GEOMETRY_TYPE_STATIC : QR_GEOMETRY_TYPE_DYNAMIC),
+			.geomType = RT_ResolveBatchGeomType (is_static_geom),
 			.passThroughType = 
 			    is_mirror ? QR_GEOMETRY_PASS_THROUGH_TYPE_MIRROR :
 			    s->is_water ? QR_GEOMETRY_PASS_THROUGH_TYPE_WATER_REFLECT_REFRACT :
@@ -1579,7 +1919,8 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 			.defaultRoughness = CVAR_TO_FLOAT (rt_brush_rough),
 			.defaultMetallicity = CVAR_TO_FLOAT (rt_brush_metal),
 			.defaultEmission = 0,
-			.transform = RT_GetBrushModelMatrix (s->ent),
+			.transform = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent),
+			.stainObjectId = (s->ent != NULL && s->model != cl.worldmodel) ? ((uint32_t)s->entuniqueid + 1u) : 0u,
 		};
 
 		if (is_teleport_portal)
@@ -1606,8 +1947,7 @@ static void RT_FlushBatch (cb_context_t *cbx, const rt_uploadsurf_state_t *s, ui
 		RT_Prof_End (RT_PROF_BRUSH_UPLOAD, prof_upload);
 		QR_CHECK (r);
 
-		if (rt_movable_upload_entry != NULL)
-			RT_StaticMovableRecordBatch (info.uniqueID);
+		RT_RecordBatchFlushStats (s, &info, num_surf_verts);
 	}
 
 	RT_ClearBatch (cbx);
@@ -1849,7 +2189,7 @@ typedef struct
 	rt_dtal_buried_entry_t  entries[RT_DTAL_BURIED_CACHE];
 } rt_dtal_buried_cache_t;
 
-static uint32_t rt_dtal_buried_generation = 1;
+static atomic_uint32_t rt_dtal_buried_generation;
 static THREAD_LOCAL rt_dtal_buried_cache_t rt_dtal_buried_cache;
 
 static atomic_uint32_t rt_buried_traces;
@@ -1859,10 +2199,11 @@ static atomic_uint32_t rt_buried_model_hits;
 
 static rt_dtal_buried_entry_t *RT_BuriedCacheEntry (size_t index)
 {
-	if (RT_CacheGenerationStale (rt_dtal_buried_cache.generation, rt_dtal_buried_generation))
+	const uint32_t buried_gen = RT_LoadNonZeroGeneration (&rt_dtal_buried_generation);
+	if (RT_CacheGenerationStale (rt_dtal_buried_cache.generation, buried_gen))
 	{
 		memset (rt_dtal_buried_cache.entries, 0, sizeof (rt_dtal_buried_cache.entries));
-		rt_dtal_buried_cache.generation = rt_dtal_buried_generation;
+		rt_dtal_buried_cache.generation = buried_gen;
 	}
 
 	return &rt_dtal_buried_cache.entries[index];
@@ -1870,10 +2211,7 @@ static rt_dtal_buried_entry_t *RT_BuriedCacheEntry (size_t index)
 
 static void RT_BuriedCacheReset (void)
 {
-	rt_dtal_buried_generation++;
-
-	if (rt_dtal_buried_generation == 0)
-		rt_dtal_buried_generation = 1;
+	RT_BumpNonZeroGeneration (&rt_dtal_buried_generation);
 
 	Atomic_StoreUInt32 (&rt_buried_traces, 0);
 	Atomic_StoreUInt32 (&rt_buried_hits, 0);
@@ -1992,22 +2330,13 @@ static void RT_UploadEmissiveLight (const QrTexturedAreaLightUploadInfo *light_i
 			if (buried)
 			{
 				Atomic_AddUInt32 (&rt_emis_stats.buried, 1);
+				RT_LightBudgetRelease (1);
 				return;
 			}
 		}
 
 		QrResult r = qrUploadTexturedAreaLight (vulkan_globals.instance, &li);
 		QR_CHECK (r);
-
-		/* The geometry moved to get here, so the light is only promised the reach of a light of
-		   a moving entity. */
-		if (CVAR_TO_FLOAT (rt_cluster_dlights) != 0)
-		{
-			const float power = li.area * li.meanEmiss *
-			                    (li.color.data[0] * 0.2125f + li.color.data[1] * 0.7154f + li.color.data[2] * 0.0721f);
-
-			RT_ClusterLightAddPower (li.uniqueID, center, RT_ClusterLightReach (), power);
-		}
 
 		if (CVAR_TO_FLOAT (rt_dtal_debug) == 1.0f)
 		{
@@ -2409,6 +2738,38 @@ static qboolean RT_EmissiveLightParamsForTex(gltexture_t *light_tex, rt_emissive
 	return true;
 }
 
+static qboolean RT_TextureRingHasLight (texture_t *start)
+{
+	rt_emissive_params_t params;
+
+	for (texture_t *t = start; t != NULL; t = t->anim_next)
+	{
+		if (t->gltexture && RT_EmissiveLightParamsForTex (t->gltexture, &params))
+			return true;
+
+		if (!t->anim_next || t->anim_next == start)
+			break;
+	}
+
+	return false;
+}
+
+static qboolean RT_BrushSurfaceCanEmitLight (const msurface_t *surf)
+{
+	texture_t *t = (surf && surf->texinfo) ? surf->texinfo->texture : NULL;
+
+	if (!t)
+		return false;
+
+	if (RT_TextureRingHasLight (t))
+		return true;
+
+	if (t->alternate_anims && RT_TextureRingHasLight (t->alternate_anims))
+		return true;
+
+	return false;
+}
+
 /*
 =================
 RT_CanonicalLightTex
@@ -2505,15 +2866,6 @@ static int                    rt_dtal_parent_source_capacity;
 static int                   *rt_dtal_group_proxy;
 static int                    rt_dtal_group_proxy_capacity;
 
-typedef struct rt_dtal_group_cluster_s
-{
-	uint32_t count;
-	uint32_t clusters[QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS];
-} rt_dtal_group_cluster_t;
-
-static rt_dtal_group_cluster_t *rt_dtal_group_clusters;
-static int                      rt_dtal_group_cluster_capacity;
-
 static qboolean rt_dtal_groups_active;
 static qboolean rt_dtal_groups_failed;
 static qboolean rt_dtal_groups_rebuild_pending;
@@ -2521,7 +2873,6 @@ static qboolean rt_dtal_groups_rebuild_pending;
 static int rt_dtal_group_inputs;
 static int rt_dtal_group_oversized;
 static int rt_dtal_group_budget_refused;
-static int rt_dtal_group_coverage_refused;
 static int rt_dtal_group_builds;
 static int rt_dtal_group_reuses;
 
@@ -2600,8 +2951,6 @@ typedef struct
 	uint64_t uid;
 	uint64_t stamp;
 	uint32_t buried;
-	uint32_t coverage_count;
-	uint32_t coverage[QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS];
 	uint32_t effective;
 } rt_dtal_lod_node_state_t;
 
@@ -2620,7 +2969,6 @@ static int                    rt_dtal_lod_upload_member_count;
 
 static int rt_dtal_lod_node_records;
 static int rt_dtal_lod_group_records;
-static int rt_dtal_lod_coverage_refused;
 static int rt_dtal_lod_buried_refused;
 
 void RT_DtalLodRequestRebuild (void)
@@ -2681,7 +3029,6 @@ static void RT_DtalLod_ResetState (void)
 
 	rt_dtal_lod_node_records = 0;
 	rt_dtal_lod_group_records = 0;
-	rt_dtal_lod_coverage_refused = 0;
 	rt_dtal_lod_buried_refused = 0;
 	rt_dtal_lod_node_generation++;
 }
@@ -2834,56 +3181,21 @@ static void RT_DtalLod_BuildEffective (void)
 	if (groupCount > 0)
 		memset (rt_dtal_lod_group_merged, 0, (size_t) groupCount * sizeof (uint8_t));
 
-	rt_dtal_lod_coverage_refused = 0;
 	rt_dtal_lod_buried_refused = 0;
 
 	const rt_dtal_lod_node_t *nodes = RT_Dtal_Lod_Nodes (rt_dtal_lod_state);
 	const uint32_t           *members = RT_Dtal_Lod_Members (rt_dtal_lod_state);
 	const float               clearance = CVAR_TO_FLOAT (rt_dtal_clearance);
 
+	(void)members;
 	for (uint32_t n = 0; n < nodeCount; n++)
 	{
 		const rt_dtal_lod_node_t *node = &nodes[n];
 		rt_dtal_lod_node_state_t *state = &rt_dtal_lod_node_states[n];
 
-		state->coverage_count = 0;
 		state->effective = 1;
 
-		for (uint32_t m = 0; m < node->memberCount && state->effective; m++)
-		{
-			const uint32_t                 gi = members[node->firstMember + m];
-			const rt_dtal_group_cluster_t *coverage = &rt_dtal_group_clusters[gi];
-
-			for (uint32_t k = 0; k < coverage->count && state->effective; k++)
-			{
-				qboolean seen = false;
-
-				for (uint32_t c = 0; c < state->coverage_count; c++)
-				{
-					if (state->coverage[c] == coverage->clusters[k])
-					{
-						seen = true;
-						break;
-					}
-				}
-
-				if (seen)
-					continue;
-
-				if (state->coverage_count >= QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS)
-				{
-					state->effective = 0;
-					break;
-				}
-
-				state->coverage[state->coverage_count++] = coverage->clusters[k];
-			}
-		}
-
-		if (!state->effective)
-			rt_dtal_lod_coverage_refused++;
-
-		if (state->effective && clearance > 0.0f)
+		if (clearance > 0.0f)
 		{
 			const qboolean traceCached = state->stamp == rt_dtal_lod_node_generation && state->uid == node->uid;
 			qboolean       buried = 0;
@@ -2918,6 +3230,41 @@ static void RT_DtalLod_BuildEffective (void)
 			for (uint32_t m = 0; m < node->memberCount; m++)
 				rt_dtal_lod_group_merged[members[node->firstMember + m]] = 1;
 		}
+	}
+}
+
+static qboolean RT_DtalGroupIsUnmergedNonProxy (int gi)
+{
+	if (rt_dtal_lod_group_merged != NULL && rt_dtal_lod_group_merged[gi])
+		return false;
+	if (rt_dtal_group_proxy != NULL && rt_dtal_group_proxy[gi] >= 0 &&
+	    rt_dtal_group_proxy[gi] < rt_wldlights_proxy_count)
+		return false;
+	return true;
+}
+
+static void RT_AppendUnmergedLodGroups (int groupCount)
+{
+	for (int gi = 0; gi < groupCount; gi++)
+	{
+		if (!RT_DtalGroupIsUnmergedNonProxy (gi))
+			continue;
+
+		const rt_dtal_group_t *group = &rt_dtal_build->groups[gi];
+		QrDtalGroupUploadInfo *parent = &rt_dtal_lod_upload_parents[rt_dtal_lod_upload_parent_count];
+
+		*parent = rt_dtal_parents[gi];
+		parent->memberBase = (uint32_t) rt_dtal_lod_upload_member_count;
+
+		for (int32_t m = 0; m < group->memberCount; m++)
+		{
+			rt_dtal_lod_upload_members[rt_dtal_lod_upload_member_count + m] =
+			    rt_dtal_members[group->firstMember + m];
+		}
+
+		rt_dtal_lod_upload_member_count += (int) group->memberCount;
+		rt_dtal_lod_upload_parent_count++;
+		rt_dtal_lod_group_records++;
 	}
 }
 
@@ -3018,24 +3365,7 @@ static int RT_DtalLod_BuildUpload (void)
 		rt_dtal_lod_node_records++;
 	}
 
-	for (int gi = 0; gi < groupCount; gi++)
-	{
-		if (rt_dtal_lod_group_merged != NULL && rt_dtal_lod_group_merged[gi])
-			continue;
-
-		const rt_dtal_group_t *group = &rt_dtal_build->groups[gi];
-		QrDtalGroupUploadInfo *parent = &rt_dtal_lod_upload_parents[rt_dtal_lod_upload_parent_count];
-
-		*parent = rt_dtal_parents[gi];
-		parent->memberBase = (uint32_t) rt_dtal_lod_upload_member_count;
-
-		memcpy (&rt_dtal_lod_upload_members[rt_dtal_lod_upload_member_count], &rt_dtal_members[group->firstMember],
-		        (size_t) group->memberCount * sizeof (QrDtalMemberUpload));
-
-		rt_dtal_lod_upload_member_count += (int) group->memberCount;
-		rt_dtal_lod_upload_parent_count++;
-		rt_dtal_lod_group_records++;
-	}
+	RT_AppendUnmergedLodGroups (groupCount);
 
 	return 1;
 }
@@ -3202,7 +3532,6 @@ static void RT_DtalGroups_BeginCollect (void)
 	rt_dtal_group_inputs = 0;
 	rt_dtal_group_oversized = 0;
 	rt_dtal_group_budget_refused = 0;
-	rt_dtal_group_coverage_refused = 0;
 	rt_dtal_source_count = 0;
 	rt_dtal_input_signature = RT_DTAL_SIGNATURE_SEED;
 
@@ -3255,7 +3584,7 @@ static void RT_DtalGroups_Feed (const QrTexturedAreaLightUploadInfo *light_info,
 		light_info->lightShaftsFalloff > 0.0f ? CLAMP (0.0f, light_info->lightShaftsFalloff, 4.0f) : 1.0f;
 	VectorCopy (light_info->color.data, source->params.color);
 	VectorCopy (light_info->normal.data, source->normal);
-	source->reach = RT_ClusterLightReachStatic ();
+	source->reach = RT_LightReachStatic ();
 
 	vec3_t center;
 	RT_TexturedAreaLightCenter (light_info, center);
@@ -3311,9 +3640,7 @@ static void RT_DtalGroups_FillUpload (void)
 	    !RT_DtalReserve ((void **)&rt_dtal_parent_source, &rt_dtal_parent_source_capacity, groupCount,
 	                     (int)sizeof (int32_t)) ||
 	    !RT_DtalReserve ((void **)&rt_dtal_group_proxy, &rt_dtal_group_proxy_capacity, groupCount,
-	                     (int)sizeof (int)) ||
-	    !RT_DtalReserve ((void **)&rt_dtal_group_clusters, &rt_dtal_group_cluster_capacity, groupCount,
-	                     (int)sizeof (rt_dtal_group_cluster_t)))
+	                     (int)sizeof (int)))
 	{
 		rt_dtal_groups_failed = true;
 		return;
@@ -3356,47 +3683,6 @@ static void RT_DtalGroups_FillUpload (void)
 
 		rt_dtal_parent_source[gi] = sourceIndex;
 		rt_dtal_group_proxy[gi] = -1;
-
-		rt_dtal_group_cluster_t *coverage = &rt_dtal_group_clusters[gi];
-		coverage->count = 0;
-
-		const int stride = group->memberCount > 64 ? group->memberCount / 64 : 1;
-
-		for (int mi = 0; mi < group->memberCount; mi += stride)
-		{
-			const rt_dtal_member_t *member = &build->members[group->firstMember + mi];
-			vec3_t                  member_center;
-
-			VectorCopy (member->center, member_center);
-
-			const int cluster = RT_ResolvePointCluster (member_center);
-
-			if (cluster <= 0)
-				continue;
-
-			qboolean seen = false;
-
-			for (uint32_t k = 0; k < coverage->count; k++)
-			{
-				if (coverage->clusters[k] == (uint32_t) cluster)
-				{
-					seen = true;
-					break;
-				}
-			}
-
-			if (seen)
-				continue;
-
-			if (coverage->count >= QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS)
-			{
-				rt_dtal_group_coverage_refused++;
-				rt_dtal_groups_failed = true;
-				return;
-			}
-
-			coverage->clusters[coverage->count++] = (uint32_t) cluster;
-		}
 
 		for (int mi = 0; mi < group->memberCount; mi++)
 		{
@@ -3528,7 +3814,7 @@ static void RT_DtalGroups_Rebuild (void)
 		return;
 	}
 
-	if (rt_dtal_group_budget_refused > 0 || rt_dtal_group_coverage_refused > 0)
+	if (rt_dtal_group_budget_refused > 0)
 	{
 		rt_dtal_groups_active = false;
 		rt_dtal_groups_failed = true;
@@ -3537,9 +3823,9 @@ static void RT_DtalGroups_Rebuild (void)
 		rt_dtal_build_signature = rt_dtal_input_signature;
 		rt_dtal_build_spacing = spacing;
 		rt_dtal_build_mode = mode;
-		Con_DWarning ("RT: the DTAL group collection was incomplete (%i refused, %i coverage refusals); "
+		Con_DWarning ("RT: the DTAL group collection was incomplete (%i refused); "
 		              "the per-piece lights stay\n",
-		              rt_dtal_group_budget_refused, rt_dtal_group_coverage_refused);
+		              rt_dtal_group_budget_refused);
 		return;
 	}
 
@@ -3688,7 +3974,6 @@ static void RT_DtalGroups_Register (qboolean lodUploaded)
 		const rt_dtal_lod_node_t *nodes = RT_Dtal_Lod_Nodes (rt_dtal_lod_state);
 		const uint32_t            nodeCount = RT_Dtal_Lod_NodeCount (rt_dtal_lod_state);
 		const uint32_t           *members = RT_Dtal_Lod_Members (rt_dtal_lod_state);
-		const float               nudge = 2.0f;
 
 		for (uint32_t n = 0; n < nodeCount; n++)
 		{
@@ -3699,25 +3984,15 @@ static void RT_DtalGroups_Register (qboolean lodUploaded)
 
 			const rt_dtal_lod_node_t *node = &nodes[n];
 			const float               reach = rt_dtal_parents[members[node->firstMember]].reach;
-			vec3_t                    origin;
 
-			origin[0] = node->center[0] + nudge * node->normal[0];
-			origin[1] = node->center[1] + nudge * node->normal[1];
-			origin[2] = node->center[2] + nudge * node->normal[2];
-
-			if (state->coverage_count > 0)
-				RT_ClusterLightAddMulti (node->uid, origin, reach, node->boundsRadius, state->coverage,
-				                         state->coverage_count, node->power);
-			else
-				RT_ClusterLightAddPower (node->uid, origin, reach, node->power);
+			RT_LightGridReachAdd (node->uid, reach);
 		}
 	}
 
 	for (int gi = 0; gi < rt_dtal_build->groupCount; gi++)
 	{
-		const rt_dtal_group_t         *group = &rt_dtal_build->groups[gi];
-		const rt_dtal_source_t        *source = &rt_dtal_sources[rt_dtal_parent_source[gi]];
-		const rt_dtal_group_cluster_t *coverage = &rt_dtal_group_clusters[gi];
+		const rt_dtal_group_t  *group = &rt_dtal_build->groups[gi];
+		const rt_dtal_source_t *source = &rt_dtal_sources[rt_dtal_parent_source[gi]];
 
 		if (lodUploaded && rt_dtal_lod_group_merged != NULL &&
 		    rt_dtal_lod_group_merged[gi])
@@ -3727,15 +4002,7 @@ static void RT_DtalGroups_Register (qboolean lodUploaded)
 		    rt_dtal_group_proxy[gi] < rt_wldlights_proxy_count)
 			continue;
 
-		if (coverage->count > 0)
-		{
-			RT_ClusterLightAddMulti (group->uid, group->center, source->reach, group->boundsRadius,
-			                         coverage->clusters, coverage->count, group->refPower);
-		}
-		else
-		{
-			RT_ClusterLightAddPower (group->uid, group->center, source->reach, group->refPower);
-		}
+		RT_LightGridReachAdd (group->uid, source->reach);
 	}
 }
 
@@ -4249,7 +4516,7 @@ extern atomic_uint32_t rt_require_static_submit;
 void RT_DtalRequestRebuild (void)
 {
 	rt_dtal_groups_rebuild_pending = true;
-	Atomic_StoreUInt32 (&rt_require_static_submit, true);
+	Atomic_StoreUInt32 (&rt_require_world_light_recollect, true);
 }
 
 void RT_DtalRebuild_f (void)
@@ -4941,6 +5208,55 @@ int RT_AddAliasEmissiveLights (qmodel_t *model, gltexture_t *tex, uint64_t base_
 	                                     transform, light_offset, min_area, max_lights, budget, model_size, proxy_floor);
 }
 
+#define RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE 512
+
+typedef struct
+{
+	const qmodel_t                *model;
+	const msurface_t              *surf;
+	rt_brush_emissive_local_fit_t  fit;
+} rt_brush_emissive_fit_entry_t;
+
+typedef struct
+{
+	uint32_t                      generation;
+	rt_brush_emissive_fit_entry_t entries[RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE];
+} rt_brush_emissive_fit_cache_t;
+
+static atomic_uint32_t rt_brushcluster_cache_generation;
+static THREAD_LOCAL rt_brush_emissive_fit_cache_t rt_brush_emissive_fit_cache;
+
+static const rt_brush_emissive_local_fit_t *RT_LookupBrushEmissiveFit (
+	const qmodel_t *model, const msurface_t *surf, const QrVertex *verts, int vertcount,
+	rt_brush_emissive_local_fit_t *scratch_fit)
+{
+	const uint32_t brush_gen = RT_LoadNonZeroGeneration (&rt_brushcluster_cache_generation);
+	if (RT_CacheGenerationStale (rt_brush_emissive_fit_cache.generation, brush_gen))
+	{
+		for (size_t i = 0; i < RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE; i++)
+			rt_brush_emissive_fit_cache.entries[i] = (rt_brush_emissive_fit_entry_t){0};
+		rt_brush_emissive_fit_cache.generation = brush_gen;
+	}
+
+	const size_t idx = (((size_t)(uintptr_t)model / sizeof (void *)) * 1315423911u ^
+	                    ((size_t)(uintptr_t)surf / sizeof (void *))) % RT_BRUSH_EMISSIVE_FIT_CACHE_SIZE;
+	rt_brush_emissive_fit_entry_t *entry = &rt_brush_emissive_fit_cache.entries[idx];
+
+	if (entry->model == model && entry->surf == surf && entry->fit.valid)
+		return &entry->fit;
+
+	RT_ComputeLocalBrushEmissiveFit (
+		verts, vertcount,
+		surf->plane ? surf->plane->normal : NULL,
+		(surf->flags & SURF_PLANEBACK) != 0,
+		scratch_fit);
+
+	entry->model = model;
+	entry->surf = surf;
+	entry->fit = *scratch_fit;
+	return &entry->fit;
+}
+
 static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 {
 	/* A static world light is collected regardless of rt_truelight: the cvar gates only its
@@ -4952,6 +5268,10 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		return;
 
 	gltexture_t *light_tex = s->light_tex ? s->light_tex : s->diffuse_tex;
+	if (!is_static_geom && rt_light_report_filter.string[0] == '\0' &&
+	    (!light_tex || !light_tex->rtislight || !(light_tex->rtlightgain > 0.0f)))
+		return;
+
 	rt_emis_watch_t *watch = RT_EmisWatch (light_tex ? light_tex->name : NULL);
 
 	Atomic_AddUInt32 (&rt_emis_stats.surfaces, 1);
@@ -5023,7 +5343,7 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		}
 	}
 
-	const QrTransform transf = RT_GetBrushModelMatrix (s->ent);
+	const QrTransform transf = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent);
 	const int        vertcount = s->surf->numedges;
 	const QrVertex  *verts = rtallbrushvertices + s->surf->vbo_firstvert;
 
@@ -5035,58 +5355,24 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		return;
 	}
 
-	vec3_t accum_center = {0, 0, 0};
-	vec3_t accum_normal = {0, 0, 0};
-	float  total_area = 0.0f;
-	int    num_tris = 0;
+	rt_brush_emissive_local_fit_t       local_fit_buf;
+	const rt_brush_emissive_local_fit_t *local_fit = NULL;
 
-	float ss = 0.0f, st = 0.0f, tt = 0.0f, ssum = 0.0f, tsum = 0.0f;
-	vec3_t sx = {0, 0, 0}, tx = {0, 0, 0}, psum = {0, 0, 0};
-
-	for (int i = 0; i < vertcount; i++)
+	if (!is_static_geom && s->model != NULL && s->ent != NULL)
 	{
-		QrFloat3D    p = ApplyTransform (&transf, verts[i].position);
-		const float  su = verts[i].texCoord[0];
-		const float  tv = verts[i].texCoord[1];
-
-		ss += su * su;
-		st += su * tv;
-		tt += tv * tv;
-		ssum += su;
-		tsum += tv;
-
-		VectorMA (sx, su, p.data, sx);
-		VectorMA (tx, tv, p.data, tx);
-		VectorAdd (psum, p.data, psum);
-
-		if (i >= 2)
-		{
-			const QrFloat3D p0 = ApplyTransform (&transf, verts[0].position);
-			const QrFloat3D p1 = ApplyTransform (&transf, verts[i - 1].position);
-			const QrFloat3D p2 = p;
-
-			vec3_t e1, e2, cross;
-			VectorSubtract (p1.data, p0.data, e1);
-			VectorSubtract (p2.data, p0.data, e2);
-			CrossProduct (e1, e2, cross);
-
-			const float area = 0.5f * VectorLength (cross);
-			if (area <= 0.0f)
-				continue;
-
-			vec3_t tri_center;
-			VectorAdd (p0.data, p1.data, tri_center);
-			VectorAdd (tri_center, p2.data, tri_center);
-			VectorScale (tri_center, 1.0f / 3.0f, tri_center);
-
-			VectorMA (accum_center, area, tri_center, accum_center);
-			VectorAdd (accum_normal, cross, accum_normal);
-			total_area += area;
-			num_tris++;
-		}
+		local_fit = RT_LookupBrushEmissiveFit (s->model, s->surf, verts, vertcount, &local_fit_buf);
+	}
+	else
+	{
+		RT_ComputeLocalBrushEmissiveFit (
+			verts, vertcount,
+			s->surf->plane ? s->surf->plane->normal : NULL,
+			(s->surf->flags & SURF_PLANEBACK) != 0,
+			&local_fit_buf);
+		local_fit = &local_fit_buf;
 	}
 
-	if (num_tris == 0 || total_area <= 0.0f)
+	if (!local_fit->valid || local_fit->total_area <= 0.0f)
 	{
 		Atomic_AddUInt32 (&rt_emis_stats.degenerate, 1);
 		if (watch)
@@ -5094,17 +5380,19 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		return;
 	}
 
+	const float total_area = local_fit->total_area;
+	const qboolean fit_ok = local_fit->fit_ok != 0;
+	vec3_t A, B, C, world_center, normal;
+	RT_TransformBrushEmissiveFit (local_fit, &transf, A, B, C, world_center, normal);
+
 	rt_light_t *style_ov = RT_LIGHT_Find (light_tex->name);
 	const qboolean style_override = (style_ov != NULL && style_ov->has_style);
 
 	if ((style_override || light_tex->rtlightstyles) && CVAR_TO_BOOL (rt_light_styles))
 	{
-		vec3_t center;
-		VectorScale (accum_center, 1.0f / total_area, center);
-
 		const float style_scale =
 		    style_override ? CLAMP (0.0f, (float)d_lightstylevalue[CLAMP (0, style_ov->style, 255)] * (1.0f / 256.0f), 1.0f)
-		                   : RT_SurfaceLightStyleScale (s->surf, center);
+		                   : RT_SurfaceLightStyleScale (s->surf, world_center);
 
 		if (watch)
 		{
@@ -5131,103 +5419,6 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 				RT_EmisNoteSkip (light_tex->name, "lightstyle off");
 				return;
 			}
-		}
-	}
-
-	vec3_t normal;
-	{
-		vec3_t accum_normal_dir;
-		VectorCopy (accum_normal, accum_normal_dir);
-		VectorNormalize (accum_normal_dir);
-
-		if (s->surf->plane != NULL)
-		{
-			vec3_t pn;
-			VectorCopy (s->surf->plane->normal, pn);
-			if (s->surf->flags & SURF_PLANEBACK)
-			{
-				pn[0] = -pn[0];
-				pn[1] = -pn[1];
-				pn[2] = -pn[2];
-			}
-			normal[0] = transf.matrix[0][0] * pn[0] + transf.matrix[0][1] * pn[1] + transf.matrix[0][2] * pn[2];
-			normal[1] = transf.matrix[1][0] * pn[0] + transf.matrix[1][1] * pn[1] + transf.matrix[1][2] * pn[2];
-			normal[2] = transf.matrix[2][0] * pn[0] + transf.matrix[2][1] * pn[1] + transf.matrix[2][2] * pn[2];
-			VectorNormalize (normal);
-		}
-		else
-		{
-			VectorCopy (accum_normal_dir, normal);
-		}
-	}
-
-	qboolean fit_ok = false;
-	vec3_t   A = {0, 0, 0}, B = {0, 0, 0}, C = {0, 0, 0};
-
-	{
-		float m[3][3] = {
-			{ ss, st, ssum },
-			{ st, tt, tsum },
-			{ ssum, tsum, (float) vertcount },
-		};
-		float rhs[3][3] = {
-			{ sx[0], sx[1], sx[2] },
-			{ tx[0], tx[1], tx[2] },
-			{ psum[0], psum[1], psum[2] },
-		};
-
-		fit_ok = true;
-		for (int col = 0; col < 3 && fit_ok; col++)
-		{
-			int piv = col;
-			for (int row = col + 1; row < 3; row++)
-			{
-				if (fabs (m[row][col]) > fabs (m[piv][col]))
-					piv = row;
-			}
-			if (fabs (m[piv][col]) < 1e-9f)
-			{
-				fit_ok = false;
-				break;
-			}
-			if (piv != col)
-			{
-				for (int k = 0; k < 3; k++)
-				{
-					float tmp = m[col][k];
-					m[col][k] = m[piv][k];
-					m[piv][k] = tmp;
-					tmp = rhs[col][k];
-					rhs[col][k] = rhs[piv][k];
-					rhs[piv][k] = tmp;
-				}
-			}
-			const float inv = 1.0f / m[col][col];
-			for (int k = 0; k < 3; k++)
-			{
-				m[col][k] *= inv;
-				rhs[col][k] *= inv;
-			}
-			for (int row = 0; row < 3; row++)
-			{
-				if (row == col)
-					continue;
-				const float factor = m[row][col];
-				if (fabs (factor) < 1e-10f)
-					continue;
-				for (int k = 0; k < 3; k++)
-				{
-					m[row][k] -= factor * m[col][k];
-					rhs[row][k] -= factor * rhs[col][k];
-				}
-			}
-		}
-
-		if (fit_ok)
-		{
-			A[0] = rhs[0][0]; A[1] = rhs[0][1]; A[2] = rhs[0][2];
-			B[0] = rhs[1][0]; B[1] = rhs[1][1]; B[2] = rhs[1][2];
-			C[0] = rhs[2][0]; C[1] = rhs[2][1]; C[2] = rhs[2][2];
 		}
 	}
 
@@ -5383,8 +5574,6 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		   the mask instead, which is the emission an unmasked light carries as well. */
 		light_info.material = QR_NO_MATERIAL;
 
-		VectorScale (accum_center, 1.0f / total_area, accum_center);
-
 		const float L = sqrt (total_area);
 
 		vec3_t axis = {0, 0, 1};
@@ -5397,7 +5586,7 @@ static void RT_AddEmissiveLight (const rt_uploadsurf_state_t *s)
 		CrossProduct (normal, u, v);
 
 		vec3_t corner;
-		VectorMA (accum_center, -0.5f * L, u, corner);
+		VectorMA (world_center, -0.5f * L, u, corner);
 		VectorMA (corner, -0.5f * L, v, corner);
 
 		light_info.numVerts = 4;
@@ -5590,6 +5779,8 @@ static void RT_CollectWorldEmissiveLightsAndBuild (void)
 {
 	rt_wldlights_emissive_count = 0;
 	rt_wldlights_proxy_count = 0;
+	rt_wldlights_dynamic_count = 0;
+	rt_wldlights_upload_baked = false;
 	rt_wldlights_style_accepted_dirty = true;
 
 	memset (&rt_emis_stats, 0, sizeof (rt_emis_stats));
@@ -5618,7 +5809,7 @@ qboolean RT_AliasTextureCanEmitLight (gltexture_t *tex)
 	return tex != NULL && RT_EmissiveLightParamsForTex (tex, &params) && params.material != QR_NO_MATERIAL;
 }
 
-#define RT_BRUSHCLUSTER_CACHE_SIZE 256
+#define RT_BRUSHCLUSTER_CACHE_SIZE 2048
 
 typedef struct
 {
@@ -5634,15 +5825,15 @@ typedef struct
 	rt_brushcluster_cacheentry_t entries[RT_BRUSHCLUSTER_CACHE_SIZE];
 } rt_brushcluster_cache_t;
 
-static uint32_t rt_brushcluster_cache_generation = 1;
 static THREAD_LOCAL rt_brushcluster_cache_t rt_brushcluster_cache;
 
 static rt_brushcluster_cacheentry_t *RT_BrushClusterCacheEntry (size_t index)
 {
-	if (RT_CacheGenerationStale (rt_brushcluster_cache.generation, rt_brushcluster_cache_generation))
+	const uint32_t brush_gen = RT_LoadNonZeroGeneration (&rt_brushcluster_cache_generation);
+	if (RT_CacheGenerationStale (rt_brushcluster_cache.generation, brush_gen))
 	{
 		memset (rt_brushcluster_cache.entries, 0, sizeof (rt_brushcluster_cache.entries));
-		rt_brushcluster_cache.generation = rt_brushcluster_cache_generation;
+		rt_brushcluster_cache.generation = brush_gen;
 	}
 
 	return &rt_brushcluster_cache.entries[index];
@@ -5650,10 +5841,7 @@ static rt_brushcluster_cacheentry_t *RT_BrushClusterCacheEntry (size_t index)
 
 void RT_BrushClusterCacheReset (void)
 {
-	rt_brushcluster_cache_generation++;
-
-	if (rt_brushcluster_cache_generation == 0)
-		rt_brushcluster_cache_generation = 1;
+	RT_BumpNonZeroGeneration (&rt_brushcluster_cache_generation);
 
 	RT_BuriedCacheReset ();
 
@@ -5695,12 +5883,57 @@ static int RT_ResolveBrushSurfCluster (const rt_uploadsurf_state_t *s, const QrV
 	return ce->cluster;
 }
 
+static qboolean RT_BatchSurfaceNeedsEmissive (const rt_uploadsurf_state_t *s)
+{
+	if (s->model == cl.worldmodel || rt_movable_upload_entry != NULL || rt_static_brush_upload_active)
+		return false;
+	return !s->has_precomputed_flags || s->may_emit_light || rt_light_report_filter.string[0] != '\0';
+}
+
+static void RT_BatchSurfaceAttributes (const rt_uploadsurf_state_t *s, QrVertex *batch_verts, int num_surf_verts)
+{
+	if (s->ent && s->model != cl.worldmodel)
+	{
+		const double   prof_cluster = RT_Prof_Begin ();
+		const uint32_t cluster = (uint32_t)RT_ResolveBrushSurfCluster (s, batch_verts, num_surf_verts);
+		RT_Prof_End (RT_PROF_BRUSH_CLUSTER, prof_cluster);
+
+		for (int i = 0; i < num_surf_verts; i++)
+			batch_verts[i].cluster = cluster;
+	}
+
+	if (CVAR_TO_BOOL (rt_light_styles) && (!s->has_precomputed_flags || s->has_light_styles))
+	{
+		const double      prof_matrix = RT_Prof_Begin ();
+		const QrTransform transform = s->has_transform ? s->transform : RT_GetBrushModelMatrix (s->ent);
+		RT_Prof_End (RT_PROF_BRUSH_MATRIX, prof_matrix);
+		const double   prof_styles = RT_Prof_Begin ();
+		const uint32_t packed_styles = RT_PackSurfaceLightStyles (s, batch_verts, num_surf_verts, &transform);
+		RT_Prof_End (RT_PROF_BRUSH_STYLES, prof_styles);
+
+		if (packed_styles != 0)
+		{
+			for (int i = 0; i < num_surf_verts; i++)
+				batch_verts[i].lightStyles = packed_styles;
+		}
+	}
+}
+
+static qboolean RT_BatchSurfaceIsEmissionRayOnly (const rt_uploadsurf_state_t *s)
+{
+	if (s->has_precomputed_flags)
+		return s->emission_ray_only;
+
+	rt_emissive_params_t emissive_params;
+	return !RT_EmissiveLightParamsForTex (s->light_tex ? s->light_tex : s->diffuse_tex, &emissive_params);
+}
+
 static void RT_BatchSurface (cb_context_t *cbx, const rt_uploadsurf_state_t *s, uint32_t *brushpasses)
 {
 	int num_surf_verts = s->surf->numedges;
 	int num_surf_indices = RT_GetFanIndexCount (num_surf_verts);
 
-	if (s->model != cl.worldmodel)
+	if (RT_BatchSurfaceNeedsEmissive (s))
 	{
 		const double prof_lights = RT_Prof_Begin ();
 		RT_AddEmissiveLight (s);
@@ -5708,45 +5941,21 @@ static void RT_BatchSurface (cb_context_t *cbx, const rt_uploadsurf_state_t *s, 
 	}
 
 	if (cbx->batch_indices_count + num_surf_indices > MAX_BATCH_INDICES ||
-		cbx->batch_verts_count + num_surf_verts > MAX_BATCH_VERTS)
+	    cbx->batch_verts_count + num_surf_verts > MAX_BATCH_VERTS)
 	{
 		RT_FlushBatch (cbx, s, brushpasses);
 	}
 
 	const double prof_pack = RT_Prof_Begin ();
 	RT_WriteFanIndices (cbx->batch_verts_count, num_surf_verts, &cbx->batch_indices[cbx->batch_indices_count]);
-	QrVertex *batch_verts = &cbx->batch_verts[cbx->batch_verts_count];
-	memcpy (batch_verts, rtallbrushvertices + s->surf->vbo_firstvert, sizeof (QrVertex) * num_surf_verts);
+	QrVertex       *batch_verts = &cbx->batch_verts[cbx->batch_verts_count];
+	const QrVertex *src_verts = rtallbrushvertices + s->surf->vbo_firstvert;
+	for (int i = 0; i < num_surf_verts; i++)
+		batch_verts[i] = src_verts[i];
 
-	if (s->ent && s->model != cl.worldmodel)
-	{
-		const double prof_cluster = RT_Prof_Begin ();
-		const uint32_t cluster = (uint32_t) RT_ResolveBrushSurfCluster (s, batch_verts, num_surf_verts);
-		RT_Prof_End (RT_PROF_BRUSH_CLUSTER, prof_cluster);
-
-		for (int i = 0; i < num_surf_verts; i++)
-			batch_verts[i].cluster = cluster;
-	}
-
-	{
-		const double prof_matrix = RT_Prof_Begin ();
-		const QrTransform transform = RT_GetBrushModelMatrix (s->ent);
-		RT_Prof_End (RT_PROF_BRUSH_MATRIX, prof_matrix);
-		const double prof_styles = RT_Prof_Begin ();
-		const uint32_t    packed_styles = RT_PackSurfaceLightStyles (s, batch_verts, num_surf_verts, &transform);
-		RT_Prof_End (RT_PROF_BRUSH_STYLES, prof_styles);
-
-		if (packed_styles != 0)
-			for (int i = 0; i < num_surf_verts; i++)
-				batch_verts[i].lightStyles = packed_styles;
-	}
-
-	{
-		rt_emissive_params_t emissive_params;
-
-		if (!RT_EmissiveLightParamsForTex (s->light_tex ? s->light_tex : s->diffuse_tex, &emissive_params))
-			cbx->batch_emission_ray_only = true;
-	}
+	RT_BatchSurfaceAttributes (s, batch_verts, num_surf_verts);
+	if (RT_BatchSurfaceIsEmissionRayOnly (s))
+		cbx->batch_emission_ray_only = true;
 
 	cbx->batch_indices_count += num_surf_indices;
 	cbx->batch_verts_count += num_surf_verts;
@@ -5885,6 +6094,27 @@ static gltexture_t *RT_ResolveWaterLightmapTex (const msurface_t *s)
 	return (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture;
 }
 
+typedef struct rt_chain_tex_flags_s
+{
+	qboolean has_light_styles;
+	qboolean emission_ray_only;
+	qboolean may_emit_light;
+} rt_chain_tex_flags_t;
+
+static rt_chain_tex_flags_t RT_ComputeChainTexFlags (
+	texture_t *t, gltexture_t *diffuse_tex, gltexture_t *light_tex, qboolean allow_tal, qboolean use_light_styles)
+{
+	rt_chain_tex_flags_t flags;
+	gltexture_t *const   emis_tex = light_tex ? light_tex : diffuse_tex;
+	gltexture_t *const   canon_light0 = RT_CanonicalLightTex (t, 0);
+	rt_emissive_params_t emissive_params;
+
+	flags.emission_ray_only = !RT_EmissiveLightParamsForTex (emis_tex, &emissive_params);
+	flags.may_emit_light = allow_tal && emis_tex != NULL && emis_tex->rtislight && emis_tex->rtlightgain > 0.0f;
+	flags.has_light_styles = use_light_styles && canon_light0 != NULL && canon_light0->rtlightstyles;
+	return flags;
+}
+
 static void RT_DrawWaterTextureChain (cb_context_t *cbx, texture_t *t, const rt_water_chain_opts_t *opts, uint32_t *brushpasses)
 {
 	msurface_t           *head = t ? t->texturechains[opts->chain] : NULL;
@@ -5904,6 +6134,9 @@ static void RT_DrawWaterTextureChain (cb_context_t *cbx, texture_t *t, const rt_
 	gltexture_t *surf_tex = (anim_tex && anim_tex->rthasmaterial) ? anim_tex : t->gltexture;
 	gltexture_t *light_tex = RT_CanonicalLightTex (t, 0);
 	gltexture_t *resolved_light = light_tex ? light_tex : surf_tex;
+	const QrTransform model_transform = RT_GetBrushModelMatrix (opts->ent);
+	const rt_chain_tex_flags_t tex_flags = RT_ComputeChainTexFlags (
+		t, surf_tex, resolved_light, RT_AllowTexturedAreaLights (), CVAR_TO_BOOL (rt_light_styles));
 
 	for (msurface_t *s = head; s; s = s->texturechains[opts->chain])
 	{
@@ -5918,6 +6151,8 @@ static void RT_DrawWaterTextureChain (cb_context_t *cbx, texture_t *t, const rt_
 			.diffuse_tex = surf_tex,
 			.light_tex = resolved_light,
 			.lightmap_tex = RT_ResolveWaterLightmapTex (s),
+			.transform = model_transform,
+			.has_transform = true,
 			.alpha_test = false,
 			.alpha = GL_WaterAlphaForEntitySurface (opts->ent, s),
 			.use_zbias = false,
@@ -5925,6 +6160,10 @@ static void RT_DrawWaterTextureChain (cb_context_t *cbx, texture_t *t, const rt_
 			.is_water = s->flags & SURF_DRAWWATER,
 			.is_acid = s->flags & SURF_DRAWSLIME,
 			.is_teleport = (s->flags & SURF_DRAWTELE),
+			.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+			.emission_ray_only = tex_flags.emission_ray_only,
+			.may_emit_light = tex_flags.may_emit_light,
+			.has_precomputed_flags = true,
 		};
 
 		const qboolean legacy_split = cur_state.lightmap_tex != last_state.lightmap_tex ||
@@ -5976,6 +6215,9 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 	msurface_t           *s;
 	texture_t            *t;
 	rt_uploadsurf_state_t last_state = {0};
+	const QrTransform     world_transform = RT_GetBrushModelMatrix (NULL);
+	const qboolean        allow_tal = RT_AllowTexturedAreaLights ();
+	const qboolean        use_light_styles = CVAR_TO_BOOL (rt_light_styles);
 
 	uint32_t brushpasses = 0;
 	for (i = 0; i < model->numtextures; ++i)
@@ -5999,6 +6241,7 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 
 		const qboolean alpha_test = (t->texturechains[chain_world]->flags & SURF_DRAWFENCE) != 0 ||
 		                            (diffuse_tex && diffuse_tex->rtalphatest);
+		const rt_chain_tex_flags_t tex_flags = RT_ComputeChainTexFlags (t, diffuse_tex, light_tex, allow_tal, use_light_styles);
 
 		for (s = t->texturechains[chain_world]; s; s = s->texturechains[chain_world])
 		{
@@ -6013,6 +6256,8 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 				.diffuse_tex = diffuse_tex,
 				.light_tex = light_tex,
 				.lightmap_tex = (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture,
+				.transform = world_transform,
+				.has_transform = true,
 				.alpha_test = alpha_test,
 				.alpha_transmission = diffuse_tex && diffuse_tex->rtalphatest,
 				.alpha = 1.0f,
@@ -6022,6 +6267,10 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 				.is_acid = false,
 				.is_teleport = false,
 				.is_animated = true,
+				.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+				.emission_ray_only = tex_flags.emission_ray_only,
+				.may_emit_light = tex_flags.may_emit_light,
+				.has_precomputed_flags = true,
 			};
 
 			if (RT_ShouldSplitBatch (&cur_state, &last_state, cur_state.lightmap_tex != last_state.lightmap_tex))
@@ -6039,6 +6288,42 @@ void R_DrawTextureChains_Animated (cb_context_t *cbx, qmodel_t *model)
 	Atomic_AddUInt32 (&rs_brushpasses, brushpasses);
 }
 
+static qboolean RT_TryCoverBrushSurface (
+	const rt_uploadsurf_state_t *cur_state, qboolean emit_if_covered,
+	uint32_t *covered_surfs, uint32_t *covered_emis_us)
+{
+	if (!RT_StaticMovableCovers (cur_state))
+		return false;
+
+	(*covered_surfs)++;
+
+	if (cur_state->model != cl.worldmodel && emit_if_covered)
+	{
+		const double prof_lights = RT_Prof_Begin ();
+		RT_AddEmissiveLight (cur_state);
+
+		if (prof_lights != 0.0)
+			(*covered_emis_us) += (uint32_t)((Sys_DoubleTime () - prof_lights) * 1e6);
+
+		RT_Prof_End (RT_PROF_BRUSH_LIGHTS, prof_lights);
+	}
+	return true;
+}
+
+static void RT_CommitBrushPassCounters (
+	entity_t *ent, uint32_t brushpasses, uint32_t visitedSurfaces,
+	uint32_t coveredSurfaces, uint32_t coveredEmissiveUs)
+{
+	if (brushpasses != 0)
+		Atomic_AddUInt32 (&rs_brushpasses, brushpasses);
+	if (coveredSurfaces != 0)
+		Atomic_AddUInt32 (&rs_covered_surfaces, coveredSurfaces);
+	if (coveredEmissiveUs != 0)
+		Atomic_AddUInt32 (&rs_covered_emissive_us, coveredEmissiveUs);
+	if (ent != NULL && visitedSurfaces != 0 && coveredSurfaces == visitedSurfaces)
+		Atomic_AddUInt32 (&rs_covered_models, 1u);
+}
+
 /*
 ================
 R_DrawTextureChains_Multitexture
@@ -6053,7 +6338,11 @@ void R_DrawTextureChains_Multitexture (
 	qboolean              use_zbias = (gl_zfix.value && model != cl.worldmodel);
 	int                   ent_frame = ent != NULL ? ent->frame : 0;
 	rt_uploadsurf_state_t last_state = {0};
-	
+	const QrTransform     model_transform = RT_GetBrushModelMatrix (ent);
+	const qboolean        allow_tal = RT_AllowTexturedAreaLights ();
+	const qboolean        use_light_styles = CVAR_TO_BOOL (rt_light_styles);
+	const qboolean        filter_active = rt_light_report_filter.string[0] != '\0';
+
 	uint32_t brushpasses = 0;
 	uint32_t coveredSurfaces = 0;
 	uint32_t visitedSurfaces = 0;
@@ -6070,11 +6359,12 @@ void R_DrawTextureChains_Multitexture (
 
 		RT_ClearBatch (cbx);
 
-		gltexture_t *diffuse_tex = R_TextureForEntityFrame (t, ent)->gltexture;
+		gltexture_t *diffuse_tex = R_TextureAnimation (t, ent_frame)->gltexture;
 		const qboolean alpha_test = (t->texturechains[chain]->flags & SURF_DRAWFENCE) != 0 ||
 		                            (diffuse_tex && diffuse_tex->rtalphatest);
 
 		gltexture_t *light_tex = RT_CanonicalLightTex (t, ent_frame);
+		const rt_chain_tex_flags_t tex_flags = RT_ComputeChainTexFlags (t, diffuse_tex, light_tex, allow_tal, use_light_styles);
 
 		for (s = t->texturechains[chain]; s; s = s->texturechains[chain])
 		{
@@ -6091,6 +6381,8 @@ void R_DrawTextureChains_Multitexture (
 				.diffuse_tex = diffuse_tex,
 				.light_tex = light_tex,
 				.lightmap_tex = (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture,
+				.transform = model_transform,
+				.has_transform = true,
 				.alpha_test = alpha_test,
 				.alpha_transmission = diffuse_tex && diffuse_tex->rtalphatest,
 				.alpha = alpha,
@@ -6099,24 +6391,15 @@ void R_DrawTextureChains_Multitexture (
 				.is_water = false,
 				.is_acid = false,
 				.is_teleport = false,
+				.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+				.emission_ray_only = tex_flags.emission_ray_only,
+				.may_emit_light = tex_flags.may_emit_light,
+				.has_precomputed_flags = true,
 			};
 
-			if (RT_StaticMovableCovers (&cur_state))
-			{
-				coveredSurfaces++;
-
-				if (cur_state.model != cl.worldmodel)
-				{
-					const double prof_lights = RT_Prof_Begin ();
-					RT_AddEmissiveLight (&cur_state);
-
-					if (prof_lights != 0.0)
-						coveredEmissiveUs += (uint32_t)((Sys_DoubleTime () - prof_lights) * 1e6);
-
-					RT_Prof_End (RT_PROF_BRUSH_LIGHTS, prof_lights);
-				}
+			if (RT_TryCoverBrushSurface (&cur_state, tex_flags.may_emit_light || filter_active,
+			                             &coveredSurfaces, &coveredEmissiveUs))
 				continue;
-			}
 
 			if (cur_state.lightmap_tex != last_state.lightmap_tex)
 			{
@@ -6130,16 +6413,332 @@ void R_DrawTextureChains_Multitexture (
 		RT_FlushBatch (cbx, &last_state, &brushpasses);
 	}
 
-	Atomic_AddUInt32 (&rs_brushpasses, brushpasses);
+	RT_CommitBrushPassCounters (ent, brushpasses, visitedSurfaces, coveredSurfaces, coveredEmissiveUs);
+}
 
-	if (coveredSurfaces != 0)
-		Atomic_AddUInt32 (&rs_covered_surfaces, coveredSurfaces);
+#define RT_LOCAL_BRUSH_MAX_SURFS   2048
+#define RT_LOCAL_BRUSH_MAX_BUCKETS 256
+#define RT_LOCAL_BRUSH_HASH_SIZE   512
+#define RT_LOCAL_BRUSH_HASH_MASK   (RT_LOCAL_BRUSH_HASH_SIZE - 1)
 
-	if (coveredEmissiveUs != 0)
-		Atomic_AddUInt32 (&rs_covered_emissive_us, coveredEmissiveUs);
+typedef struct rt_local_brush_bucket_s
+{
+	texture_t *tex;
+	int        head;
+	qboolean   is_warp;
+} rt_local_brush_bucket_t;
 
-	if (ent != NULL && visitedSurfaces != 0 && coveredSurfaces == visitedSurfaces)
-		Atomic_AddUInt32 (&rs_covered_models, 1u);
+typedef struct rt_local_brush_tls_s
+{
+	msurface_t             *surfs[RT_LOCAL_BRUSH_MAX_SURFS];
+	int                     next[RT_LOCAL_BRUSH_MAX_SURFS];
+	rt_local_brush_bucket_t buckets[RT_LOCAL_BRUSH_MAX_BUCKETS];
+	uint32_t                slot_gen[RT_LOCAL_BRUSH_HASH_SIZE];
+	int                     slot_bucket[RT_LOCAL_BRUSH_HASH_SIZE];
+	uint32_t                gen;
+	int                     surf_count;
+	int                     bucket_count;
+} rt_local_brush_tls_t;
+
+typedef struct rt_local_brush_ctx_s
+{
+	cb_context_t         *cbx;
+	rt_local_brush_tls_t *tls;
+	qmodel_t             *model;
+	entity_t             *e;
+	int                   entuniqueid;
+	QrTransform           model_transform;
+	float                 entalpha;
+	int                   ent_frame;
+	qboolean              use_zbias;
+	qboolean              allow_tal;
+	qboolean              use_light_styles;
+	qboolean              filter_active;
+	uint32_t              brushpasses;
+	uint32_t              visitedSurfaces;
+	uint32_t              coveredSurfaces;
+	uint32_t              coveredEmissiveUs;
+} rt_local_brush_ctx_t;
+
+static THREAD_LOCAL rt_local_brush_tls_t rt_local_brush_tls;
+
+static void RT_FlushLocalNormalBucket (rt_local_brush_ctx_t *ctx, const rt_local_brush_bucket_t *b)
+{
+	rt_local_brush_tls_t *const tls = ctx->tls;
+	gltexture_t *const          diffuse_tex = R_TextureAnimation (b->tex, ctx->ent_frame)->gltexture;
+	gltexture_t *const          light_tex = RT_CanonicalLightTex (b->tex, ctx->ent_frame);
+	const rt_chain_tex_flags_t  tex_flags =
+		RT_ComputeChainTexFlags (b->tex, diffuse_tex, light_tex, ctx->allow_tal, ctx->use_light_styles);
+	const qboolean alpha_test = ((tls->surfs[b->head]->flags & SURF_DRAWFENCE) != 0) ||
+	                            (diffuse_tex && diffuse_tex->rtalphatest);
+	const qboolean alpha_transmission = diffuse_tex && diffuse_tex->rtalphatest;
+
+	RT_ClearBatch (ctx->cbx);
+	rt_uploadsurf_state_t last_state = {0};
+
+	for (int sidx = b->head; sidx >= 0; sidx = tls->next[sidx])
+	{
+		msurface_t *const s = tls->surfs[sidx];
+		ctx->visitedSurfaces++;
+
+		rt_uploadsurf_state_t cur_state = {
+			.entuniqueid = ctx->entuniqueid,
+			.ent = ctx->e,
+			.model = ctx->model,
+			.surf = s,
+			.diffuse_tex = diffuse_tex,
+			.light_tex = light_tex,
+			.lightmap_tex = (s->lightmaptexturenum >= 0) ? lightmaps[s->lightmaptexturenum].texture : greytexture,
+			.transform = ctx->model_transform,
+			.has_transform = true,
+			.alpha_test = alpha_test,
+			.alpha_transmission = alpha_transmission,
+			.alpha = ctx->entalpha,
+			.use_zbias = ctx->use_zbias,
+			.is_warp = false,
+			.is_water = false,
+			.is_acid = false,
+			.is_teleport = false,
+			.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+			.emission_ray_only = tex_flags.emission_ray_only,
+			.may_emit_light = tex_flags.may_emit_light,
+			.has_precomputed_flags = true,
+		};
+
+		if (RT_TryCoverBrushSurface (&cur_state, tex_flags.may_emit_light || ctx->filter_active,
+		                             &ctx->coveredSurfaces, &ctx->coveredEmissiveUs))
+			continue;
+
+		if (cur_state.lightmap_tex != last_state.lightmap_tex)
+			RT_FlushBatch (ctx->cbx, &last_state, &ctx->brushpasses);
+
+		RT_BatchSurface (ctx->cbx, &cur_state, &ctx->brushpasses);
+		last_state = cur_state;
+	}
+
+	RT_FlushBatch (ctx->cbx, &last_state, &ctx->brushpasses);
+}
+
+static void RT_FlushLocalWarpBucket (rt_local_brush_ctx_t *ctx, const rt_local_brush_bucket_t *b)
+{
+	rt_local_brush_tls_t *const tls = ctx->tls;
+	gltexture_t *const          anim_tex = R_TextureAnimation (b->tex, 0)->gltexture;
+	gltexture_t *const          surf_tex = (anim_tex && anim_tex->rthasmaterial) ? anim_tex : b->tex->gltexture;
+	gltexture_t *const          light_tex = RT_CanonicalLightTex (b->tex, 0);
+	gltexture_t *const          resolved_light = light_tex ? light_tex : surf_tex;
+	const rt_chain_tex_flags_t  tex_flags =
+		RT_ComputeChainTexFlags (b->tex, surf_tex, resolved_light, ctx->allow_tal, ctx->use_light_styles);
+
+	RT_ClearBatch (ctx->cbx);
+	rt_uploadsurf_state_t last_state = {0};
+
+	for (int sidx = b->head; sidx >= 0; sidx = tls->next[sidx])
+	{
+		msurface_t *const s = tls->surfs[sidx];
+
+		rt_uploadsurf_state_t cur_state = {
+			.entuniqueid = ctx->entuniqueid,
+			.ent = ctx->e,
+			.model = ctx->model,
+			.surf = s,
+			.diffuse_tex = surf_tex,
+			.light_tex = resolved_light,
+			.lightmap_tex = RT_ResolveWaterLightmapTex (s),
+			.transform = ctx->model_transform,
+			.has_transform = true,
+			.alpha_test = false,
+			.alpha = GL_WaterAlphaForEntitySurface (ctx->e, s),
+			.use_zbias = false,
+			.is_warp = true,
+			.is_water = s->flags & SURF_DRAWWATER,
+			.is_acid = s->flags & SURF_DRAWSLIME,
+			.is_teleport = (s->flags & SURF_DRAWTELE),
+			.has_light_styles = tex_flags.has_light_styles && (s->styles[0] != 255),
+			.emission_ray_only = tex_flags.emission_ray_only,
+			.may_emit_light = tex_flags.may_emit_light,
+			.has_precomputed_flags = true,
+		};
+
+		const qboolean legacy_split = cur_state.lightmap_tex != last_state.lightmap_tex ||
+		                              fabsf (cur_state.alpha - last_state.alpha) < 0.001f;
+		if (RT_ShouldSplitBatch (&cur_state, &last_state, legacy_split))
+			RT_FlushBatch (ctx->cbx, &last_state, &ctx->brushpasses);
+
+		RT_BatchSurface (ctx->cbx, &cur_state, &ctx->brushpasses);
+		last_state = cur_state;
+	}
+
+	RT_FlushBatch (ctx->cbx, &last_state, &ctx->brushpasses);
+}
+
+static void RT_FlushLocalBrushBuckets (rt_local_brush_ctx_t *ctx)
+{
+	rt_local_brush_tls_t *const tls = ctx->tls;
+
+	for (int pass = 0; pass < 2; pass++)
+	{
+		const qboolean want_warp = (pass != 0);
+
+		for (int bidx = 0; bidx < tls->bucket_count; bidx++)
+		{
+			const rt_local_brush_bucket_t *b = &tls->buckets[bidx];
+			if (b->is_warp != want_warp || b->head < 0)
+				continue;
+
+			if (want_warp)
+				RT_FlushLocalWarpBucket (ctx, b);
+			else
+				RT_FlushLocalNormalBucket (ctx, b);
+		}
+	}
+
+	tls->surf_count = 0;
+	tls->bucket_count = 0;
+	tls->gen++;
+	if (tls->gen == 0u)
+	{
+		for (int i = 0; i < RT_LOCAL_BRUSH_HASH_SIZE; i++)
+			tls->slot_gen[i] = 0u;
+		tls->gen = 1u;
+	}
+}
+
+static qboolean RT_LocalBrushIsSurfaceBackfaceCulled (
+	const msurface_t *psurf, qboolean use_pvs, const vec3_t modelorg)
+{
+	if (!use_pvs)
+		return false;
+
+	const mplane_t *const pplane = psurf->plane;
+	const float           dot = DotProduct (modelorg, pplane->normal) - pplane->dist;
+	const qboolean        back = (psurf->flags & SURF_PLANEBACK) != 0;
+	return (back && dot >= -BACKFACE_EPSILON) || (!back && dot <= BACKFACE_EPSILON);
+}
+
+static int RT_LocalBrushFindBucketSlot (
+	const rt_local_brush_tls_t *tls, texture_t *t, qboolean is_warp, uint32_t *out_slot)
+{
+	uint32_t slot = (((uint32_t)((uintptr_t)t >> 5) * 2654435761u) ^ (uint32_t)is_warp) & RT_LOCAL_BRUSH_HASH_MASK;
+	for (;;)
+	{
+		if (tls->slot_gen[slot] != tls->gen)
+		{
+			*out_slot = slot;
+			return -1;
+		}
+		const int cand = tls->slot_bucket[slot];
+		if (tls->buckets[cand].tex == t && tls->buckets[cand].is_warp == is_warp)
+		{
+			*out_slot = slot;
+			return cand;
+		}
+		slot = (slot + 1u) & RT_LOCAL_BRUSH_HASH_MASK;
+	}
+}
+
+static void RT_LocalBrushInsertSurface (
+	rt_local_brush_ctx_t *ctx, msurface_t *psurf, texture_t *t, qboolean is_warp, double *prof_chain)
+{
+	rt_local_brush_tls_t *const tls = ctx->tls;
+	uint32_t                    slot = 0u;
+	int                         bidx = RT_LocalBrushFindBucketSlot (tls, t, is_warp, &slot);
+
+	if (tls->surf_count >= RT_LOCAL_BRUSH_MAX_SURFS ||
+	    (bidx < 0 && tls->bucket_count >= RT_LOCAL_BRUSH_MAX_BUCKETS))
+	{
+		RT_Prof_End (RT_PROF_BRUSH_CHAIN, *prof_chain);
+		RT_FlushLocalBrushBuckets (ctx);
+		*prof_chain = RT_Prof_Begin ();
+		bidx = RT_LocalBrushFindBucketSlot (tls, t, is_warp, &slot);
+	}
+
+	if (bidx < 0)
+	{
+		bidx = tls->bucket_count++;
+		tls->buckets[bidx].tex = t;
+		tls->buckets[bidx].head = -1;
+		tls->buckets[bidx].is_warp = is_warp;
+		tls->slot_gen[slot] = tls->gen;
+		tls->slot_bucket[slot] = bidx;
+	}
+
+	const int sidx = tls->surf_count++;
+	tls->surfs[sidx] = psurf;
+	tls->next[sidx] = tls->buckets[bidx].head;
+	tls->buckets[bidx].head = sidx;
+}
+
+static qboolean RT_LocalBrushShouldSkipSurface (const msurface_t *psurf, qboolean is_warp)
+{
+	if (psurf->flags & SURF_DRAWSKY)
+		return true;
+	return !is_warp && (psurf->flags & (SURF_DRAWTILED | SURF_NOTEXTURE)) != 0;
+}
+
+static void RT_InitLocalBrushCtx (
+	rt_local_brush_ctx_t *ctx, cb_context_t *cbx, rt_local_brush_tls_t *tls,
+	qmodel_t *model, entity_t *e, int entuniqueid)
+{
+	*ctx = (rt_local_brush_ctx_t){
+		.cbx = cbx,
+		.tls = tls,
+		.model = model,
+		.e = e,
+		.entuniqueid = entuniqueid,
+		.model_transform = RT_GetBrushModelMatrix (e),
+		.entalpha = (e != NULL) ? ENTALPHA_DECODE (e->alpha) : 1.0f,
+		.ent_frame = (e != NULL) ? e->frame : 0,
+		.use_zbias = (gl_zfix.value && model != cl.worldmodel),
+		.allow_tal = RT_AllowTexturedAreaLights (),
+		.use_light_styles = CVAR_TO_BOOL (rt_light_styles),
+		.filter_active = rt_light_report_filter.string[0] != '\0',
+	};
+}
+
+void RT_DrawBrushModelLocal (
+	cb_context_t *cbx, qmodel_t *model, entity_t *e, int entuniqueid, qboolean use_pvs, const vec3_t modelorg)
+{
+	if (model == NULL || model->nummodelsurfaces <= 0)
+		return;
+
+	rt_local_brush_tls_t *const tls = &rt_local_brush_tls;
+	if (tls->gen == 0u)
+		tls->gen = 1u;
+	tls->surf_count = 0;
+	tls->bucket_count = 0;
+
+	rt_local_brush_ctx_t ctx;
+	RT_InitLocalBrushCtx (&ctx, cbx, tls, model, e, entuniqueid);
+
+	uint32_t    brushpolys = 0;
+	double      prof_chain = RT_Prof_Begin ();
+	msurface_t *psurf = &model->surfaces[model->firstmodelsurface];
+
+	for (int i = 0; i < model->nummodelsurfaces; i++, psurf++)
+	{
+		if (RT_LocalBrushIsSurfaceBackfaceCulled (psurf, use_pvs, modelorg))
+			continue;
+
+		brushpolys++;
+		const qboolean is_warp = (psurf->flags & SURF_DRAWTURB) != 0;
+		if (RT_LocalBrushShouldSkipSurface (psurf, is_warp))
+			continue;
+
+		texture_t *const t = (psurf->texinfo != NULL) ? psurf->texinfo->texture : NULL;
+		if (t != NULL)
+			RT_LocalBrushInsertSurface (&ctx, psurf, t, is_warp, &prof_chain);
+	}
+
+	RT_Prof_End (RT_PROF_BRUSH_CHAIN, prof_chain);
+
+	if (tls->bucket_count > 0)
+		RT_FlushLocalBrushBuckets (&ctx);
+
+	if (brushpolys != 0)
+		Atomic_AddUInt32 (&rs_brushpolys, brushpolys);
+
+	RT_CommitBrushPassCounters (
+		e, ctx.brushpasses, ctx.visitedSurfaces, ctx.coveredSurfaces, ctx.coveredEmissiveUs);
 }
 
 /*
@@ -6231,17 +6830,7 @@ only sees into, where the lights standing there are then the ones the pass has t
 */
 static void RT_RegisterWorldModelLight (const QrTexturedAreaLightUploadInfo *lt, vec3_t center)
 {
-	const float nudge = 2.0f;
-	const vec3_t origin = {
-		center[0] + nudge * lt->normal.data[0],
-		center[1] + nudge * lt->normal.data[1],
-		center[2] + nudge * lt->normal.data[2],
-	};
-
-	const float power = lt->area * lt->meanEmiss *
-	                    (lt->color.data[0] * 0.2125f + lt->color.data[1] * 0.7154f + lt->color.data[2] * 0.0721f);
-
-	RT_ClusterLightAddPower (lt->uniqueID, origin, RT_ClusterLightReachStatic (), power);
+	RT_LightGridReachAdd (lt->uniqueID, RT_LightReachStatic ());
 
 	if (CVAR_TO_FLOAT (rt_dtal_debug) == 1.0f)
 	{
@@ -6275,6 +6864,168 @@ static void RT_RefreshStoredWorldProxyLights (void)
 	}
 }
 
+static int RT_CountNonProxyDtalGroups (void)
+{
+	int count = 0;
+	for (int gi = 0; gi < rt_dtal_build->groupCount; gi++)
+	{
+		if (rt_dtal_group_proxy == NULL || rt_dtal_group_proxy[gi] < 0 ||
+		    rt_dtal_group_proxy[gi] >= rt_wldlights_proxy_count)
+			count++;
+	}
+	return count;
+}
+
+static void RT_UploadActiveDtalGroupBatch (void)
+{
+	const qboolean lodUploaded = (rt_dtal_lod_active && rt_dtal_lod_state != NULL) &&
+	                             RT_DtalLod_BuildUpload () != 0;
+
+	if (rt_dtal_groups_rebuild_pending)
+		Atomic_StoreUInt32 (&rt_require_world_light_recollect, true);
+
+	const int active_groups = lodUploaded ? rt_dtal_lod_upload_parent_count : RT_CountNonProxyDtalGroups ();
+	if (active_groups > 0 && RT_LightBudgetTake (active_groups))
+	{
+		const QrDtalGroupUploadBatch batch = {
+			.groupCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount),
+			.pGroups = lodUploaded ? rt_dtal_lod_upload_parents : rt_dtal_parents,
+			.memberCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_member_count : rt_dtal_build->memberCount),
+			.pMembers = lodUploaded ? rt_dtal_lod_upload_members : rt_dtal_members,
+		};
+
+		qboolean uploaded_ok = true;
+		if (batch.groupCount > 0 && batch.memberCount > 0)
+		{
+			QrResult r = qrUploadDtalGroups (vulkan_globals.instance, &batch);
+			QR_CHECK (r);
+			uploaded_ok = (r == QR_SUCCESS);
+		}
+
+		if (uploaded_ok)
+			RT_DtalGroups_Register (lodUploaded);
+		else
+			RT_LightBudgetRelease (active_groups);
+	}
+
+	RT_DtalGroupsDebugDraw ();
+}
+
+static qboolean RT_PrepareWorldEmissiveUploadEntry (
+	int i, qboolean use_light_styles, uint32_t *anim_light_cnt, uint32_t *styled_light_cnt)
+{
+	QrTexturedAreaLightUploadInfo *li = &rt_wldlights_emissive_upload[i];
+	const msurface_t              *surf = rt_wldlights_emissive_surf[i];
+	gltexture_t                   *light_tex = rt_wldlights_emissive_tex[i];
+
+	*li = rt_wldlights_emissive[i];
+
+	/* Animated world textures (teleporters and the like) light the level from the frame
+	   they currently show. Re-derive the emission from that frame every frame. The light's
+	   identity and geometry come from the surface and stay fixed, so this never moves the
+	   light in the array or in the cluster lists; only its colour and mean emission change.
+	   A frame that cannot host a light dims the light instead of dropping it. */
+	gltexture_t *cur_tex = RT_AnimatedLightTex (surf->texinfo->texture);
+	if (cur_tex && cur_tex != light_tex)
+	{
+		(*anim_light_cnt)++;
+		rt_emissive_params_t params;
+		if (RT_EmissiveLightParamsForTex (cur_tex, &params))
+		{
+			/* The mask the shader samples belongs to the frame the surface shows, so the
+			   material moves with it; the geometry stays where the surface is. */
+			li->material = params.material;
+			li->meanEmiss = params.meanEmiss;
+			li->angleInner = params.angleInner;
+			li->angleOuter = params.angleOuter;
+			li->projector = params.projector ? 1.0f : 0.0f;
+			RT_FillAreaLightShafts (li, &params);
+			VectorCopy (params.color, li->color.data);
+		}
+		else
+		{
+			VectorCopy (vec3_origin, li->color.data);
+		}
+	}
+
+	const qboolean has_style = light_tex && light_tex->rtlightstyles;
+	if (has_style && use_light_styles)
+	{
+		(*styled_light_cnt)++;
+		const float style_scale = RT_WorldLightStyleScale (surf, rt_wldlights_style_accepted[i]);
+
+		/* A switched-off style dims the light's emission to zero instead of dropping it
+		   from the light array: a missing id leaves a hole in every cluster list naming it.
+		   The scale goes on the color, which is the radiance the shader reads of a light
+		   with a mask and without one alike. meanEmiss is not it: for a masked light the
+		   shader never reads meanEmiss, so a style written there would not dim the light. */
+		VectorScale (li->color.data, style_scale, li->color.data);
+	}
+
+	RT_ScaleEmissiveLightColor (li->color.data);
+
+	/* The light manager drops a light whose colour channels sum to less than its keep
+	   threshold, so a light switched off by its style or by a dark animation frame is
+	   clamped to a barely-there emission instead of being dropped. */
+	RT_KeepEmissiveLightColor (li->color.data);
+
+	return (surf->texinfo->texture->anim_total != 0) || (cur_tex && cur_tex != light_tex) || has_style;
+}
+
+static void RT_BakeOrUpdateWorldEmissiveLights (void)
+{
+	extern cvar_t  rt_globallight_mult;
+	extern cvar_t  rt_brightness;
+	const float    cur_emis_intensity = CVAR_TO_FLOAT (rt_emis_light_intensity);
+	const float    cur_global_mult = CVAR_TO_FLOAT (rt_globallight_mult);
+	const float    cur_brightness = CVAR_TO_FLOAT (rt_brightness);
+	const qboolean use_light_styles = CVAR_TO_BOOL (rt_light_styles);
+	vec3_t         cur_light_color;
+	RT_GetLightColor (cur_light_color);
+
+	const qboolean need_bake =
+		!rt_wldlights_upload_baked ||
+		rt_wldlights_baked_emis_intensity != cur_emis_intensity ||
+		rt_wldlights_baked_global_mult != cur_global_mult ||
+		rt_wldlights_baked_brightness != cur_brightness ||
+		rt_wldlights_baked_light_styles != use_light_styles ||
+		!VectorCompare (rt_wldlights_baked_light_color, cur_light_color);
+
+	uint32_t anim_light_cnt = 0;
+	uint32_t styled_light_cnt = 0;
+
+	if (need_bake)
+	{
+		rt_wldlights_dynamic_count = 0;
+		for (int i = 0; i < rt_wldlights_emissive_count; i++)
+		{
+			if (RT_PrepareWorldEmissiveUploadEntry (i, use_light_styles, &anim_light_cnt, &styled_light_cnt))
+				rt_wldlights_dynamic_idx[rt_wldlights_dynamic_count++] = i;
+		}
+		rt_wldlights_baked_emis_intensity = cur_emis_intensity;
+		rt_wldlights_baked_global_mult = cur_global_mult;
+		rt_wldlights_baked_brightness = cur_brightness;
+		rt_wldlights_baked_light_styles = use_light_styles;
+		VectorCopy (cur_light_color, rt_wldlights_baked_light_color);
+		rt_wldlights_upload_baked = true;
+	}
+	else
+	{
+		for (int k = 0; k < rt_wldlights_dynamic_count; k++)
+			RT_PrepareWorldEmissiveUploadEntry (
+				rt_wldlights_dynamic_idx[k], use_light_styles, &anim_light_cnt, &styled_light_cnt);
+	}
+
+	if (RT_Bench_Active () && rt_wldlights_emissive_count > 0)
+	{
+		RT_Bench_AddChurn (RT_CHURN_WLIGHTS_TOTAL, (uint32_t)rt_wldlights_emissive_count);
+		if (anim_light_cnt)
+			RT_Bench_AddChurn (RT_CHURN_WLIGHTS_ANIM, anim_light_cnt);
+		if (styled_light_cnt)
+			RT_Bench_AddChurn (RT_CHURN_WLIGHTS_STYLED, styled_light_cnt);
+	}
+}
+
 void RT_UploadAllWorldModelLights (void)
 {
 	/* Alias-model lights are counted while the parallel entity draws run; this runs after them
@@ -6289,6 +7040,7 @@ void RT_UploadAllWorldModelLights (void)
 	    rt_wldlights_style_accepted_reach != CVAR_TO_FLOAT (rt_light_styles_reach))
 	{
 		RT_BuildWorldLightStyleAcceptance ();
+		rt_wldlights_upload_baked = false;
 	}
 
 	if (rt_dtal_groups_active && rt_dtal_build != NULL)
@@ -6306,91 +7058,11 @@ void RT_UploadAllWorldModelLights (void)
 
 	if (rt_dtal_groups_active && rt_dtal_build != NULL)
 	{
-		const qboolean lodUploaded = (rt_dtal_lod_active && rt_dtal_lod_state != NULL) &&
-		                             RT_DtalLod_BuildUpload () != 0;
-
-		if (rt_dtal_groups_rebuild_pending)
-		{
-			Atomic_StoreUInt32 (&rt_require_static_submit, true);
-		}
-
-		if (RT_LightBudgetTake (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount))
-		{
-			const QrDtalGroupUploadBatch batch = {
-				.groupCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_parent_count : rt_dtal_build->groupCount),
-				.pGroups = lodUploaded ? rt_dtal_lod_upload_parents : rt_dtal_parents,
-				.memberCount = (uint32_t) (lodUploaded ? rt_dtal_lod_upload_member_count : rt_dtal_build->memberCount),
-				.pMembers = lodUploaded ? rt_dtal_lod_upload_members : rt_dtal_members,
-			};
-
-			if (batch.groupCount > 0 && batch.memberCount > 0)
-			{
-				QrResult r = qrUploadDtalGroups (vulkan_globals.instance, &batch);
-				QR_CHECK (r);
-			}
-
-			RT_DtalGroups_Register (lodUploaded);
-		}
-
-		RT_DtalGroupsDebugDraw ();
-
+		RT_UploadActiveDtalGroupBatch ();
 		return;
 	}
 
-	for (int i = 0; i < rt_wldlights_emissive_count; i++)
-	{
-		QrTexturedAreaLightUploadInfo *li = &rt_wldlights_emissive_upload[i];
-		const msurface_t *surf = rt_wldlights_emissive_surf[i];
-		gltexture_t *light_tex = rt_wldlights_emissive_tex[i];
-
-		*li = rt_wldlights_emissive[i];
-
-		/* Animated world textures (teleporters and the like) light the level from the frame
-		   they currently show. Re-derive the emission from that frame every frame. The light's
-		   identity and geometry come from the surface and stay fixed, so this never moves the
-		   light in the array or in the cluster lists; only its colour and mean emission change.
-		   A frame that cannot host a light dims the light instead of dropping it. */
-		gltexture_t *cur_tex = RT_AnimatedLightTex (surf->texinfo->texture);
-		if (cur_tex && cur_tex != light_tex)
-		{
-			rt_emissive_params_t params;
-			if (RT_EmissiveLightParamsForTex (cur_tex, &params))
-			{
-				/* The mask the shader samples belongs to the frame the surface shows, so the
-				   material moves with it; the geometry stays where the surface is. */
-				li->material  = params.material;
-				li->meanEmiss = params.meanEmiss;
-				li->angleInner = params.angleInner;
-				li->angleOuter = params.angleOuter;
-				li->projector = params.projector ? 1.0f : 0.0f;
-				RT_FillAreaLightShafts (li, &params);
-				VectorCopy (params.color, li->color.data);
-			}
-			else
-			{
-				VectorCopy (vec3_origin, li->color.data);
-			}
-		}
-
-		if (light_tex && light_tex->rtlightstyles && CVAR_TO_BOOL (rt_light_styles))
-		{
-			const float style_scale = RT_WorldLightStyleScale (surf, rt_wldlights_style_accepted[i]);
-
-			/* A switched-off style dims the light's emission to zero instead of dropping it
-			   from the light array: a missing id leaves a hole in every cluster list naming it.
-			   The scale goes on the color, which is the radiance the shader reads of a light
-			   with a mask and without one alike. meanEmiss is not it: for a masked light the
-			   shader never reads meanEmiss, so a style written there would not dim the light. */
-			VectorScale (li->color.data, style_scale, li->color.data);
-		}
-
-		RT_ScaleEmissiveLightColor (li->color.data);
-
-		/* The light manager drops a light whose colour channels sum to less than its keep
-		   threshold, so a light switched off by its style or by a dark animation frame is
-		   clamped to a barely-there emission instead of being dropped. */
-		RT_KeepEmissiveLightColor (li->color.data);
-	}
+	RT_BakeOrUpdateWorldEmissiveLights ();
 
 	if (CVAR_TO_BOOL (rt_wmodel_lights_batch))
 	{
@@ -6954,7 +7626,6 @@ typedef struct
 {
 	int      num_leafs;
 	int32_t *leaf_cluster; // leaf index -> cluster index
-	int      is_grid;
 	// The map the tables were built from: a new map needs new tables, and the callers of the
 	// mapping run before the upload that would otherwise build them.
 	qmodel_t *model;
@@ -6965,11 +7636,6 @@ typedef struct
 	QrFloat3D *cluster_mins;
 	QrFloat3D *cluster_maxs;
 	uint8_t   *cluster_flags;
-	int32_t   *vis_offsets;
-	uint32_t   pvs_row_bytes;
-
-	uint8_t *vis_data;
-	int      vis_data_size;
 
 	// Bit c of byte c/8 is 1 when a sun ray from cluster c can still reach the sky.
 	uint8_t *sky_vis;
@@ -7009,7 +7675,6 @@ static void RT_AllocClusterTables (int num_clusters)
 	rt_worldclusters.cluster_mins  = (QrFloat3D *)Mem_Alloc (sizeof (QrFloat3D) * num_clusters);
 	rt_worldclusters.cluster_maxs  = (QrFloat3D *)Mem_Alloc (sizeof (QrFloat3D) * num_clusters);
 	rt_worldclusters.cluster_flags = (uint8_t *)Mem_Alloc (sizeof (uint8_t) * num_clusters);
-	rt_worldclusters.vis_offsets   = (int32_t *)Mem_Alloc (sizeof (int32_t) * num_clusters);
 }
 
 void RT_FreeWorldClusters (void)
@@ -7018,8 +7683,6 @@ void RT_FreeWorldClusters (void)
 	Mem_Free (rt_worldclusters.cluster_mins);
 	Mem_Free (rt_worldclusters.cluster_maxs);
 	Mem_Free (rt_worldclusters.cluster_flags);
-	Mem_Free (rt_worldclusters.vis_offsets);
-	Mem_Free (rt_worldclusters.vis_data);
 	Mem_Free (rt_worldclusters.sky_vis);
 
 	memset (&rt_worldclusters, 0, sizeof (rt_worldclusters));
@@ -7029,7 +7692,7 @@ void RT_FreeWorldClusters (void)
 =================
 RT_MapWorldCluster
 
-The one place a leaf index becomes a cluster index, for surfaces, brush models and lights alike.
+The one place a leaf index becomes a cluster index, for surfaces, brush models and particles alike.
 Both tables are built from the same leaf table, and a request that arrives before one exists
 builds it, so no caller has to care about the map load order.
 =================
@@ -7043,88 +7706,6 @@ int RT_MapWorldCluster (int leaf_index)
 		return 0;
 
 	return rt_worldclusters.leaf_cluster[leaf_index];
-}
-
-/*
-=================
-RT_WorldClustersAcrossLiquid
-
-The clusters of the other side of the water: liquid clusters for a light that stands in air, dry
-ones for a light that stands in a liquid, nearest first and no further than the reach the light
-states for itself. A map's vis closes a liquid surface for the classic renderer (Mod_CheckWaterVis),
-and the light lists are built from those rows, so without this a lamp above a pool is never handed
-the clusters under it. The light carries them as part of its own cluster list.
-=================
-*/
-uint32_t RT_WorldClustersAcrossLiquid (const vec3_t origin, uint32_t fromCluster, float reach,
-                                       uint32_t *out, uint32_t maxOut)
-{
-	if (maxOut == 0)
-		return 0;
-
-	if (rt_worldclusters.model != cl.worldmodel || !rt_worldclusters.leaf_cluster)
-		RT_BuildWorldClusters ();
-
-	if (rt_worldclusters.num_clusters <= 1 || fromCluster == QR_CLUSTER_LIGHT_NO_CLUSTER ||
-	    fromCluster >= (uint32_t)rt_worldclusters.num_clusters)
-		return 0;
-
-	const qboolean fromLiquid =
-		(rt_worldclusters.cluster_flags[fromCluster] & QR_WORLD_CLUSTER_LIQUID_BIT) != 0;
-	const float reachSquared = reach * reach;
-	uint32_t    count = 0;
-	float       distances[QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS];
-
-	if (maxOut > QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS)
-		maxOut = QR_CLUSTER_LIGHT_MAX_SOURCES_CLUSTERS;
-
-	for (int c = 1; c < rt_worldclusters.num_clusters; c++)
-	{
-		const uint8_t flags = rt_worldclusters.cluster_flags[c];
-
-		if ((flags & QR_WORLD_CLUSTER_SOLID_BIT) != 0)
-			continue;
-
-		if (((flags & QR_WORLD_CLUSTER_LIQUID_BIT) != 0) == fromLiquid)
-			continue;
-
-		float dist2 = 0.0f;
-
-		for (int a = 0; a < 3; a++)
-		{
-			const float lo = rt_worldclusters.cluster_mins[c].data[a];
-			const float hi = rt_worldclusters.cluster_maxs[c].data[a];
-			const float v  = origin[a];
-			const float d  = (v < lo) ? (lo - v) : ((v > hi) ? (v - hi) : 0.0f);
-
-			dist2 += d * d;
-		}
-
-		if (dist2 > reachSquared)
-			continue;
-
-		uint32_t slot = count;
-
-		while (slot > 0 && distances[slot - 1] > dist2)
-			slot--;
-
-		if (slot >= maxOut)
-			continue;
-
-		if (count < maxOut)
-			count++;
-
-		for (uint32_t move = count - 1; move > slot; move--)
-		{
-			out[move] = out[move - 1];
-			distances[move] = distances[move - 1];
-		}
-
-		out[slot] = (uint32_t)c;
-		distances[slot] = dist2;
-	}
-
-	return count;
 }
 
 static int RT_GridCellOfPoint (const float *p)
@@ -7159,92 +7740,6 @@ static void RT_GridCellBounds (int cell, float *mins, float *maxs)
 	}
 }
 
-/* The row of a leaf names a leaf with bit + 1 - the renderer reads its own walk that way - so the
-   row of a cluster names the cluster with the same offset: the bit of a cluster is its index
-   minus one. The map stores a row as runs, and the rows of the maps that need the grid are
-   millions of bits with a few hundred of them set, so the runs are followed rather than the row
-   expanded first: a run carries no bits at all. */
-static void RT_ProjectVisRow (const uint8_t *p_compressed, int in_avail, int leaf_row_bytes, int num_leafs,
-	const int32_t *p_leaf_cluster, uint8_t *p_cluster_row)
-{
-	// A byte of the row never costs more than two, and the lump ends after the last row of the map.
-	int in_limit = leaf_row_bytes * 2;
-
-	if (in_limit > in_avail)
-		in_limit = in_avail;
-
-	if (in_limit <= 0)
-		return;
-
-	int in = 0;
-
-	for (int b = 0; b < leaf_row_bytes && in < in_limit; )
-	{
-		const uint8_t bits = p_compressed[in++];
-
-		if (bits != 0)
-		{
-			for (int k = 0; k < 8; k++)
-			{
-				const int leaf = (b << 3) + k + 1;
-				int32_t   cluster;
-
-				if (!(bits & (1u << k)) || leaf > num_leafs)
-					continue;
-
-				cluster = p_leaf_cluster[leaf] - 1;
-
-				if (cluster < 0)
-					continue;
-
-				p_cluster_row[cluster >> 3] |= (uint8_t)(1u << (cluster & 7));
-			}
-
-			b++;
-			continue;
-		}
-
-		if (in >= in_limit)
-			return;
-
-		// The count of a run covers the byte the run starts at, as Mod_DecompressVis expands it,
-		// so the row advances by the count alone; a run that names more than the row holds is cut
-		// the same way the renderer cuts it.
-		int run = p_compressed[in++];
-
-		if (run > leaf_row_bytes - b)
-			run = leaf_row_bytes - b;
-
-		b += run;
-	}
-}
-
-// A run of zero bytes is what the renderer reads as a run count, so a row is left uncompressed.
-static int RT_CompressVisRow (const uint8_t *p_row, int row_bytes, uint8_t *p_out)
-{
-	int out = 0;
-
-	for (int i = 0; i < row_bytes; )
-	{
-		if (p_row[i] != 0)
-		{
-			p_out[out++] = p_row[i++];
-			continue;
-		}
-
-		int run = 0;
-
-		while (i + run < row_bytes && run < 255 && p_row[i + run] == 0)
-			run++;
-
-		p_out[out++] = 0;
-		p_out[out++] = (uint8_t)run;
-		i += run;
-	}
-
-	return out;
-}
-
 static qboolean RT_IsLiquidContents (int contents)
 {
 	return contents == CONTENTS_WATER || contents == CONTENTS_SLIME || contents == CONTENTS_LAVA;
@@ -7256,23 +7751,19 @@ static void RT_BuildWorldClustersIdentity (qmodel_t *model)
 	// Cluster i is leaf i, and cluster 0 is reserved for the solid leaf and geometry that has no
 	// leaf of its own, so the table holds one cluster per leaf.
 	const int num_clusters = num_leafs + 1;
-	const int row_bytes = (num_leafs + 31) / 8;
 	const qboolean have_edge_leaf = (model->numleafs_lump > num_leafs);
 
 	rt_worldclusters.num_leafs = num_leafs;
 	rt_worldclusters.leaf_cluster = (int32_t *)Mem_Alloc (sizeof (int32_t) * num_clusters);
-	rt_worldclusters.pvs_row_bytes = (uint32_t)row_bytes;
 	rt_worldclusters.model = model;
 
 	RT_AllocClusterTables (num_clusters);
 
-	/* Cluster 0 is the hole: the whole map, solid, no PVS row. An invalid or solid leaf maps to
-	   it, and it never names itself in a row. */
+	/* Cluster 0 is reserved for the solid leaf and geometry with no leaf. */
 	rt_worldclusters.leaf_cluster[0] = 0;
 	VectorCopy (model->mins, rt_worldclusters.cluster_mins[0].data);
 	VectorCopy (model->maxs, rt_worldclusters.cluster_maxs[0].data);
 	rt_worldclusters.cluster_flags[0] = QR_WORLD_CLUSTER_SOLID_BIT;
-	rt_worldclusters.vis_offsets[0] = -1;
 
 	if (!have_edge_leaf)
 	{
@@ -7280,31 +7771,6 @@ static void RT_BuildWorldClustersIdentity (qmodel_t *model)
 		VectorCopy (model->mins, rt_worldclusters.cluster_mins[num_leafs].data);
 		VectorCopy (model->maxs, rt_worldclusters.cluster_maxs[num_leafs].data);
 		rt_worldclusters.cluster_flags[num_leafs] = QR_WORLD_CLUSTER_SOLID_BIT;
-		rt_worldclusters.vis_offsets[num_leafs] = -1;
-	}
-
-	if (model->visdata == NULL)
-	{
-		rt_worldclusters.vis_data = (uint8_t *)Mem_Alloc (sizeof (uint8_t) * row_bytes);
-		memset (rt_worldclusters.vis_data, 0xFF, row_bytes);
-		rt_worldclusters.vis_data_size = row_bytes;
-
-		for (int i = 1; i < num_clusters; i++)
-		{
-			if (i == num_leafs && !have_edge_leaf)
-				continue;
-
-			rt_worldclusters.vis_offsets[i] = 0;
-		}
-	}
-	else
-	{
-		const int copy_bytes = model->visdatasize + row_bytes;
-
-		rt_worldclusters.vis_data = (uint8_t *)Mem_Alloc (sizeof (uint8_t) * copy_bytes);
-		memcpy (rt_worldclusters.vis_data, model->visdata, model->visdatasize);
-		memset (rt_worldclusters.vis_data + model->visdatasize, 0xFF, row_bytes);
-		rt_worldclusters.vis_data_size = copy_bytes;
 	}
 
 	for (int i = 1; i <= num_leafs; i++)
@@ -7313,7 +7779,6 @@ static void RT_BuildWorldClustersIdentity (qmodel_t *model)
 			continue;
 
 		const mleaf_t *leaf = &model->leafs[i];
-		int32_t        offset = -1;
 
 		rt_worldclusters.leaf_cluster[i] = i;
 		VectorCopy (leaf->minmaxs, rt_worldclusters.cluster_mins[i].data);
@@ -7321,14 +7786,6 @@ static void RT_BuildWorldClustersIdentity (qmodel_t *model)
 		rt_worldclusters.cluster_flags[i] =
 			((leaf->contents == CONTENTS_SOLID) ? QR_WORLD_CLUSTER_SOLID_BIT : 0) |
 			(RT_IsLiquidContents (leaf->contents) ? QR_WORLD_CLUSTER_LIQUID_BIT : 0);
-
-		if (model->visdata == NULL)
-			continue;
-
-		if (leaf->compressed_vis)
-			offset = (int32_t)(leaf->compressed_vis - model->visdata);
-
-		rt_worldclusters.vis_offsets[i] = offset;
 	}
 }
 
@@ -7358,26 +7815,16 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 {
 	const int num_leafs = model->numleafs;
 	const int num_cells = dims[0] * dims[1] * dims[2];
-	// A row names its cluster with bit + 1, so cluster 0 stays empty and the cells start at 1.
+	// Cluster 0 stays reserved for solid/outside and the grid cells start at 1.
 	const int num_clusters = num_cells + 1;
-	const int cluster_row_bytes = (num_clusters + 7) / 8;
-	const int leaf_row_bytes = (num_leafs + 31) / 8;
 	const int last_leaf = (model->numleafs_lump > num_leafs) ? num_leafs : (num_leafs - 1);
 
-	int     *cell_counts = (int *)Mem_Alloc (sizeof (int) * num_cells);
-	int     *cell_start = (int *)Mem_Alloc (sizeof (int) * (num_cells + 1));
-	int     *members = (int *)Mem_Alloc (sizeof (int) * num_leafs);
-	int     *filled = (int *)Mem_Alloc (sizeof (int) * num_cells);
-	uint8_t *row = (uint8_t *)Mem_Alloc (cluster_row_bytes);
+	int *cell_counts = (int *)Mem_Alloc (sizeof (int) * num_cells);
 
 	rt_worldclusters.num_leafs = num_leafs;
 	rt_worldclusters.leaf_cluster = (int32_t *)Mem_Alloc (sizeof (int32_t) * (num_leafs + 1));
 	rt_worldclusters.leaf_cluster[0] = 0;
-	rt_worldclusters.is_grid = 1;
-	rt_worldclusters.pvs_row_bytes = (uint32_t)cluster_row_bytes;
 	rt_worldclusters.model = model;
-	// A cell of n rows needs at most two bytes per byte of a row, and there are num_cells of them.
-	rt_worldclusters.vis_data = (uint8_t *)Mem_Alloc ((size_t)num_clusters * 2 * cluster_row_bytes + 16);
 
 	for (int a = 0; a < 3; a++)
 	{
@@ -7391,8 +7838,7 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 
 	RT_AllocClusterTables (num_clusters);
 
-	/* An empty cell keeps the whole map in its bounds and is marked solid: the top-up pass skips
-	   it and no light can stand in it, so it is a hole at the edge of the grid and not a room. */
+	/* An empty cell keeps solid flag so volume generation skips it. */
 	for (int c = 0; c < num_clusters; c++)
 	{
 		for (int a = 0; a < 3; a++)
@@ -7403,8 +7849,6 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 
 		rt_worldclusters.cluster_flags[c] = QR_WORLD_CLUSTER_SOLID_BIT;
 	}
-
-	rt_worldclusters.vis_offsets[0] = -1;
 
 	for (int i = 1; i <= last_leaf; i++)
 	{
@@ -7437,76 +7881,7 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 		}
 	}
 
-	int running = 0;
-
-	for (int cell = 0; cell < num_cells; cell++)
-	{
-		cell_start[cell] = running;
-		running += cell_counts[cell];
-	}
-
-	cell_start[num_cells] = running;
-
-	for (int i = 1; i <= last_leaf; i++)
-	{
-		int cell;
-
-		if (model->leafs[i].contents == CONTENTS_SOLID)
-			continue;
-
-		cell = rt_worldclusters.leaf_cluster[i] - 1;
-		members[cell_start[cell] + filled[cell]] = i;
-		filled[cell]++;
-	}
-
-	/* The row of a cell is the union of the rows of the leafs inside it, and the union is what a
-	   light standing in the cell hands out. */
-	int vis_data_used = 0;
-
-	for (int cell = 0; cell < num_cells; cell++)
-	{
-		qboolean have_row = false;
-
-		memset (row, 0, cluster_row_bytes);
-
-		for (int m = cell_start[cell]; m < cell_start[cell + 1]; m++)
-		{
-			const uint8_t *compressed = model->leafs[members[m]].compressed_vis;
-			int            offset;
-
-			if (model->visdata == NULL)
-			{
-				memset (row, 0xFF, cluster_row_bytes);
-				have_row = true;
-				break;
-			}
-
-			if (compressed == NULL)
-				continue;
-
-			offset = (int)(compressed - model->visdata);
-
-			// What a walk may read: the row and the rows that follow it, up to the end of the lump.
-			RT_ProjectVisRow (compressed, model->visdatasize - offset, leaf_row_bytes, num_leafs,
-				rt_worldclusters.leaf_cluster, row);
-			have_row = true;
-		}
-
-		if (!have_row)
-		{
-			// A light standing here hands out nothing and is left to the top-up pass, which is
-			// what the renderer does with every cluster that carries no row.
-			rt_worldclusters.vis_offsets[cell + 1] = -1;
-			continue;
-		}
-
-		rt_worldclusters.vis_offsets[cell + 1] = vis_data_used;
-		vis_data_used += RT_CompressVisRow (row, cluster_row_bytes, rt_worldclusters.vis_data + vis_data_used);
-	}
-
-	rt_worldclusters.vis_data_size = vis_data_used + cluster_row_bytes;
-
-	// A cell no leaf lives in is solid, and its box is the one the top-up pass measures against.
+	// A cell no leaf lives in is solid and keeps its grid box for local light volume generation.
 	for (int cell = 0; cell < num_cells; cell++)
 	{
 		if (cell_counts[cell] > 0)
@@ -7519,7 +7894,7 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 			rt_worldclusters.cluster_maxs[cell + 1].data);
 	}
 
-	// Cluster 0 is the one no row can name: the whole map in its bounds, and solid.
+	// Cluster 0 bounds cover the whole map, marked solid.
 	for (int a = 0; a < 3; a++)
 	{
 		rt_worldclusters.cluster_mins[0].data[a] = map_mins[a];
@@ -7527,10 +7902,6 @@ static void RT_BuildWorldClustersGrid (qmodel_t *model, const float *map_mins, c
 	}
 
 	Mem_Free (cell_counts);
-	Mem_Free (cell_start);
-	Mem_Free (members);
-	Mem_Free (filled);
-	Mem_Free (row);
 }
 
 void RT_BuildWorldClusters (void)
@@ -7619,8 +7990,8 @@ void RT_BuildWorldClusters (void)
 
 	RT_BuildWorldClustersGrid (model, map_mins, map_maxs, dims);
 
-	Con_Printf ("RT: %i leafs folded into %i clusters over a %ix%ix%i grid, %i bytes of PVS rows\n",
-		model->numleafs, num_cells + 1, dims[0], dims[1], dims[2], rt_worldclusters.vis_data_size);
+	Con_Printf ("RT: %i leafs folded into %i clusters over a %ix%ix%i grid\n",
+		model->numleafs, num_cells + 1, dims[0], dims[1], dims[2]);
 }
 
 #define RT_CLUSTER_VOLUME_CELL 64.0f
@@ -7979,11 +8350,6 @@ static void RT_BuildClusterSkyVisibility (void)
 			rt_worldclusters.sky_holding++;
 	}
 
-	if (CVAR_TO_BOOL (rt_worldlights_stats))
-		Con_Printf ("sky visibility: %i of %i clusters trace the sun (%i clusters hold sky%s)\n",
-			rt_worldclusters.sky_tracing, num_clusters, rt_worldclusters.sky_holding,
-			everything ? ", every cluster traces" : "");
-
 	Mem_Free (has_sky);
 }
 
@@ -7991,18 +8357,12 @@ void RT_WorldMapStats (rt_world_report_t *out)
 {
 	memset (out, 0, sizeof (*out));
 
-	if (!rt_worldclusters.num_clusters || !rt_worldclusters.vis_offsets)
+	if (!rt_worldclusters.num_clusters)
 		return;
 
 	out->clusters = rt_worldclusters.num_clusters;
-	out->rowBytes = (int)rt_worldclusters.pvs_row_bytes;
-	out->visdataBytes = rt_worldclusters.vis_data_size;
 	out->skyTracing = rt_worldclusters.sky_tracing;
 	out->skyHolding = rt_worldclusters.sky_holding;
-
-	for (int i = 0; i < rt_worldclusters.num_clusters; i++)
-		if (rt_worldclusters.vis_offsets[i] < 0)
-			out->clustersWithoutRow++;
 
 	out->volumeDims[0] = rt_cluster_volume.dims[0];
 	out->volumeDims[1] = rt_cluster_volume.dims[1];
@@ -8011,151 +8371,48 @@ void RT_WorldMapStats (rt_world_report_t *out)
 	out->volumeEmpty = rt_cluster_volume.empty;
 }
 
-/*
-=================
-RT_UploadWorldLights
-
-Builds the world tables once per map load and hands them to the renderer: the clusters with
-their bounds, the compressed PVS and every emissive face with its corners. The clusters are the
-leafs themselves while the map fits the renderer's table and a grid of cells over them when it
-does not, and each face carries the cluster of the surface it was grown from. The face gate is
-the same one RT_WorldCensus counts and RT_CollectWorldEmissiveLights collects, so the renderer
-can grow light polygons out of these faces.
-=================
-*/
-typedef struct
+static void RT_AutoGenerateMapLocalLightVolumes (const qmodel_t *model)
 {
-	QrWorldLightFace *faces;
-	QrVertex         *face_vertices;
+	if (RT_LightVolumeLocalHasSavedBlock () || RT_LightVolumeLocalCount () > 0)
+		return;
 
-	int num_clusters;
-	int num_faces;
-	int num_face_vertices;
-} rt_worldlights_t;
-
-static rt_worldlights_t rt_worldlights;
-
-static void RT_FreeWorldLights (void)
-{
-	Mem_Free (rt_worldlights.faces);
-	Mem_Free (rt_worldlights.face_vertices);
-
-	memset (&rt_worldlights, 0, sizeof (rt_worldlights));
+	QrLocalLightVolumeGenInfo gen_info = { 0 };
+	gen_info.numClusters = (uint32_t)rt_worldclusters.num_clusters;
+	gen_info.pClusterMins = rt_worldclusters.cluster_mins;
+	gen_info.pClusterMaxs = rt_worldclusters.cluster_maxs;
+	gen_info.pClusterFlags = rt_worldclusters.cluster_flags;
+	gen_info.pClusterSkyVisibility = rt_worldclusters.sky_vis;
+	if (model != NULL)
+	{
+		gen_info.hasSceneBounds = QR_TRUE;
+		VectorCopy (model->mins, gen_info.sceneBoundsMin.data);
+		VectorCopy (model->maxs, gen_info.sceneBoundsMax.data);
+	}
+	gen_info.unitsPerMeter = 40.0f;
+	gen_info.maxVolumes = QR_LIGHT_VOLUME_MAX_LOCAL;
+	(void)RT_LightVolumeLocalAutoGenerate (&gen_info);
 }
 
-void RT_UploadWorldLights (void)
+void RT_UploadSkyVisibility (void)
 {
 	qmodel_t *model = cl.worldmodel;
-
-	RT_FreeWorldLights ();
 
 	if (!model || !model->leafs || !model->surfaces || model->numleafs < 2 || !vulkan_globals.instance)
 		return;
 
-	// The cluster tables are what turns a leaf index into the index the renderer indexes with.
 	RT_BuildWorldClusters ();
-
 	RT_BuildClusterVolume ();
-
-	// Which of those clusters can see the sky at all: the renderer skips the sun shadow ray
-	// of the ones that cannot (Q2RTX's sky_visibility).
 	RT_BuildClusterSkyVisibility ();
 
-	// First pass: how many faces and corners there are, so the tables can be sized once.
-	for (int i = 0; i < model->numsurfaces; i++)
+	QrClusterSkyVisibilityUploadInfo info =
 	{
-		msurface_t *surf = &model->surfaces[i];
-
-		if (!RT_EmissiveLightTex (surf, NULL, NULL, NULL) || !surf->polys || surf->numedges < 3)
-			continue;
-
-		rt_worldlights.num_faces++;
-		rt_worldlights.num_face_vertices += surf->numedges;
-	}
-
-	rt_worldlights.num_clusters = rt_worldclusters.num_clusters;
-
-	if (rt_worldlights.num_faces > 0)
-	{
-		rt_worldlights.faces = (QrWorldLightFace *)Mem_Alloc (sizeof (QrWorldLightFace) * rt_worldlights.num_faces);
-		rt_worldlights.face_vertices = (QrVertex *)Mem_Alloc (sizeof (QrVertex) * rt_worldlights.num_face_vertices);
-	}
-
-	// Second pass: the faces themselves, with their corners in world space.
-	int face_index = 0, vertex_index = 0;
-
-	for (int i = 0; i < model->numsurfaces; i++)
-	{
-		msurface_t *surf = &model->surfaces[i];
-		QrMaterial  material;
-		float       meanEmiss;
-		vec3_t      color;
-
-		if (!RT_EmissiveLightTex (surf, &material, &meanEmiss, color) || !surf->polys || surf->numedges < 3)
-			continue;
-
-		QrWorldLightFace *face = &rt_worldlights.faces[face_index++];
-		const qboolean    owned_by_submodel = RT_SurfaceOwnedBySubmodel (model, i);
-
-		face->uniqueID    = RT_GetBrushSurfUniqueId (ENT_UNIQUEID_WORLD, model, surf, 0);
-		face->firstVertex = (uint32_t)vertex_index;
-		face->numVertices = (uint32_t)surf->numedges;
-		face->cluster     = (uint32_t)RT_MapWorldCluster (RT_GetSurfaceCluster (model, surf));
-		// has_mask of RT_EmissiveLightParamsForTex: only a part of the texture glows.
-		face->flags     = (material != QR_NO_MATERIAL) ? QR_WORLD_LIGHT_FACE_MASKED_BIT : 0;
-		face->material  = material;
-		face->meanEmiss = meanEmiss;
-		// Inline models (doors, platforms) still move, so the host keeps their corners
-		// up to date and the renderer must not bake them as static.
-		face->isStatic = owned_by_submodel ? 0 : 1;
-
-		if (owned_by_submodel)
-			face->flags |= QR_WORLD_LIGHT_FACE_INLINE_MODEL_BIT;
-
-		VectorCopy (color, face->color.data);
-
-		for (int v = 0; v < surf->numedges; v++)
-		{
-			const float *srcv = surf->polys->verts[v];
-			QrVertex    *dstv = &rt_worldlights.face_vertices[vertex_index++];
-
-			dstv->position[0] = srcv[0];
-			dstv->position[1] = srcv[1];
-			dstv->position[2] = srcv[2];
-			dstv->texCoord[0] = srcv[3];
-			dstv->texCoord[1] = srcv[4];
-			dstv->packedColor = RT_PACKED_COLOR_WHITE;
-			dstv->cluster     = face->cluster;
-		}
-	}
-
-	const uint8_t *pvis_data = model->visdata;
-	uint32_t       vis_data_size = (uint32_t)rt_worldclusters.vis_data_size;
-
-	if (rt_worldclusters.vis_data)
-		pvis_data = rt_worldclusters.vis_data;
-
-	QrWorldLightsUploadInfo info =
-	{
-		.flags           = CVAR_TO_BOOL (rt_worldlights_stats) ? QR_WORLD_LIGHTS_UPLOAD_PRINT_STATS_BIT : 0,
-		.numClusters     = (uint32_t)rt_worldlights.num_clusters,
-		.pClusterMins    = rt_worldclusters.cluster_mins,
-		.pClusterMaxs    = rt_worldclusters.cluster_maxs,
-		.pClusterFlags   = rt_worldclusters.cluster_flags,
-		.numFaces        = (uint32_t)rt_worldlights.num_faces,
-		.pFaces          = rt_worldlights.faces,
-		.numFaceVertices = (uint32_t)rt_worldlights.num_face_vertices,
-		.pFaceVertices   = rt_worldlights.face_vertices,
-		.pVisData        = pvis_data,
-		.visDataSize     = vis_data_size,
-		.pvsRowBytes     = rt_worldclusters.pvs_row_bytes,
-		.pVisOffsets     = rt_worldclusters.vis_offsets,
+		.numClusters           = (uint32_t)rt_worldclusters.num_clusters,
 		.pClusterSkyVisibility = rt_worldclusters.sky_vis,
-		.clusterGeneration = rt_worldclusters.generation,
 	};
 
-	QrResult r = qrUploadWorldLights (vulkan_globals.instance, &info);
+	QrResult r = qrUploadClusterSkyVisibility (vulkan_globals.instance, &info);
 	QR_CHECK (r);
+	RT_AutoGenerateMapLocalLightVolumes (model);
 }
 
 void RT_PrintEmissiveStats (void)
@@ -8205,9 +8462,9 @@ void RT_PrintEmissiveStats (void)
 		const int groups = rt_dtal_groups_active ? rt_dtal_build->groupCount : 0;
 		const int members = rt_dtal_groups_active ? rt_dtal_build->memberCount : 0;
 
-		RT_LightReportPrint ("dtal groups (rt_dtal_groups %g, spacing %g): %i admitted pieces -> %i parents, %i member patches, %i oversized pieces, %i refused, %i coverage refusals, %i builds, %i reused collections; %s\n",
+		RT_LightReportPrint ("dtal groups (rt_dtal_groups %g, spacing %g): %i admitted pieces -> %i parents, %i member patches, %i oversized pieces, %i refused, %i builds, %i reused collections; %s\n",
 			CVAR_TO_FLOAT (rt_dtal_groups), CVAR_TO_FLOAT (rt_dtal_spacing), rt_dtal_group_inputs, groups, members,
-			rt_dtal_group_oversized, rt_dtal_group_budget_refused, rt_dtal_group_coverage_refused, rt_dtal_group_builds,
+			rt_dtal_group_oversized, rt_dtal_group_budget_refused, rt_dtal_group_builds,
 			rt_dtal_group_reuses,
 			rt_dtal_groups_active ? "active" : (rt_dtal_groups_failed ? "failed, per-piece lights stay" : "inactive"));
 	}
@@ -8216,14 +8473,14 @@ void RT_PrintEmissiveStats (void)
 	{
 		const rt_dtal_lod_stats_t *lod_stats = &rt_dtal_lod_last_stats;
 
-		RT_LightReportPrint ("dtal lod (rt_dtal_lod %g, start %g, screen %g, bands %g): %i groups -> %llu merged in %llu nodes, %llu individual, %llu transitions, %llu degenerate refusals; %i node records + %i group records, %i coverage refusals, %i buried refusals; %s\n",
+		RT_LightReportPrint ("dtal lod (rt_dtal_lod %g, start %g, screen %g, bands %g): %i groups -> %llu merged in %llu nodes, %llu individual, %llu transitions, %llu degenerate refusals; %i node records + %i group records, %i buried refusals; %s\n",
 			CVAR_TO_FLOAT (rt_dtal_lod), CVAR_TO_FLOAT (rt_dtal_lod_start), CVAR_TO_FLOAT (rt_dtal_lod_screen),
 			CVAR_TO_FLOAT (rt_dtal_lod_maxbands),
 			(rt_dtal_lod_active && rt_dtal_lod_state != NULL) ? RT_Dtal_Lod_GroupCount (rt_dtal_lod_state) : 0,
 			(unsigned long long) lod_stats->mergedGroups, (unsigned long long) lod_stats->publishedNodes,
 			(unsigned long long) lod_stats->individualGroups, (unsigned long long) lod_stats->transitions,
 			(unsigned long long) lod_stats->degenerateRefused,
-			rt_dtal_lod_node_records, rt_dtal_lod_group_records, rt_dtal_lod_coverage_refused,
+			rt_dtal_lod_node_records, rt_dtal_lod_group_records,
 			rt_dtal_lod_buried_refused,
 			rt_dtal_lod_active ? "active (precomputed hierarchy)" : "inactive");
 	}
@@ -8303,5 +8560,5 @@ void RT_LightReport_f (void)
 
 	RT_PrintEmissiveStats ();
 	RT_LightReportPrint ("\n");
-	RT_ClusterLightReport_f ();
+	RT_LightGridReport_f ();
 }

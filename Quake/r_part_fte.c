@@ -6129,6 +6129,63 @@ static void R_AddTexturedParticle (scenetris_t *t, particle_t *p, plooks_t *type
 	t->numidx += 6;
 }
 
+static void PScript_LightVertices (QrVertex *lit, uint32_t vertex_count, int num_indices, qboolean draw_lines)
+{
+	if (!draw_lines && (vertex_count & 3u) == 0u &&
+	    (uint32_t)num_indices == (vertex_count / 4u) * 6u)
+	{
+		for (uint32_t v = 0; v < vertex_count; v += 4u)
+		{
+			vec3_t mid;
+			mid[0] = 0.5f * (lit[v].position[0] + lit[v + 2].position[0]);
+			mid[1] = 0.5f * (lit[v].position[1] + lit[v + 2].position[1]);
+			mid[2] = 0.5f * (lit[v].position[2] + lit[v + 2].position[2]);
+
+			float glow = 0.0f;
+			if (RT_ExplosionGlowAt (mid, &glow))
+			{
+				for (uint32_t k = 0; k < 4u; k++)
+				{
+					const uint32_t pc = lit[v + k].packedColor;
+					lit[v + k].packedColor = RT_PackColorToUint32 (
+						(byte)((pc & 0xFF) * glow),
+						(byte)(((pc >> 8) & 0xFF) * glow),
+						(byte)(((pc >> 16) & 0xFF) * glow),
+						(byte)((pc >> 24) & 0xFF));
+					lit[v + k].cluster = QR_PARTICLE_CLUSTER_SELF_LIT;
+				}
+			}
+			else
+			{
+				const uint32_t cluster = (uint32_t)RT_ParticleClusterAt (mid);
+				for (uint32_t k = 0; k < 4u; k++)
+					lit[v + k].cluster = cluster;
+			}
+		}
+		return;
+	}
+
+	for (uint32_t v = 0; v < vertex_count; v++)
+	{
+		float glow = 0.0f;
+
+		if (RT_ExplosionGlowAt (lit[v].position, &glow))
+		{
+			const uint32_t pc = lit[v].packedColor;
+
+			lit[v].packedColor = RT_PackColorToUint32 ((byte)((pc & 0xFF) * glow),
+			                                           (byte)(((pc >> 8) & 0xFF) * glow),
+			                                           (byte)(((pc >> 16) & 0xFF) * glow),
+			                                           (byte)((pc >> 24) & 0xFF));
+			lit[v].cluster = QR_PARTICLE_CLUSTER_SELF_LIT;
+		}
+		else
+		{
+			lit[v].cluster = (uint32_t)RT_ParticleClusterAt (lit[v].position);
+		}
+	}
+}
+
 static void PScript_DrawParticleTypes (cb_context_t *cbx, float pframetime)
 {
 	void (*bdraw) (scenetris_t * t, beamseg_t * p, plooks_t * type);
@@ -6930,26 +6987,7 @@ static void PScript_DrawParticleTypes (cb_context_t *cbx, float pframetime)
 
 			if (CVAR_TO_BOOL (r_particle_lighting))
 			{
-				QrVertex *lit = (QrVertex *)info.pVertices;
-				for (uint32_t v = 0; v < info.vertexCount; v++)
-				{
-					float glow = 0.0f;
-
-					if (RT_ExplosionGlowAt (lit[v].position, &glow))
-					{
-						const uint32_t pc = lit[v].packedColor;
-
-						lit[v].packedColor = RT_PackColorToUint32 ((byte)((pc & 0xFF) * glow),
-						                                           (byte)(((pc >> 8) & 0xFF) * glow),
-						                                           (byte)(((pc >> 16) & 0xFF) * glow),
-						                                           (byte)((pc >> 24) & 0xFF));
-						lit[v].cluster = QR_PARTICLE_CLUSTER_SELF_LIT;
-					}
-					else
-					{
-						lit[v].cluster = (uint32_t)RT_ParticleClusterAt (lit[v].position);
-					}
-				}
+				PScript_LightVertices ((QrVertex *)info.pVertices, info.vertexCount, num_indices, draw_lines);
 
 				info.pipelineState |= QR_RASTERIZED_GEOMETRY_STATE_PARTICLE;
 				info.smokeLook.data[0] = CVAR_TO_BOOL (r_particle_light_debug) ? 1.0f : 0.0f;

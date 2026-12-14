@@ -32,20 +32,33 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <windows.h>
 #include <shlobj.h>
 #include <knownfolders.h>
+#else
+#include <sys/stat.h>
+#endif
 
 static char     qr_steam_root[MAX_OSPATH];
 static qboolean qr_steam_scanned;
 
 static qboolean QR_FileExists (const char *path)
 {
+#ifdef _WIN32
 	DWORD attrib = GetFileAttributesA (path);
 	return attrib != INVALID_FILE_ATTRIBUTES && !(attrib & FILE_ATTRIBUTE_DIRECTORY);
+#else
+	struct stat st;
+	return stat (path, &st) == 0 && S_ISREG (st.st_mode);
+#endif
 }
 
 static qboolean QR_DirExists (const char *path)
 {
+#ifdef _WIN32
 	DWORD attrib = GetFileAttributesA (path);
 	return attrib != INVALID_FILE_ATTRIBUTES && (attrib & FILE_ATTRIBUTE_DIRECTORY);
+#else
+	struct stat st;
+	return stat (path, &st) == 0 && S_ISDIR (st.st_mode);
+#endif
 }
 
 static void QR_StripTrailingSlash (char *path)
@@ -58,6 +71,7 @@ static void QR_StripTrailingSlash (char *path)
 	}
 }
 
+#ifdef _WIN32
 static qboolean QR_RegString (HKEY root, const wchar_t *subkey, const wchar_t *value, char *out, size_t outsize)
 {
 	wchar_t buf[1024] = L"";
@@ -77,6 +91,7 @@ static qboolean QR_RegString (HKEY root, const wchar_t *subkey, const wchar_t *v
 	QR_StripTrailingSlash (out);
 	return out[0] != '\0';
 }
+#endif
 
 static void QR_TryLibrary (const char *library)
 {
@@ -183,6 +198,7 @@ static void QR_ScanLibraryFolders (const char *steam)
 			*dst++ = *src++;
 		}
 		*dst = '\0';
+		QR_StripTrailingSlash (library);
 
 		QR_TryLibrary (library);
 	}
@@ -192,6 +208,7 @@ static void QR_ScanLibraryFolders (const char *steam)
 
 static void QR_ScanSteamRoot (void)
 {
+#ifdef _WIN32
 	char steam[MAX_OSPATH];
 
 	if (QR_RegString (HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath", steam, sizeof (steam)))
@@ -216,6 +233,38 @@ static void QR_ScanSteamRoot (void)
 			QR_ScanLibraryFolders (steam);
 		}
 	}
+#else
+	static const char *const kSteamRelDirs[] = {
+		".local/share/Steam",
+		".steam/steam",
+		".steam/root",
+		".var/app/com.valvesoftware.Steam/.local/share/Steam",
+		"snap/steam/common/.local/share/Steam",
+	};
+	const char *home = getenv ("HOME");
+	size_t      i;
+
+	if (!home || !home[0])
+	{
+		return;
+	}
+
+	for (i = 0; i < countof (kSteamRelDirs) && qr_steam_root[0] == '\0'; i++)
+	{
+		char steam[MAX_OSPATH];
+
+		q_snprintf (steam, sizeof (steam), "%s/%s", home, kSteamRelDirs[i]);
+		if (!QR_DirExists (steam))
+		{
+			continue;
+		}
+		QR_TryLibrary (steam);
+		if (qr_steam_root[0] == '\0')
+		{
+			QR_ScanLibraryFolders (steam);
+		}
+	}
+#endif
 }
 
 void QR_Resources_Init (void)
@@ -299,6 +348,7 @@ qboolean QR_Resources_RemasteredDir (char *out, size_t outsize)
 
 qboolean QR_Resources_NightdiveDir (char *out, size_t outsize)
 {
+#ifdef _WIN32
 	char        path[MAX_OSPATH];
 	const char *profile;
 
@@ -347,53 +397,12 @@ qboolean QR_Resources_NightdiveDir (char *out, size_t outsize)
 		q_strlcpy (out, path, outsize);
 	}
 	return true;
-}
-
-#else /* !_WIN32 */
-
-void QR_Resources_Init (void)
-{
-}
-
-qboolean QR_Resources_SteamDir (char *out, size_t outsize)
-{
+#else
 	(void)out;
 	(void)outsize;
 	return false;
+#endif
 }
-
-qboolean QR_Resources_HasGameData (void)
-{
-	char path[MAX_OSPATH];
-	int  i;
-
-	for (i = 0; i < com_numbasedirs; i++)
-	{
-		q_snprintf (path, sizeof (path), "%s/id1/pak0.pak", com_basedirs[i]);
-		if (Sys_FileTime (path) != -1)
-		{
-			return true;
-		}
-	}
-
-	return false;
-}
-
-qboolean QR_Resources_RemasteredDir (char *out, size_t outsize)
-{
-	(void)out;
-	(void)outsize;
-	return false;
-}
-
-qboolean QR_Resources_NightdiveDir (char *out, size_t outsize)
-{
-	(void)out;
-	(void)outsize;
-	return false;
-}
-
-#endif /* _WIN32 */
 
 qboolean QR_Resources_FlavorDir (const char *dir, int flavor)
 {

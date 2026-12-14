@@ -50,7 +50,7 @@ class CheckQualityTests(unittest.TestCase):
         self.assertTrue(cq.is_excluded("third_party/imgui/imgui.cpp"))
         self.assertTrue(cq.is_excluded("renderer/Source/VulkanDevice.cpp"))
         self.assertTrue(cq.is_excluded("Quake/mimalloc/alloc.c"))
-        self.assertFalse(cq.is_excluded("Quake/qr_editor.c"))
+        self.assertFalse(cq.is_excluded("Quake/rt_lights.c"))
         self.assertFalse(cq.is_excluded("tests/rt_lighting_tests.c"))
 
     def test_clang_tidy_filters_to_changed_lines(self) -> None:

@@ -73,7 +73,7 @@ class CopyrightHeaderTests(unittest.TestCase):
         self.assertFalse(ch.is_eligible_path("Quake/miniz.h"))
         self.assertFalse(ch.is_eligible_path("Quake/snd_mp3.h"))
         self.assertTrue(ch.is_eligible_path("perf/new_bench.ps1"))
-        self.assertTrue(ch.is_eligible_path("Quake/qr_editor.c"))
+        self.assertTrue(ch.is_eligible_path("Quake/rt_lights.c"))
 
     def test_staged_mode_adds_and_restages_clean_files_and_guards_partial(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

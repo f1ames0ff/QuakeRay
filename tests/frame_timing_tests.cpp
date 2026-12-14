@@ -102,6 +102,16 @@ void TestFramePolicy()
     Require(!RT_EndFrameConsumesEarlyResult(7, 8), "a frame does not consume a foreign early result");
     Require(!RT_EndFrameConsumesEarlyResult(0, 7), "serial mode consumes no task results");
     Require(!RT_EndFrameConsumesEarlyResult(7, 0), "a frame without an early result consumes nothing");
+
+    for (int requested = 1; requested <= 3; ++requested)
+    {
+        Require(RT_ResolveVsyncModeForFrameGen(requested, 2, 0) == requested,
+                "inactive frame generation must preserve requested vsync mode");
+        Require(RT_ResolveVsyncModeForFrameGen(requested, 2, 1) == 2,
+                "active frame generation must force strict vsync mode");
+    }
+    Require(RT_CanChangeVsyncMode(0) != 0, "vsync can change when frame generation is inactive");
+    Require(RT_CanChangeVsyncMode(1) == 0, "vsync changes must be locked while frame generation is active");
 }
 
 void TestEndTaskCompletionOrder()
@@ -607,6 +617,49 @@ void TestDynamicBlasShape()
             "a malformed envelope does not fit the sorted envelope");
 }
 
+void TestRenderClockAndFreeCameraPolicy()
+{
+    Require(RT_RenderClockHeld(0, 0, 0) == 0, "unpaused world advances render clock");
+    Require(RT_RenderClockHeld(1, 0, 0) != 0, "paused client holds render clock");
+    Require(RT_RenderClockHeld(0, 1, 0) != 0, "frozen photocam holds render clock");
+    Require(RT_RenderClockHeld(0, 0, 1) != 0, "frozen camera_observer holds render clock");
+
+    rt_render_clock_t clock = {};
+    const int worldA = 1;
+    const int worldB = 2;
+
+    Require(RT_RenderClockStep(&clock, &worldA, 10.0, 1000u, 0) == 10.0,
+            "render clock initializes to cl.time on first frame");
+    Require(std::abs(RT_RenderClockStep(&clock, &worldA, 10.016, 1016u, 0) - 10.016) < 1e-9,
+            "unfrozen render clock advances by SDL tick delta");
+
+    Require(std::abs(RT_RenderClockStep(&clock, &worldA, 10.016, 1516u, 1) - 10.016) < 1e-9,
+            "holding render clock preserves frame_time on pause");
+    Require(std::abs(RT_RenderClockStep(&clock, &worldA, 10.016, 2016u, 1) - 10.016) < 1e-9,
+            "holding render clock continues preserving frame_time while paused");
+
+    Require(std::abs(RT_RenderClockStep(&clock, &worldA, 10.032, 2032u, 0) - 10.032) < 1e-9,
+            "unpausing resumes render clock smoothly without jumping over paused duration");
+
+    Require(std::abs(RT_RenderClockStep(&clock, &worldA, 10.032, 2100u, 1) - 10.032) < 1e-9,
+            "re-pausing holds render clock again");
+
+    Require(std::abs(RT_RenderClockStep(&clock, &worldB, 0.25, 2200u, 0) - 0.25) < 1e-9,
+            "map change resets render clock to new cl.time");
+
+    Require(std::abs(RT_RenderClockStep(&clock, &worldB, 1.50, 2300u, 0) - 0.35) < 1e-9,
+            "unfrozen clock continues monotonic tick advance after reset");
+    Require(std::abs(RT_RenderClockStep(&clock, &worldB, 1.00, 2350u, 0) - 1.00) < 1e-9,
+            "backwards cl.time jump resets render clock");
+
+    clock.last_ticks = 0xFFFFFFF0u;
+    Require(std::abs(RT_RenderClockStep(&clock, &worldB, 1.032, 0x00000010u, 0) - 1.032) < 1e-9,
+            "32-bit unsigned tick wrap-around advances monotonically");
+
+    Require(RT_ShouldSendClientMoveCmd(0) == 1, "normal mode sends movement commands");
+    Require(RT_ShouldSendClientMoveCmd(1) == 0, "free camera suppresses movement commands while keeping acks");
+}
+
 }
 
 int main(int argc, char **argv)
@@ -623,7 +676,8 @@ int main(int argc, char **argv)
         TestFrameAcquireGate();
         TestGeometryBounds();
         TestDynamicBlasShape();
-        std::cout << "Frame policy, end-task routing, cache, report, CPU timing, frame state/pre-frame ownership, acquire gate, geometry bounds and dynamic BLAS shape tests passed\n";
+        TestRenderClockAndFreeCameraPolicy();
+        std::cout << "Frame policy, end-task routing, cache, report, CPU timing, frame state/pre-frame ownership, acquire gate, geometry bounds, dynamic BLAS shape and render clock tests passed\n";
         if (argc == 2 && std::strcmp(argv[1], "--bench-bounds") == 0)
             BenchmarkGeometryBounds();
         return 0;

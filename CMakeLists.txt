@@ -282,11 +282,53 @@ endif()
 add_subdirectory(third_party/nvrhi)
 
 # ============================================================================
+# Jolt Physics — vendored rigid-body & ragdoll physics engine (MIT)
+# ============================================================================
+set(TARGET_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+set(TARGET_HELLO_WORLD OFF CACHE BOOL "" FORCE)
+set(TARGET_PERFORMANCE_TEST OFF CACHE BOOL "" FORCE)
+set(TARGET_SAMPLES OFF CACHE BOOL "" FORCE)
+set(TARGET_VIEWER OFF CACHE BOOL "" FORCE)
+set(DOUBLE_PRECISION OFF CACHE BOOL "" FORCE)
+set(GENERATE_DEBUG_SYMBOLS OFF CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
+set(CROSS_PLATFORM_DETERMINISTIC OFF CACHE BOOL "" FORCE)
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(FLOATING_POINT_EXCEPTIONS_ENABLED OFF CACHE BOOL "" FORCE)
+set(CPP_EXCEPTIONS_ENABLED ON CACHE BOOL "" FORCE)
+set(CPP_RTTI_ENABLED ON CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(ENABLE_OBJECT_STREAM OFF CACHE BOOL "" FORCE)
+set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(DEBUG_RENDERER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(PROFILER_IN_DEBUG_AND_RELEASE OFF CACHE BOOL "" FORCE)
+set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+set(USE_AVX OFF CACHE BOOL "" FORCE)
+set(USE_AVX2 OFF CACHE BOOL "" FORCE)
+set(USE_LZCNT OFF CACHE BOOL "" FORCE)
+set(USE_TZCNT OFF CACHE BOOL "" FORCE)
+set(USE_F16C OFF CACHE BOOL "" FORCE)
+set(USE_FMADD OFF CACHE BOOL "" FORCE)
+if(QR_ENABLE_SANITIZERS AND NOT MSVC)
+    set(DISABLE_CUSTOM_ALLOCATOR ON CACHE BOOL "" FORCE)
+else()
+    set(DISABLE_CUSTOM_ALLOCATOR OFF CACHE BOOL "" FORCE)
+endif()
+
+add_subdirectory(third_party/JoltPhysics/Build)
+if(MSVC)
+    target_compile_options(Jolt PRIVATE /W0 /WX-)
+else()
+    target_compile_options(Jolt PRIVATE -w)
+endif()
+
+# ============================================================================
 # qray renderer — vendored
 # ============================================================================
 # The renderer source lives in the renderer/ subdirectory and is built as a
 # static library linked into quakeray. The public QR_* API remains an internal
 # interface (QR_STATIC is defined in renderer/CMakeLists.txt).
+set(QR_BUILD_AUDIO ON CACHE BOOL "Build the QuakeRaySDK OpenAL Soft acoustics/HRTF library" FORCE)
 add_subdirectory(renderer)
 
 message(STATUS "qray renderer: vendored (static, built from renderer/)")
@@ -342,6 +384,29 @@ endif()
 target_link_libraries(imgui PUBLIC SDL2::SDL2)
 
 # ============================================================================
+# Offline procedural SSDR rig baker (MDL / MD3 -> .qrig)
+# ============================================================================
+add_executable(qrig_baker
+    tools/qrig_baker.cpp
+    Quake/qr_monster_rules.c
+)
+target_compile_features(qrig_baker PRIVATE cxx_std_20)
+target_include_directories(qrig_baker PRIVATE
+    ${CMAKE_SOURCE_DIR}/Quake
+    ${CMAKE_SOURCE_DIR}/renderer/Include
+)
+target_compile_definitions(qrig_baker PRIVATE QR_STATIC)
+if(MSVC)
+    target_compile_options(qrig_baker PRIVATE /W4 /EHsc)
+else()
+    target_compile_options(qrig_baker PRIVATE -Wall -Wextra)
+endif()
+target_link_libraries(qrig_baker PRIVATE qray::dismember libyaml)
+if(NOT WIN32)
+    target_link_libraries(qrig_baker PRIVATE m)
+endif()
+
+# ============================================================================
 # Source files
 # ============================================================================
 
@@ -393,7 +458,10 @@ set(CORE_SOURCES
     Quake/pr_ext.c
     Quake/r_alias.c
     Quake/r_brush.c
+    Quake/r_fluid_fx.c
+    Quake/r_fluid_fx_math.c
     Quake/r_gpu_part.c
+    Quake/r_map_media.c
     Quake/r_part.c
     Quake/r_part_fte.c
     Quake/r_pinned_nails.c
@@ -402,26 +470,29 @@ set(CORE_SOURCES
     Quake/r_sprite.c
     Quake/r_world.c
     Quake/rt_dtal_debug.cpp
-    Quake/rt_cluster_select.c
     Quake/rt_dtal_groups.c
     Quake/rt_dtal_lod.c
     Quake/rt_light_admit.c
+    Quake/rt_light_volume_local.c
+    Quake/rt_idtech8_policy.c
     Quake/rt_material.c
     Quake/rt_lights.c
     Quake/rt_distortions.c
+    Quake/rt_effects.c
+    Quake/rt_effects_bridge.cpp
     Quake/rt_weapon_fx.c
     Quake/rt_pkz.c
     Quake/rt_stats_gui.c
-    Quake/qr_editor.c
     Quake/qr_gpu_context.cpp
+    Quake/qr_monster_rules.c
+    Quake/qr_physics_host.c
     Quake/qr_resources.c
     Quake/qr_spatial_adapter.cpp
     Quake/qr_gui.cpp
     Quake/sbar.c
+    Quake/snd_acoustics.c
     Quake/snd_codec.c
     Quake/snd_dma.c
-    Quake/snd_eq.c
-    Quake/snd_eq_gui.c
     Quake/snd_mem.c
     Quake/snd_openal.c
     Quake/snd_wave.c
@@ -581,20 +652,29 @@ endif()
 # ============================================================================
 target_link_libraries(quakeray PRIVATE Vulkan::Vulkan)
 target_link_libraries(quakeray PRIVATE renderer)
+target_link_libraries(quakeray PRIVATE qray::audio)
 target_link_libraries(quakeray PRIVATE libyaml)
 target_link_libraries(quakeray PRIVATE imgui)
+target_link_libraries(quakeray PRIVATE qray::physics)
 target_link_libraries(quakeray PRIVATE OpenAL::OpenAL)
 
 option(BUILD_AUDIO_TESTS "Build sound regression tests" OFF)
-if(BUILD_AUDIO_TESTS)
+if(BUILD_AUDIO_TESTS OR QR_BUILD_TESTS)
     enable_testing()
     add_executable(audio_regression Misc/audio_regression.c)
-    target_link_libraries(audio_regression PRIVATE OpenAL::OpenAL)
+    target_link_libraries(audio_regression PRIVATE qray::audio)
     if(NOT WIN32)
         target_link_libraries(audio_regression PRIVATE m)
     endif()
     add_test(NAME audio_regression COMMAND audio_regression)
     set_tests_properties(audio_regression PROPERTIES ENVIRONMENT "ALSOFT_DRIVERS=null")
+    add_custom_command(TARGET audio_regression POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:audio_regression>/hrtf"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${CMAKE_SOURCE_DIR}/renderer/Assets/audio/quakeray-neutral.mhr"
+            "$<TARGET_FILE_DIR:audio_regression>/hrtf/quakeray-neutral.mhr"
+        COMMENT "Copying neutral HRTF dataset for audio_regression"
+    )
     if(WIN32)
         add_custom_command(TARGET audio_regression POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:OpenAL>" "$<TARGET_FILE_DIR:audio_regression>"
@@ -613,6 +693,47 @@ endif()
 # ============================================================================
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
+
+    add_executable(task_runtime_tests
+        tests/task_runtime_tests.cpp
+        Quake/tasks.c
+    )
+    target_include_directories(task_runtime_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/shared
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    if(QUAKERAY_PLATFORM_WINDOWS)
+        target_include_directories(task_runtime_tests PRIVATE ${SDL2_INCLUDE_DIR})
+    endif()
+    target_compile_definitions(task_runtime_tests PRIVATE
+        $<$<CONFIG:Debug>:_DEBUG>
+        $<$<CONFIG:Release>:NDEBUG>
+        QR_TASKS_TEST_HOOKS
+        SDL_MAIN_HANDLED
+    )
+    target_compile_features(task_runtime_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(task_runtime_tests PRIVATE /W4 /EHsc)
+    else()
+        target_compile_options(task_runtime_tests PRIVATE -Wall -Wextra)
+    endif()
+    target_link_libraries(task_runtime_tests PRIVATE SDL2::SDL2 Threads::Threads)
+    add_test(NAME task_runtime_tests COMMAND task_runtime_tests)
+    set_tests_properties(task_runtime_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(render_ownership_tests tests/render_ownership_tests.cpp)
+    target_include_directories(render_ownership_tests PRIVATE ${CMAKE_SOURCE_DIR}/shared)
+    target_compile_features(render_ownership_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(render_ownership_tests PRIVATE /W4 /EHsc)
+    else()
+        target_compile_options(render_ownership_tests PRIVATE -Wall -Wextra)
+    endif()
+    target_link_libraries(render_ownership_tests PRIVATE Threads::Threads)
+    add_test(NAME render_ownership_tests COMMAND render_ownership_tests)
+    set_tests_properties(render_ownership_tests PROPERTIES TIMEOUT 30)
+
     add_executable(prof_window_tests tests/prof_window_tests.cpp)
     target_include_directories(prof_window_tests PRIVATE ${CMAKE_SOURCE_DIR}/shared)
     target_link_libraries(prof_window_tests PRIVATE Threads::Threads)
@@ -631,7 +752,6 @@ if(BUILD_TESTING)
 
     add_executable(rt_lighting_tests
         tests/rt_lighting_tests.c
-        Quake/rt_cluster_select.c
         Quake/rt_dtal_groups.c
         Quake/rt_dtal_lod.c
     )
@@ -667,6 +787,41 @@ if(BUILD_TESTING)
 
     add_test(NAME rt_light_admit_tests COMMAND rt_light_admit_tests)
 
+    add_executable(rt_alias_instancing_tests
+        tests/rt_alias_instancing_tests.c
+    )
+    target_include_directories(rt_alias_instancing_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rt_alias_instancing_tests PRIVATE QR_STATIC)
+
+    if(MSVC)
+        target_compile_options(rt_alias_instancing_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_alias_instancing_tests PRIVATE -Wall -Wextra)
+    endif()
+
+    add_test(NAME rt_alias_instancing_tests COMMAND rt_alias_instancing_tests)
+
+    add_executable(rt_idtech8_policy_tests
+        tests/rt_idtech8_policy_tests.c
+        Quake/rt_idtech8_policy.c
+    )
+    target_include_directories(rt_idtech8_policy_tests PRIVATE ${CMAKE_SOURCE_DIR}/Quake)
+
+    if(MSVC)
+        target_compile_options(rt_idtech8_policy_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_idtech8_policy_tests PRIVATE -Wall -Wextra)
+        target_link_libraries(rt_idtech8_policy_tests PRIVATE m)
+    endif()
+
+    # The source tree is the argument: the suite checks the shipped and benchmark configs against
+    # the cvar defaults of gl_vidsdl.c and the menu exposure of the final gather.
+    add_test(NAME rt_idtech8_policy_tests COMMAND rt_idtech8_policy_tests ${CMAKE_SOURCE_DIR})
+    set_tests_properties(rt_idtech8_policy_tests PROPERTIES TIMEOUT 30)
+
     add_executable(vid_texfilter_tests
         tests/vid_texfilter_tests.c
     )
@@ -683,6 +838,23 @@ if(BUILD_TESTING)
     endif()
 
     add_test(NAME vid_texfilter_tests COMMAND vid_texfilter_tests)
+
+    add_executable(rt_effects_defaults_tests
+        tests/rt_effects_defaults_tests.c
+    )
+    target_include_directories(rt_effects_defaults_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rt_effects_defaults_tests PRIVATE QR_STATIC)
+
+    if(MSVC)
+        target_compile_options(rt_effects_defaults_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_effects_defaults_tests PRIVATE -Wall -Wextra)
+        target_link_libraries(rt_effects_defaults_tests PRIVATE m)
+    endif()
+
+    add_test(NAME rt_effects_defaults_tests COMMAND rt_effects_defaults_tests ${CMAKE_SOURCE_DIR})
 
     add_executable(rt_cosmic_sky_tests
         tests/rt_cosmic_sky_tests.c
@@ -701,22 +873,22 @@ if(BUILD_TESTING)
 
     add_test(NAME rt_cosmic_sky_tests COMMAND rt_cosmic_sky_tests)
 
-    add_executable(qray_cluster_lists_tests
-        tests/qray_cluster_lists_tests.cpp
-        Quake/rt_light_admit.c
+    add_executable(rt_phase12_fastpath_tests
+        tests/rt_phase12_fastpath_tests.c
     )
-    target_compile_features(qray_cluster_lists_tests PRIVATE cxx_std_20)
-    target_include_directories(qray_cluster_lists_tests PRIVATE
-        ${CMAKE_SOURCE_DIR}/renderer/Source
+    target_include_directories(rt_phase12_fastpath_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/shared
         ${CMAKE_SOURCE_DIR}/renderer/Include
-        ${CMAKE_SOURCE_DIR}/Quake
     )
-    target_link_libraries(qray_cluster_lists_tests PRIVATE renderer nvrhi nvrhi_vk)
-    if(WIN32)
-        target_link_libraries(qray_cluster_lists_tests PRIVATE user32)
+    target_compile_definitions(rt_phase12_fastpath_tests PRIVATE QR_STATIC)
+
+    if(MSVC)
+        target_compile_options(rt_phase12_fastpath_tests PRIVATE /W4)
+    else()
+        target_compile_options(rt_phase12_fastpath_tests PRIVATE -Wall -Wextra)
     endif()
-    add_test(NAME qray_cluster_lists_tests COMMAND qray_cluster_lists_tests)
-    set_tests_properties(qray_cluster_lists_tests PROPERTIES TIMEOUT 300 ENVIRONMENT "VK_LOADER_LAYERS_DISABLE=~implicit~")
+
+    add_test(NAME rt_phase12_fastpath_tests COMMAND rt_phase12_fastpath_tests)
 
     add_executable(gui_draw_tests tests/gui_draw_tests.cpp Quake/qr_gui.cpp)
     target_include_directories(gui_draw_tests PRIVATE
@@ -731,9 +903,29 @@ if(BUILD_TESTING)
     add_test(NAME gui_draw_tests COMMAND gui_draw_tests)
     set_tests_properties(gui_draw_tests PROPERTIES TIMEOUT 30)
 
+    add_executable(qr_spatial_adapter_tests
+        tests/qr_spatial_adapter_tests.cpp
+        Quake/qr_spatial_adapter.cpp
+        Quake/rt_light_volume_local.c
+    )
+    target_compile_features(qr_spatial_adapter_tests PRIVATE cxx_std_20)
+    target_include_directories(qr_spatial_adapter_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(qr_spatial_adapter_tests PRIVATE QR_STATIC)
+    if(MSVC)
+        target_compile_options(qr_spatial_adapter_tests PRIVATE /W4 /EHsc)
+    else()
+        target_compile_options(qr_spatial_adapter_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME qr_spatial_adapter_tests COMMAND qr_spatial_adapter_tests)
+    set_tests_properties(qr_spatial_adapter_tests PROPERTIES TIMEOUT 30)
+
     add_executable(gpu_particle_adapter_tests
         tests/gpu_particle_adapter_tests.cpp
         Quake/qr_spatial_adapter.cpp
+        Quake/r_map_media.c
     )
     target_compile_features(gpu_particle_adapter_tests PRIVATE cxx_std_20)
     target_include_directories(gpu_particle_adapter_tests PRIVATE
@@ -743,6 +935,19 @@ if(BUILD_TESTING)
     target_compile_definitions(gpu_particle_adapter_tests PRIVATE QR_STATIC)
     add_test(NAME gpu_particle_adapter_tests COMMAND gpu_particle_adapter_tests)
     set_tests_properties(gpu_particle_adapter_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(rt_effects_config_tests
+        tests/rt_effects_config_tests.cpp
+        Quake/rt_effects_bridge.cpp
+    )
+    target_compile_features(rt_effects_config_tests PRIVATE cxx_std_20)
+    target_include_directories(rt_effects_config_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rt_effects_config_tests PRIVATE QR_STATIC)
+    add_test(NAME rt_effects_config_tests COMMAND rt_effects_config_tests)
+    set_tests_properties(rt_effects_config_tests PROPERTIES TIMEOUT 30)
 
     add_executable(pinned_nails_tests
         tests/pinned_nails_tests.cpp
@@ -766,18 +971,114 @@ if(BUILD_TESTING)
     )
     add_test(NAME water_splash_tests COMMAND water_splash_tests)
     set_tests_properties(water_splash_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(fluid_fx_tests
+        tests/fluid_fx_tests.cpp
+        Quake/r_fluid_fx_math.c
+    )
+    target_compile_features(fluid_fx_tests PRIVATE cxx_std_20)
+    target_include_directories(fluid_fx_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(fluid_fx_tests PRIVATE QR_STATIC)
+    if(MSVC)
+        target_compile_options(fluid_fx_tests PRIVATE /W4 /EHsc)
+    else()
+        target_compile_options(fluid_fx_tests PRIVATE -Wall -Wextra)
+    endif()
+    add_test(NAME fluid_fx_tests COMMAND fluid_fx_tests)
+    set_tests_properties(fluid_fx_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(physics_world_tests
+        tests/physics_world_tests.cpp
+        Quake/qr_monster_rules.c
+    )
+    target_compile_features(physics_world_tests PRIVATE cxx_std_20)
+    target_include_directories(physics_world_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(physics_world_tests PRIVATE QR_STATIC)
+    target_link_libraries(physics_world_tests PRIVATE qray::physics libyaml)
+    if(NOT WIN32)
+        target_link_libraries(physics_world_tests PRIVATE m pthread)
+    endif()
+    add_test(NAME physics_world_tests COMMAND physics_world_tests)
+    set_tests_properties(physics_world_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(rig_loader_tests
+        tests/rig_loader_tests.cpp
+        Quake/qr_monster_rules.c
+    )
+    target_compile_features(rig_loader_tests PRIVATE cxx_std_20)
+    target_include_directories(rig_loader_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(rig_loader_tests PRIVATE QR_STATIC QR_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+    target_link_libraries(rig_loader_tests PRIVATE qray::dismember libyaml)
+    if(NOT WIN32)
+        target_link_libraries(rig_loader_tests PRIVATE m)
+    endif()
+    add_test(NAME rig_loader_tests COMMAND rig_loader_tests)
+    set_tests_properties(rig_loader_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(ragdoll_runtime_tests
+        tests/ragdoll_runtime_tests.cpp
+        Quake/qr_monster_rules.c
+    )
+    target_compile_features(ragdoll_runtime_tests PRIVATE cxx_std_20)
+    target_include_directories(ragdoll_runtime_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(ragdoll_runtime_tests PRIVATE QR_STATIC)
+    target_link_libraries(ragdoll_runtime_tests PRIVATE qray::physics libyaml)
+    if(NOT WIN32)
+        target_link_libraries(ragdoll_runtime_tests PRIVATE m pthread)
+    endif()
+    add_test(NAME ragdoll_runtime_tests COMMAND ragdoll_runtime_tests)
+    set_tests_properties(ragdoll_runtime_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(dismemberment_tests
+        tests/dismemberment_tests.cpp
+        Quake/qr_monster_rules.c
+    )
+    target_compile_features(dismemberment_tests PRIVATE cxx_std_20)
+    target_include_directories(dismemberment_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+        ${CMAKE_SOURCE_DIR}/renderer/Include
+    )
+    target_compile_definitions(dismemberment_tests PRIVATE
+        QR_STATIC
+        QR_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    )
+    target_link_libraries(dismemberment_tests PRIVATE qray::physics libyaml)
+    if(NOT WIN32)
+        target_link_libraries(dismemberment_tests PRIVATE m pthread)
+    endif()
+    add_test(NAME dismemberment_tests COMMAND dismemberment_tests)
+    set_tests_properties(dismemberment_tests PROPERTIES TIMEOUT 30)
 endif()
 
 # ============================================================================
 # Runtime assets
 # ============================================================================
-# The qr light editor loads the GUI font from next to the executable.
+# Copy the ImGui font next to the executable.
 add_custom_command(TARGET quakeray POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:quakeray>/fonts"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_SOURCE_DIR}/third_party/imgui/fonts/Roboto-Regular.ttf"
         "$<TARGET_FILE_DIR:quakeray>/fonts/Roboto-Regular.ttf"
     COMMENT "Copying the GUI font"
+)
+add_custom_command(TARGET quakeray POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:quakeray>/hrtf"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "${CMAKE_SOURCE_DIR}/renderer/Assets/audio/quakeray-neutral.mhr"
+        "$<TARGET_FILE_DIR:quakeray>/hrtf/quakeray-neutral.mhr"
+    COMMENT "Copying neutral HRTF dataset"
 )
 
 if(QUAKERAY_PLATFORM_WINDOWS)
@@ -900,6 +1201,14 @@ if(QUAKERAY_PLATFORM_WINDOWS)
             "$<TARGET_FILE_DIR:quakeray>"
         COMMENT "Copying SDL2.dll..."
     )
+    if(BUILD_TESTING)
+        add_custom_command(TARGET task_runtime_tests POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${DLL_SDL_DIR}/SDL2.dll"
+                "$<TARGET_FILE_DIR:task_runtime_tests>"
+            COMMENT "Copying SDL2.dll for task_runtime_tests..."
+        )
+    endif()
 
     # OpenAL Soft DLL
     add_custom_command(TARGET quakeray POST_BUILD
@@ -909,13 +1218,15 @@ if(QUAKERAY_PLATFORM_WINDOWS)
         COMMENT "Copying OpenAL32.dll..."
     )
 
-    add_custom_target(qray_deploy_fidelityfx ALL
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:quakeray>"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${QR_FFX_VK_RUNTIME_DLL}"
-            "$<TARGET_FILE_DIR:quakeray>"
-        COMMENT "Copying amd_fidelityfx_vk.dll..."
-        VERBATIM
-    )
-    add_dependencies(quakeray qray_deploy_fidelityfx)
+    if(QR_FFX_VK_RUNTIME_DLL AND EXISTS "${QR_FFX_VK_RUNTIME_DLL}")
+        add_custom_target(qray_deploy_fidelityfx ALL
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:quakeray>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${QR_FFX_VK_RUNTIME_DLL}"
+                "$<TARGET_FILE_DIR:quakeray>"
+            COMMENT "Copying amd_fidelityfx_vk.dll..."
+            VERBATIM
+        )
+        add_dependencies(quakeray qray_deploy_fidelityfx)
+    endif()
 endif()

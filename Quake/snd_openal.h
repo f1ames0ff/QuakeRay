@@ -24,13 +24,19 @@
 
 #include "q_sound.h"
 
+#include <qray/audio_efx.h>
+
 qboolean SNDAL_Init (void);
 void     SNDAL_Shutdown (void);
 
-void     SNDAL_Update (void);
-void     SNDAL_ExtraUpdate (void);
-qboolean SNDAL_HrtfEnabled (void);
+void        SNDAL_Update (void);
+void        SNDAL_ExtraUpdate (void);
+qboolean    SNDAL_HrtfEnabled (void);
+const char *SNDAL_HrtfDatasetName (void);
+const char *SNDAL_ResamplerName (void);
 const char *SNDAL_DeviceName (void);
+qboolean    SNDAL_EfxAvailable (void);
+void        SNDAL_EfxStatus (QrAudioEfxStatus *out);
 int      SNDAL_RawPosition (void);
 void     SNDAL_StartChannel (channel_t *ch);
 void     SNDAL_StopChannel (channel_t *ch);
