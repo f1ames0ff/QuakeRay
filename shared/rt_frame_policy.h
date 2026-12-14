@@ -96,4 +96,14 @@ static inline int RT_ShouldSendClientMoveCmd(int freeCameraActive)
     return !freeCameraActive;
 }
 
+static inline int RT_ResolveVsyncModeForFrameGen(int requestedVsyncMode, int vsyncOnValue, int frameGenActive)
+{
+    return frameGenActive ? vsyncOnValue : requestedVsyncMode;
+}
+
+static inline int RT_CanChangeVsyncMode(int frameGenActive)
+{
+    return !frameGenActive;
+}
+
 #endif

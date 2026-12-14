@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.77.0
+
+### Added & Changed
+- **AMD FSR SDK 2.4, FSR 4.1.2 & Frame Generation 4.0.2 / 3.1.6 (`QuakeRaySDK 0.83.0`)** — updated the `renderer` submodule to [`QuakeRaySDK 0.83.0`](https://github.com/f1ames0ff/QuakeRaySDK) (`QR_API_VERSION 1.11.0000`), integrating runtime-loaded **AMD FSR 4 (`4.1.2`)** ML upscaling and **AMD FSR Frame Generation (`4.0.2` ML / `3.1.6` analytical)** via optional side-by-side signed Windows AMD add-on DLLs (`ffx/` or next to `quakeray.exe`), alongside source-built FSR 3.1 (`3.1.6`) on Windows and Linux.
+- **Explicit availability states, context recreation, & strict VSync pacing** — Video Options now show explicit `Not available` / `Not supported on Linux` states for FSR 4 / Frame Generation without silent fallback, cleanly recreate upscaler/FG contexts across mode switches, report generated presented FPS in the performance HUD, and enforce VSync (`vsync (Frame Gen)`) while Frame Generation is active.
+
 ## v0.76.0
 
 ### Added & Changed
