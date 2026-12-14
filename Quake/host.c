@@ -267,7 +267,7 @@ void Host_FindMaxClients (void)
 
 void Host_Version_f (void)
 {
-	Con_Printf ("QuakeRay Version " ENGINE_VER_STRING "\n");
+	Con_Printf ("QuakeRay Version " ENGINE_DISPLAY_VER_STRING "\n");
 	Con_Printf ("Exe: "__TIME__
 	            " "__DATE__
 	            "\n");

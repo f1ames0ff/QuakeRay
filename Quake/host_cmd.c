@@ -1108,7 +1108,7 @@ static void Host_Status_f (void)
 		print_fn = SV_ClientPrintf;
 
 	print_fn ("host:    %s\n", Cvar_VariableString ("hostname"));
-	print_fn ("version: " ENGINE_NAME_AND_VER "\n");
+	print_fn ("version: QuakeRay " ENGINE_DISPLAY_VER_STRING "\n");
 
 	numaddresses = NET_ListAddresses (addresses, sizeof (addresses) / sizeof (addresses[0]));
 	for (i = 0; i < numaddresses; i++)

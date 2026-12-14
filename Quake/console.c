@@ -1187,7 +1187,7 @@ void Con_DrawConsole (cb_context_t *cbx, int lines, qboolean drawinput)
 {
 	int         i, x, y, j, sb, rows;
 	const char *text;
-	char        ver[32];
+	char        ver[64];
 
 	if (lines <= 0)
 		return;
@@ -1230,9 +1230,11 @@ void Con_DrawConsole (cb_context_t *cbx, int lines, qboolean drawinput)
 
 	// draw version number in bottom right
 	y += 8;
-	q_snprintf (ver, sizeof (ver), "QuakeRay " ENGINE_VER_STRING);
-	for (x = 0; x < (int)strlen (ver); x++)
-		Draw_Character (cbx, (con_linewidth - strlen (ver) + x + 2) << 3, y, ver[x] /*+ 128*/);
+	q_snprintf (ver, sizeof (ver), "QuakeRay " ENGINE_DISPLAY_VER_STRING);
+	const int verLen = (int)strlen (ver);
+	const int verStartCol = q_max (1, con_linewidth - verLen + 1);
+	for (x = 0; x < verLen; x++)
+		Draw_Character (cbx, (verStartCol + x) << 3, y, ver[x] /*+ 128*/);
 }
 
 /*
