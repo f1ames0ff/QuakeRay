@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.80.0
+
+### Fixed & Changed
+- **Dark-room GPU particle lighting parity, dual version display, & editor UX (`QuakeRaySDK 0.86.0`)** — updated the `renderer` submodule to [`QuakeRaySDK 0.86.0`](https://github.com/f1ames0ff/QuakeRaySDK):
+  - **Consistent GPU particle lighting in dark rooms:** removed the hardcoded `0.015` linear HDR floor and artificial `1.9×` spawn albedo lift so wall-impact chips and resting non-self-lit particles inherit surface/GI/froxel irradiance without glowing grey in dark corridors, aligned `shNormal` and surface lookup distance for resting `RETRO_SQUARE` chips, and added grey lighting-only (`rt_no_textures 1`) albedo parity.
+  - **Host + SDK version display:** exposed `QR_SDK_VERSION` and displayed `QuakeRay <version> (SDK <sdk_version>)` in the game window caption, console, startup log, `version`/`status` commands, and Quit dialog, plus `QuakeRay Editor <sdk_version>` in the standalone editor.
+  - **Editor Steam discovery & browser polish:** defaulted the standalone editor Open Level / Open Mod browser to the discovered Steam Quake directory and formatted folders with a trailing `/`.
+
 ## v0.79.0
 
 ### Fixed & Changed
