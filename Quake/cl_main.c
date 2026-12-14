@@ -1088,7 +1088,8 @@ void CL_RelinkEntities (void)
 	if (cl_maxvisedicts < visedict_capacity)
 	{
 		cl_maxvisedicts = visedict_capacity;
-		cl_visedicts = Mem_Realloc (cl_visedicts, sizeof (*cl_visedicts) * cl_maxvisedicts);
+		const size_t visedict_bytes = sizeof (uintptr_t) * (size_t)cl_maxvisedicts;
+		cl_visedicts = (entity_t **)Mem_Realloc ((void *)cl_visedicts, visedict_bytes);
 	}
 	cl_numvisedicts = 0;
 

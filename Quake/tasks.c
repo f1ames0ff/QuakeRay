@@ -186,7 +186,6 @@ static task_queue_t *CreateTaskQueue (uint32_t capacity)
 	assert ((capacity & (capacity - 1u)) == 0u); // Needs to be power of 2
 	const size_t  alloc_size = sizeof (task_queue_t) + (sizeof (atomic_uint32_t) * (size_t)(capacity - 1u));
 	task_queue_t *queue = (task_queue_t *)Mem_Alloc (alloc_size);
-	memset (queue, 0, alloc_size);
 	queue->capacity_mask = capacity - 1u;
 	queue->push_semaphore = SDL_CreateSemaphore (capacity - 1u);
 	queue->pop_semaphore = SDL_CreateSemaphore (0u);
@@ -433,13 +432,37 @@ static int Task_Worker (void *data)
 Tasks_InitWithWorkerCount
 ====================
 */
+static void ClearTaskTable (void)
+{
+	for (int i = 0; i < MAX_PENDING_TASKS; ++i)
+	{
+		task_t *task = &tasks[i];
+		task->task_type = TASK_TYPE_NONE;
+		task->num_dependents = 0;
+		task->indexed_limit = 0;
+		Atomic_StoreUInt32 (&task->remaining_workers, 0u);
+		Atomic_StoreUInt32 (&task->remaining_dependencies, 0u);
+		Atomic_StoreUInt32 (&task->user_submitted, 0u);
+		task->epoch = 0u;
+		task->func = NULL;
+		task->debug_name = NULL;
+		task->epoch_mutex = NULL;
+		task->epoch_condition = NULL;
+		for (size_t j = 0; j < sizeof (task->payload); ++j)
+			task->payload[j] = 0u;
+		for (int j = 0; j < MAX_DEPENDENT_TASKS; ++j)
+			task->dependent_task_handles[j] = 0u;
+	}
+}
+
 void Tasks_InitWithWorkerCount (int requested_workers)
 {
 	if (tasks_initialized)
 		return;
 
-	memset (tasks, 0, sizeof (tasks));
-	memset (worker_threads, 0, sizeof (worker_threads));
+	ClearTaskTable ();
+	for (int i = 0; i < MAX_WORKERS; ++i)
+		worker_threads[i] = NULL;
 	free_task_queue = CreateTaskQueue (MAX_PENDING_TASKS);
 	executable_task_queue = CreateTaskQueue (MAX_EXECUTABLE_TASKS);
 
@@ -465,7 +488,6 @@ void Tasks_InitWithWorkerCount (int requested_workers)
 
 	const size_t counter_bytes = sizeof (task_counter_t) * (size_t)num_workers * (size_t)MAX_PENDING_TASKS;
 	indexed_task_counters = (task_counter_t *)Mem_Alloc (counter_bytes);
-	memset (indexed_task_counters, 0, counter_bytes);
 
 	tasks_initialized = true;
 	for (int i = 0; i < num_workers; ++i)
@@ -534,7 +556,7 @@ void Tasks_Shutdown (void)
 		indexed_task_counters = NULL;
 	}
 
-	memset (tasks, 0, sizeof (tasks));
+	ClearTaskTable ();
 	num_workers = 0;
 	tasks_initialized = false;
 }
@@ -734,11 +756,10 @@ Task_DebugHasPath
 static qboolean Task_DebugHasPath (task_handle_t start, task_handle_t target)
 {
 	task_handle_t queue[MAX_PENDING_TASKS];
-	uint64_t      visited[MAX_PENDING_TASKS / 64];
+	uint64_t      visited[MAX_PENDING_TASKS / 64] = {0};
 	int           head = 0;
 	int           tail = 0;
 
-	memset (visited, 0, sizeof (visited));
 	const uint32_t start_idx = IndexFromTaskHandle (start);
 	visited[start_idx >> 6] |= (1ULL << (start_idx & 63u));
 	queue[tail++] = start;
