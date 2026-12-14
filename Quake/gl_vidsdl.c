@@ -94,8 +94,8 @@ viddef_t        vid; // global video state
 modestate_t     modestate = MS_UNINIT;
 qboolean        vid_has_focus = true;
 extern qboolean scr_initialized;
-extern cvar_t   r_particles, host_maxfps;
-extern cvar_t   scr_showfps, scr_fov;
+extern cvar_t   host_maxfps;
+extern cvar_t   scr_fov, scr_fov_adapt;
 
 //====================================
 
@@ -468,11 +468,11 @@ CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	CVAR_DEF_T (rt_waterdrops_duration, "4.5") \
 	CVAR_DEF_T (rt_waterdrops_density, "1.0") \
 	CVAR_DEF_T (rt_blooddrops, "1") \
-	CVAR_DEF_T (rt_blooddrops_intensity, "1.0") \
+	CVAR_DEF_T (rt_blooddrops_intensity, "2.0") \
 	CVAR_DEF_T (rt_blooddrops_duration, "9.0") \
 	CVAR_DEF_T (rt_blooddrops_density, "1.0") \
 	CVAR_DEF_T (rt_aciddrops, "1") \
-	CVAR_DEF_T (rt_aciddrops_intensity, "1.0") \
+	CVAR_DEF_T (rt_aciddrops_intensity, "2.0") \
 	CVAR_DEF_T (rt_aciddrops_duration, "4.5") \
 	CVAR_DEF_T (rt_aciddrops_hit_duration, "1.2") \
 	CVAR_DEF_T (rt_aciddrops_density, "1.0") \
@@ -6258,8 +6258,7 @@ void VID_Init (void)
 
 		RT_LockCvar (&rt_enable_pvs);
 		RT_LockCvar (&rt_nee_samples);
-		/* Keep rt_restir and rt_restir_candidates unlocked so A/B benchmark configs can toggle them. */
-		RT_LockCvar (&rt_reflrefr_depth);
+		/* Keep rt_restir, rt_restir_candidates, and rt_reflrefr_depth unlocked for menu/benchmark tuning. */
 
 		Cvar_RegisterVariable (&rt_upload_trace);
 
@@ -6570,8 +6569,6 @@ static int GetUpscalerDefaultQuality (int type)
 typedef struct
 {
 	int host_maxfps;
-	int r_particles;
-	int vid_filter;
 	int upscaler_type;
 	int upscaler_quality;
 	int framegen_mode;
@@ -6602,7 +6599,6 @@ void VID_SyncCvars (void)
 	vid_display_refresh = VID_GetCurrentRefreshRate ();
 
 	menu_settings.host_maxfps = CLAMP (0, host_maxfps.value, 1000);
-	menu_settings.r_particles = CLAMP (0, (int)r_particles.value, 2);
 	{
 		int fsr31 = CVAR_TO_INT32 (rt_upscale_fsr31);
 		int dlss = CVAR_TO_INT32 (rt_upscale_dlss);
@@ -6610,9 +6606,9 @@ void VID_SyncCvars (void)
 		if (fsr4 > 0 && IsFsr4UpscalerRuntimeAvailable ())
 		{
 			menu_settings.upscaler_type = UPSCALER_FSR4;
-			menu_settings.upscaler_quality = CLAMP (0, fsr4, 6);
+			menu_settings.upscaler_quality = CLAMP (0, fsr4, 5);
 		}
-		else if (fsr31 > 0) { menu_settings.upscaler_type = UPSCALER_FSR31; menu_settings.upscaler_quality = CLAMP (0, fsr31, 6); }
+		else if (fsr31 > 0) { menu_settings.upscaler_type = UPSCALER_FSR31; menu_settings.upscaler_quality = CLAMP (0, fsr31, 5); }
 		else if (dlss > 0)  { menu_settings.upscaler_type = UPSCALER_DLSS;  menu_settings.upscaler_quality = CLAMP (0, dlss, 4); }
 		else if (fsr4 > 0)  { menu_settings.upscaler_type = UPSCALER_FSR4;  menu_settings.upscaler_quality = 0; }
 		else                { menu_settings.upscaler_type = UPSCALER_OFF;   menu_settings.upscaler_quality = 0; }
@@ -6622,7 +6618,6 @@ void VID_SyncCvars (void)
 #else
 	menu_settings.framegen_mode = 0;
 #endif
-	menu_settings.vid_filter = CLAMP (0, (int)vid_filter.value, 1);
 
 	vid_changed = false;
 }
@@ -6644,20 +6639,11 @@ enum
 	VID_OPT_UPSCALER_QUALITY,
 	VID_OPT_FRAMEGEN,
 
-
 	VID_OPT_VSYNC,
 	VID_OPT_MAX_FPS,
 
-	VID_OPT_MATERIALS_ONLY,
-
-
 	VID_OPT_FOV,
-	VID_OPT_SHOWFPS,
-
-
-	VID_OPT_DENOISER,
-	VID_OPT_TEXTURES,
-	VID_OPT_TEXTURE_FILTER,
+	VID_OPT_FOV_ADAPT,
 
 	VIDEO_OPTIONS_ITEMS
 };
@@ -6909,6 +6895,14 @@ static void VID_Menu_ChooseNextRate (int dir)
 }
 
 
+static qboolean VID_Menu_GetDesktopDisplayMode (SDL_DisplayMode *mode)
+{
+	int idx = draw_context ? SDL_GetWindowDisplayIndex (draw_context) : 0;
+	if (idx < 0)
+		idx = 0;
+	return SDL_GetDesktopDisplayMode (idx, mode) == 0;
+}
+
 static qboolean IsMenuUpscalerTypeAvailable (int type)
 {
 	switch (type)
@@ -6926,8 +6920,8 @@ static int GetMenuUpscalerMaxQuality (int type)
 		return 0;
 	switch (type)
 	{
-	case UPSCALER_FSR31: return 6;
-	case UPSCALER_FSR4:  return IsFsr4UpscalerRuntimeAvailable () ? 6 : 0;
+	case UPSCALER_FSR31: return 5;
+	case UPSCALER_FSR4:  return IsFsr4UpscalerRuntimeAvailable () ? 5 : 0;
 	case UPSCALER_DLSS:  return 4;
 	default:             return 0;
 	}
@@ -6978,28 +6972,6 @@ static void VID_Menu_StepFloatCvar (cvar_t *var, float step, float minval, float
 	Cvar_SetValueQuick (var, v);
 }
 
-static void VID_Menu_ChooseNextTextureFilter (int dir)
-{
-	const vid_texfilter_preset_t current = VID_TexFilter_PresetFromCvars (
-		CVAR_TO_INT32 (vid_trilinear),
-		CVAR_TO_INT32 (vid_anisotropic));
-	const vid_texfilter_preset_t next = VID_TexFilter_StepPreset ((int)current, dir);
-	int trilinear = 1;
-	int anisotropic = 16;
-
-	VID_TexFilter_PresetToCvars (next, &trilinear, &anisotropic);
-	Cvar_SetValueQuick (&vid_trilinear, (float)trilinear);
-	Cvar_SetValueQuick (&vid_anisotropic, (float)anisotropic);
-}
-
-static const char *VID_Menu_GetTextureFilterName (void)
-{
-	return VID_TexFilter_PresetName (
-		VID_TexFilter_PresetFromCvars (
-			CVAR_TO_INT32 (vid_trilinear),
-			CVAR_TO_INT32 (vid_anisotropic)));
-}
-
 static void VID_Menu_ApplyUpscaler (int vidopt, int dir)
 {
 	VID_Menu_ChooseNextAA (vidopt, dir);
@@ -7019,7 +6991,7 @@ static void VID_Menu_DrawUpscaler (cb_context_t *cbx, int y)
 {
 	const char *name = "Off";
 
-	M_Print (cbx, 16, y, "          Upscaler");
+	M_Print (cbx, MENU_LABEL_X, y, "Upscaler");
 	switch (menu_settings.upscaler_type)
 	{
 	case UPSCALER_FSR31: name = "AMD FSR 3.1"; break;
@@ -7027,7 +6999,7 @@ static void VID_Menu_DrawUpscaler (cb_context_t *cbx, int y)
 	case UPSCALER_DLSS:  name = "Nvidia DLSS"; break;
 	default:             break;
 	}
-	M_Print (cbx, 184, y, name);
+	M_Print (cbx, MENU_VALUE_X, y, name);
 }
 
 static void VID_Menu_DrawUpscalerQuality (cb_context_t *cbx, int y)
@@ -7035,10 +7007,15 @@ static void VID_Menu_DrawUpscalerQuality (cb_context_t *cbx, int y)
 	QrRenderUpscaleTechnique tech;
 	int q = menu_settings.upscaler_quality;
 
-	M_Print (cbx, 16, y, "            Preset");
+	M_Print (cbx, MENU_LABEL_X, y, "Preset");
+	if (menu_settings.upscaler_type == UPSCALER_OFF)
+	{
+		M_Print (cbx, MENU_VALUE_X, y, "---");
+		return;
+	}
 	if (menu_settings.upscaler_type == UPSCALER_FSR4 && !IsFsr4UpscalerRuntimeAvailable ())
 	{
-		M_Print (cbx, 184, y, "Not available");
+		M_Print (cbx, MENU_VALUE_X, y, "Not available");
 		return;
 	}
 	switch (menu_settings.upscaler_type)
@@ -7050,7 +7027,7 @@ static void VID_Menu_DrawUpscalerQuality (cb_context_t *cbx, int y)
 	}
 	if (q < 1 && menu_settings.upscaler_type != UPSCALER_OFF)
 		q = GetUpscalerDefaultQuality (menu_settings.upscaler_type);
-	M_Print (cbx, 184, y, GetUpscalerOptionName (q, tech));
+	M_Print (cbx, MENU_VALUE_X, y, GetUpscalerOptionName (q, tech));
 }
 
 static void VID_Menu_CycleFrameGen (int dir)
@@ -7069,7 +7046,7 @@ static void VID_Menu_DrawFrameGen (cb_context_t *cbx, int y)
 	const int mode = CLAMP (0, menu_settings.framegen_mode, 2);
 	const char *label;
 
-	M_Print (cbx, 16, y, "  Frame generation");
+	M_Print (cbx, MENU_LABEL_X, y, "Frame generation");
 #ifndef _WIN32
 	if (mode == QR_FRAME_GENERATION_MODE_FSR4)
 		label = "FSR 4: Not available on Linux";
@@ -7085,7 +7062,7 @@ static void VID_Menu_DrawFrameGen (cb_context_t *cbx, int y)
 	else
 		label = "Off";
 #endif
-	M_Print (cbx, 184, y, label);
+	M_Print (cbx, MENU_VALUE_X, y, label);
 }
 
 static void VID_Menu_Adjust (int dir)
@@ -7093,45 +7070,46 @@ static void VID_Menu_Adjust (int dir)
 	switch (video_options_cursor)
 	{
 	case VID_OPT_MODE:
-		VID_Menu_ChooseNextMode (-dir);
+		if (VID_Menu_GetFullscreenMode () != 1)
+			VID_Menu_ChooseNextMode (-dir);
+		M_ClearPreview ();
 		break;
 	case VID_OPT_REFRESHRATE:
-		VID_Menu_ChooseNextRate (-dir);
+		if (VID_Menu_GetFullscreenMode () != 1)
+			VID_Menu_ChooseNextRate (-dir);
+		M_ClearPreview ();
 		break;
 	case VID_OPT_FULLSCREEN:
 		VID_Menu_ChooseNextFullscreen (dir);
+		M_ClearPreview ();
 		break;
 	case VID_OPT_VSYNC:
 		VID_Menu_ChooseNextVsync (dir);
+		M_ClearPreview ();
 		break;
 	case VID_OPT_MAX_FPS:
 		VID_Menu_ChooseNextMaxFPS (dir);
 		Cvar_SetValueQuick (&host_maxfps, menu_settings.host_maxfps);
+		M_ClearPreview ();
 		break;
 	case VID_OPT_UPSCALER:
 	case VID_OPT_UPSCALER_QUALITY:
 		VID_Menu_ApplyUpscaler (video_options_cursor, dir);
+		M_BeginWorldPreview (video_options_cursor);
 		break;
 	case VID_OPT_FRAMEGEN:
 		VID_Menu_CycleFrameGen (dir);
-		break;
-	case VID_OPT_MATERIALS_ONLY:
-		Cvar_SetValueQuick (&rt_materials_only, !CVAR_TO_BOOL (rt_materials_only));
+		M_ClearPreview ();
 		break;
 	case VID_OPT_FOV:
 		VID_Menu_StepFloatCvar (&scr_fov, dir * 5.0f, 60.0f, 140.0f);
+		M_BeginWorldPreview (video_options_cursor);
 		break;
-	case VID_OPT_SHOWFPS:
-		Cvar_SetValueQuick (&scr_showfps, !CVAR_TO_BOOL (scr_showfps));
+	case VID_OPT_FOV_ADAPT:
+		Cvar_SetValueQuick (&scr_fov_adapt, !CVAR_TO_BOOL (scr_fov_adapt));
+		M_BeginWorldPreview (video_options_cursor);
 		break;
-	case VID_OPT_DENOISER:
-		Cvar_SetValueQuick (&rt_denoiser, !CVAR_TO_BOOL (rt_denoiser));
-		break;
-	case VID_OPT_TEXTURES:
-		Cvar_SetValueQuick (&rt_no_textures, !CVAR_TO_BOOL (rt_no_textures));
-		break;
-	case VID_OPT_TEXTURE_FILTER:
-		VID_Menu_ChooseNextTextureFilter (dir);
+	default:
 		break;
 	}
 }
@@ -7146,6 +7124,7 @@ static void VID_MenuKey (int key)
 	if (key == K_MOUSE2 || key == K_ESCAPE || key == K_BBUTTON || key == K_BACKSPACE)
 	{
 		VID_SyncCvars (); // sync cvars before leaving menu. FIXME: there are other ways to leave menu
+		M_ClearPreview ();
 		S_LocalSound ("misc/menu1.wav");
 		M_Menu_Options_f ();
 
@@ -7174,6 +7153,7 @@ static void VID_MenuKey (int key)
 		m_entersound = true;
 		if (video_options_cursor == VID_OPT_APPLY)
 		{
+			M_ClearPreview ();
 			Cbuf_AddText ("vid_restart\n");
 		}
 		else
@@ -7212,19 +7192,23 @@ void M_Video_Key (int key)
 	VID_MenuKey (key);
 }
 
-static void VID_MenuDrawUpscalerSection (cb_context_t *cbx, int opt, int *y)
+int M_Video_GetCursor (void)
+{
+	return video_options_cursor;
+}
+
+static void VID_MenuDrawUpscalerSection (cb_context_t *cbx, int opt, int y)
 {
 	switch (opt)
 	{
 	case VID_OPT_UPSCALER:
-		*y += 8; // separate
-		VID_Menu_DrawUpscaler (cbx, *y);
+		VID_Menu_DrawUpscaler (cbx, y);
 		break;
 	case VID_OPT_UPSCALER_QUALITY:
-		VID_Menu_DrawUpscalerQuality (cbx, *y);
+		VID_Menu_DrawUpscalerQuality (cbx, y);
 		break;
 	case VID_OPT_FRAMEGEN:
-		VID_Menu_DrawFrameGen (cbx, *y);
+		VID_Menu_DrawFrameGen (cbx, y);
 		break;
 	default:
 		break;
@@ -7238,6 +7222,82 @@ static const char *VID_Menu_GetVsyncLabel (void)
 	return VID_VsyncModeName ((int)vid_vsync.value);
 }
 
+static void VID_MenuDrawResolutionRow (cb_context_t *cbx, int y)
+{
+	M_Print (cbx, MENU_LABEL_X, y, "Resolution");
+	if (VID_Menu_GetFullscreenMode () == 1)
+	{
+		SDL_DisplayMode mode;
+		if (VID_Menu_GetDesktopDisplayMode (&mode))
+			M_Print (cbx, MENU_VALUE_X, y, va ("desktop (%dx%d)", mode.w, mode.h));
+		else
+			M_Print (cbx, MENU_VALUE_X, y, "desktop");
+	}
+	else if ((int)vid_width.value <= 0 || (int)vid_height.value <= 0)
+		M_Print (cbx, MENU_VALUE_X, y, "desktop");
+	else
+		M_Print (cbx, MENU_VALUE_X, y, va ("%ix%i", (int)vid_width.value, (int)vid_height.value));
+}
+
+static void VID_MenuDrawRefreshRateRow (cb_context_t *cbx, int y)
+{
+	M_Print (cbx, MENU_LABEL_X, y, "Refresh rate");
+	if (VID_Menu_GetFullscreenMode () == 1)
+	{
+		SDL_DisplayMode mode;
+		if (VID_Menu_GetDesktopDisplayMode (&mode))
+			M_Print (cbx, MENU_VALUE_X, y, va ("%i Hz", mode.refresh_rate));
+		else
+			M_Print (cbx, MENU_VALUE_X, y, "desktop");
+	}
+	else
+		M_Print (cbx, MENU_VALUE_X, y, va ("%i Hz", (int)vid_refreshrate.value));
+}
+
+static void VID_MenuDrawRow (cb_context_t *cbx, int opt, int y)
+{
+	static const char *const names[4] = {"windowed", "borderless", "fullscreen", "exclusive"};
+
+	switch (opt)
+	{
+	case VID_OPT_MODE:
+		VID_MenuDrawResolutionRow (cbx, y);
+		break;
+	case VID_OPT_REFRESHRATE:
+		VID_MenuDrawRefreshRateRow (cbx, y);
+		break;
+	case VID_OPT_FULLSCREEN:
+		M_Print (cbx, MENU_LABEL_X, y, "Display mode");
+		M_Print (cbx, MENU_VALUE_X, y, names[VID_Menu_GetFullscreenMode ()]);
+		break;
+	case VID_OPT_APPLY:
+		M_Print (cbx, MENU_LABEL_X, y, vid_changed ? "Apply *" : "Apply");
+		break;
+	case VID_OPT_VSYNC:
+		M_Print (cbx, MENU_LABEL_X, y, "Vertical sync");
+		M_Print (cbx, MENU_VALUE_X, y, VID_Menu_GetVsyncLabel ());
+		break;
+	case VID_OPT_MAX_FPS:
+		M_Print (cbx, MENU_LABEL_X, y, "Max FPS");
+		if (menu_settings.host_maxfps <= 0)
+			M_Print (cbx, MENU_VALUE_X, y, "no limit");
+		else
+			M_Print (cbx, MENU_VALUE_X, y, va ("%d", menu_settings.host_maxfps));
+		break;
+	case VID_OPT_FOV:
+		M_Print (cbx, MENU_LABEL_X, y, "Field of view");
+		M_Print (cbx, MENU_VALUE_X, y, va ("%d", (int)scr_fov.value));
+		break;
+	case VID_OPT_FOV_ADAPT:
+		M_Print (cbx, MENU_LABEL_X, y, "Adaptive FOV");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (scr_fov_adapt));
+		break;
+	default:
+		VID_MenuDrawUpscalerSection (cbx, opt, y);
+		break;
+	}
+}
+
 /*
 ================
 VID_MenuDraw
@@ -7245,109 +7305,32 @@ VID_MenuDraw
 */
 static void VID_MenuDraw (cb_context_t *cbx)
 {
-	int         i, y;
-	int         row_y[VIDEO_OPTIONS_ITEMS];
-	qpic_t     *p;
-	const char *title;
+	int i, y;
+	int row_y[VIDEO_OPTIONS_ITEMS];
 
-	y = 4;
+	M_DrawOptionsHeader (cbx, "Video Options");
 
-	// plaque
-	p = Draw_CachePic ("gfx/qplaque.lmp");
-	M_DrawTransPic (cbx, 16, y, p);
-
-	// p = Draw_CachePic ("gfx/vidmodes.lmp");
-	p = Draw_CachePic ("gfx/p_option.lmp");
-	M_DrawPic (cbx, (320 - p->width) / 2, y, p);
-
-	y += 28;
-
-	// title
-	title = "Video Options";
-	M_PrintWhite (cbx, (320 - 8 * strlen (title)) / 2, y, title);
-
-	y += 12;
+	y = MENU_TOP;
 
 	// options
 	for (i = 0; i < VIDEO_OPTIONS_ITEMS; i++)
 	{
-		switch (i)
-		{
-		case VID_OPT_MODE:
-			M_Print (cbx, 16, y, "        Video mode");
-			M_Print (cbx, 184, y, va ("%ix%i", (int)vid_width.value, (int)vid_height.value));
-			break;
-		case VID_OPT_REFRESHRATE:
-			M_Print (cbx, 16, y, "      Refresh rate");
-			M_Print (cbx, 184, y, va ("%i", (int)vid_refreshrate.value));
-			break;
-		case VID_OPT_FULLSCREEN:
-			M_Print (cbx, 16, y, "      Display mode");
-			{
-				static const char *names[4] = { "windowed", "borderless", "fullscreen", "exclusive" };
-				M_Print (cbx, 184, y, names[VID_Menu_GetFullscreenMode ()]);
-			}
-			break;
-		case VID_OPT_APPLY:
-			M_Print (cbx, 16, y, "             Apply");
-			break;
+		if (i == VID_OPT_UPSCALER || i == VID_OPT_VSYNC || i == VID_OPT_FOV)
+			y += CHARACTER_SIZE;
 
-
-		case VID_OPT_VSYNC:
-			M_Print (cbx, 16, y, "     Vertical sync");
-			M_Print (cbx, 184, y, VID_Menu_GetVsyncLabel ());
-			break;
-		case VID_OPT_MAX_FPS:
-			M_Print (cbx, 16, y, "           Max FPS");
-			if (menu_settings.host_maxfps <= 0)
-				M_Print (cbx, 184, y, "no limit");
-			else
-				M_Print (cbx, 184, y, va ("%d", menu_settings.host_maxfps));
-			break;
-
-
-		case VID_OPT_MATERIALS_ONLY:
-			M_Print (cbx, 16, y, "  Materials only");
-			M_Print (cbx, 184, y, CVAR_TO_BOOL (rt_materials_only) ? "on" : "off");
-			break;
-
-
-		case VID_OPT_FOV:
-			M_Print (cbx, 16, y, "     Field of view");
-			M_Print (cbx, 184, y, va ("%d", (int)scr_fov.value));
-			break;
-		case VID_OPT_SHOWFPS:
-			M_Print (cbx, 16, y, "       Display FPS");
-			M_DrawCheckbox (cbx, 184, y, (int)scr_showfps.value);
-			break;
-
-
-		case VID_OPT_DENOISER:
-			M_Print (cbx, 16, y, "          Denoiser");
-			M_DrawCheckbox (cbx, 184, y, CVAR_TO_BOOL (rt_denoiser));
-			break;
-		case VID_OPT_TEXTURES:
-			M_Print (cbx, 16, y, "          Textures");
-			M_DrawCheckbox (cbx, 184, y, !CVAR_TO_BOOL (rt_no_textures));
-			break;
-		case VID_OPT_TEXTURE_FILTER:
-			M_Print (cbx, 16, y, " Texture filtering");
-			M_Print (cbx, 184, y, VID_Menu_GetTextureFilterName ());
-			break;
-		default:
-			VID_MenuDrawUpscalerSection (cbx, i, &y);
-			break;
-		}
+		M_PreviewRow (cbx, i, y);
+		VID_MenuDrawRow (cbx, i, y);
 
 		row_y[i] = y;
 
-		y += 8;
+		y += CHARACTER_SIZE;
 	}
 
+	Draw_SetOpacity (1.0f - M_MenuPreviewFraction ());
 	for (i = 0; i < VIDEO_OPTIONS_ITEMS; i++)
-		M_Mouse_UpdateCursor (&video_options_cursor, 16, 320, row_y[i], 8, i);
+		M_Mouse_UpdateCursor (&video_options_cursor, MENU_CURSOR_X, MENU_MOUSE_RIGHT, row_y[i], CHARACTER_SIZE, i);
 
-	M_DrawCharacter (cbx, 168, row_y[video_options_cursor], 12 + ((int)(realtime * 4) & 1));
+	M_DrawOptionsCursor (cbx, row_y[video_options_cursor]);
 }
 
 /*
@@ -7357,6 +7340,8 @@ VID_Menu_f
 */
 static void VID_Menu_f (void)
 {
+	M_MenuChanged ();
+	M_ClearPreview ();
 	IN_Deactivate (modestate == MS_WINDOWED);
 	key_dest = key_menu;
 	m_state = m_video;

@@ -99,6 +99,33 @@ static inline sndac_sound_class_t SNDAC_ClassifySound (const char *sfx_name)
 	return SNDAC_CLASS_DEFAULT;
 }
 
+#define SNDAC_EXPLOSION_MIX_SCALE          0.75f
+#define SNDAC_WEAPON_AMMO_PICKUP_MIX_SCALE 0.75f
+
+static inline int SNDAC_IsWeaponAmmoPickup (const char *sfx_name)
+{
+	static const char *const kWeaponAmmoPickupTokens[] = {
+		"weapons/pkup", "weapons/lock4", "items/ammo", "items/pack",
+		"items/backpack", "ammo_pickup", "weapon_pickup", "weap_pickup"
+	};
+
+	if (!sfx_name || !sfx_name[0] || SNDAC_ContainsCI (sfx_name, "nav_editor/"))
+		return 0;
+	return SNDAC_MatchesAny (sfx_name, kWeaponAmmoPickupTokens,
+	                         (int)(sizeof (kWeaponAmmoPickupTokens) / sizeof (kWeaponAmmoPickupTokens[0])));
+}
+
+static inline float SNDAC_MixGainScale (const char *sfx_name)
+{
+	if (!sfx_name || !sfx_name[0])
+		return 1.0f;
+	if (SNDAC_ClassifySound (sfx_name) == SNDAC_CLASS_EXPLOSION)
+		return SNDAC_EXPLOSION_MIX_SCALE;
+	if (SNDAC_IsWeaponAmmoPickup (sfx_name))
+		return SNDAC_WEAPON_AMMO_PICKUP_MIX_SCALE;
+	return 1.0f;
+}
+
 static inline float SNDAC_AttenuationScale (sndac_sound_class_t sound_class)
 {
 	return qrAudioClassAttenuationScale (sound_class);

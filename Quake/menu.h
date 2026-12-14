@@ -40,8 +40,8 @@ enum m_state_e
 	m_graphics,
 	m_effects,
 	m_gameplay,
-	m_physics,
 	m_lighting,
+	m_debug,
 	m_keys,
 	m_help,
 	m_quit,
@@ -100,9 +100,10 @@ void M_Mouse_UpdateCursor (int *cursor, int left, int right, int top, int item_h
 void	 M_Menu_Video_f (void);
 void	 M_Video_Draw (cb_context_t *cbx);
 void	 M_Video_Key (int key);
+int		 M_Video_GetCursor (void);
 qboolean M_HandleScrollBarKeys (const int key, int *cursor, int *first_drawn, const int num_total, const int max_on_screen);
 
-#define MENU_TOP		   40
+#define MENU_TOP		   44
 #define MENU_CURSOR_X	   60
 #define MENU_LABEL_X	   70
 #define MENU_VALUE_X	   (28 * CHARACTER_SIZE)
@@ -111,13 +112,9 @@ qboolean M_HandleScrollBarKeys (const int key, int *cursor, int *first_drawn, co
 #define MENU_SLIDER_EXTENT ((MENU_SLIDER_SIZE - 1) * 8)
 #define MENU_SLIDER_START  (MENU_SLIDER_X + 4)
 #define MENU_SLIDER_END	   (MENU_SLIDER_START + MENU_SLIDER_EXTENT)
-#define MENU_SCROLLBAR_X   (47 * CHARACTER_SIZE)
+#define MENU_SCROLLBAR_X   (49 * CHARACTER_SIZE)
+#define MENU_MOUSE_RIGHT   (MENU_SCROLLBAR_X - 4)
 #define MAX_MENU_LINES	   14
-
-// Max FPS menu entry is a slider [10 .. 1000; no limit] by steps of 2 fps so we can set 72 fps
-#define MIN_FPS_MENU_VALUE	10.0f
-#define FPS_MENU_VALUE_STEP 2.0f
-#define MAX_FPS_MENU_VALUE	1000.0f
 
 typedef struct crosshair_s
 {
@@ -136,7 +133,12 @@ void		M_GetCrosshairColor (float crosshair_color_value, float *rgb);
 void		M_DrawCrosshair (cb_context_t *cbx, float x, float y, float size);
 
 void M_DrawTextBoxAlpha (cb_context_t *cbx, int x, int y, int width, int lines, float alpha);
+void M_DrawOptionsHeader (cb_context_t *cbx, const char *title);
+void M_DrawOptionsCursor (cb_context_t *cbx, int row_y);
 
+void	 M_PreviewRow (cb_context_t *cbx, int row, int y);
+void	 M_BeginWorldPreview (int row);
+void	 M_ClearPreview (void);
 float	 M_MenuPreviewFraction (void);
 qboolean M_ForcedUnderwater (void);
 

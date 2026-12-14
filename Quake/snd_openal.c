@@ -154,14 +154,13 @@ static qboolean SNDAL_ChannelAudible (channel_t *ch)
 
 static float SNDAL_ChannelBaseGain (channel_t *ch)
 {
-	float gain = (ch->master_vol / 510.0f) * sfxvolume.value;
+	const char *name = ch->sfx ? ch->sfx->name : NULL;
+	float       gain = (ch->master_vol / 510.0f) * sfxvolume.value;
 
 	if (!SNDAL_ChannelIsDirect (ch))
-	{
-		const char *name = ch->sfx ? ch->sfx->name : NULL;
-
 		gain *= SNDAC_GainBoost (SNDAC_ClassifySound (name));
-	}
+	if (!ch->is_ui)
+		gain *= SNDAC_MixGainScale (name);
 	return SNDAL_Clampf (gain, 0.0f, 4.0f);
 }
 

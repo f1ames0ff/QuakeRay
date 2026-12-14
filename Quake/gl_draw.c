@@ -1024,7 +1024,9 @@ Draw_FadeScreen
 */
 void Draw_FadeScreen (cb_context_t *cbx)
 {
-	const float alpha = 1.0f - powf (0.5f, 2.2f);
+	const float alpha = (1.0f - powf (0.5f, 2.2f)) * draw_opacity;
+	if (alpha <= 0.0f)
+		return;
 
 	GL_SetCanvas (cbx, CANVAS_DEFAULT);
 

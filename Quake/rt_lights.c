@@ -1201,7 +1201,7 @@ static const char *const rt_sky_names[] = {
     "rt_sky_ambient_lod", "rt_sky_nee", "rt_physical_sky",
     "rt_sky_clouds", "rt_sky_clouds_color", "rt_sky_clouds_alpha",
     "rt_sky_clouds_coverage", "rt_sky_clouds_density", "rt_sky_clouds_speed",
-    "rt_sky_clouds_quality", "rt_sky_clouds_height", "rt_sky_clouds_thickness",
+    "rt_sky_clouds_height", "rt_sky_clouds_thickness",
     "rt_physical_sun", "rt_sky_sun", "rt_sky_sun_disc", "rt_sky_sun_color",
     "rt_sky_sun_size", "rt_sky_sun_pitch", "rt_sky_sun_yaw",
     "rt_sky_godrays", "rt_sky_godrays_intensity", "rt_sky_godrays_sky_threshold",

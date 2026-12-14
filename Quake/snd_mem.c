@@ -22,8 +22,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 
-extern SDL_mutex *snd_mutex;
-
 /*
 ================
 ResampleSfx
@@ -88,7 +86,7 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 	int64_t     len;
 	sfxcache_t *sc = NULL;
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 
 	// see if still in memory
 	if (s->cache)
@@ -152,7 +150,7 @@ sfxcache_t *S_LoadSound (sfx_t *s)
 
 unlock_mutex:
 	Mem_Free (data);
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 	return sc;
 }
 

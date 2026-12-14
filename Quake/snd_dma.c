@@ -75,7 +75,30 @@ static void S_MixSpeedChanged (cvar_t *var);
 
 static qboolean snd_suppress_restart = false;
 
-SDL_mutex *snd_mutex;
+static SDL_mutex      *snd_mutex;
+static atomic_uint32_t snd_mutex_depth;
+
+void S_LockSoundMutex (void)
+{
+	if (!snd_mutex)
+		return;
+	SDL_LockMutex (snd_mutex);
+	Atomic_IncrementUInt32 (&snd_mutex_depth);
+}
+
+void S_UnlockSoundMutex (void)
+{
+	if (!snd_mutex)
+		return;
+	if (Atomic_LoadUInt32 (&snd_mutex_depth) > 0)
+		Atomic_DecrementUInt32 (&snd_mutex_depth);
+	SDL_UnlockMutex (snd_mutex);
+}
+
+qboolean S_IsMutexHeld (void)
+{
+	return Atomic_LoadUInt32 (&snd_mutex_depth) > 0;
+}
 
 cvar_t bgmvolume = {"bgmvolume", "1", CVAR_ARCHIVE};
 cvar_t sfxvolume = {"volume", "0.7", CVAR_ARCHIVE};
@@ -90,10 +113,10 @@ static cvar_t ambient_level = {"ambient_level", "0.3", CVAR_NONE};
 static cvar_t ambient_fade = {"ambient_fade", "100", CVAR_NONE};
 static cvar_t snd_show = {"snd_show", "0", CVAR_NONE};
 
-cvar_t s_openal_hrtf = {"s_openal_hrtf", "2", CVAR_ARCHIVE};
+cvar_t s_openal_hrtf = {"s_openal_hrtf", "1", CVAR_ARCHIVE};
 cvar_t s_openal_hrtf_profile = {"s_openal_hrtf_profile", "neutral", CVAR_ARCHIVE};
 cvar_t s_openal_max_sources = {"s_openal_max_sources", "256", CVAR_ARCHIVE};
-cvar_t s_efx = {"s_efx", "1", CVAR_ARCHIVE};
+cvar_t s_efx = {"s_efx", "2", CVAR_ARCHIVE};
 cvar_t s_efx_reverb_gain = {"s_efx_reverb_gain", "0.35", CVAR_ARCHIVE};
 cvar_t s_efx_occlusion = {"s_efx_occlusion", "1", CVAR_ARCHIVE};
 cvar_t s_efx_underwater = {"s_efx_underwater", "1", CVAR_ARCHIVE};
@@ -145,6 +168,11 @@ static void S_BackendShutdown (void)
 
 static void S_RestartBackend (void)
 {
+	qboolean started;
+	int      speed;
+	int      samplebits;
+	int      channels;
+
 	if (!snd_initialized)
 		return;
 	if (!sound_ready)
@@ -157,23 +185,26 @@ static void S_RestartBackend (void)
 	if (sound_started)
 		S_StopAllSounds (true);
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 	S_BackendShutdown ();
 	paintedtime = 0;
 	s_rawend = 0;
 	S_BackendStart ();
-	if (sound_started)
-	{
-		if (snd_blocked)
-			SNDAL_BlockSound ();
-		Con_Printf ("Audio: %d bit, %s, %d Hz\n", snd_output.samplebits, (snd_output.channels == 2) ? "stereo" : "mono", snd_output.speed);
-	}
+	started = sound_started;
+	speed = snd_output.speed;
+	samplebits = snd_output.samplebits;
+	channels = snd_output.channels;
+	if (started && snd_blocked)
+		SNDAL_BlockSound ();
+	S_UnlockSoundMutex ();
+
+	if (started)
+		Con_Printf ("Audio: %d bit, %s, %d Hz\n", samplebits, (channels == 2) ? "stereo" : "mono", speed);
 	else
 	{
 		Con_Printf ("Failed initializing sound\n");
 		BGM_Stop ();
 	}
-	SDL_UnlockMutex (snd_mutex);
 }
 
 static void S_OpenALChanged (cvar_t *var)
@@ -183,7 +214,7 @@ static void S_OpenALChanged (cvar_t *var)
 
 	if (!isfinite (var->value))
 	{
-		Cvar_SetValueQuick (var, (var == &s_openal_hrtf) ? 2.0f : 256.0f);
+		Cvar_SetValueQuick (var, (var == &s_openal_hrtf) ? 1.0f : 256.0f);
 		return;
 	}
 	if (var->value < minimum || var->value > maximum || var->value != (int)var->value)
@@ -245,7 +276,7 @@ static void S_EfxModeChanged (cvar_t *var)
 {
 	if (!isfinite (var->value))
 	{
-		Cvar_SetValueQuick (var, 1.0f);
+		Cvar_SetValueQuick (var, 2.0f);
 		return;
 	}
 	if (var->value < 0.0f || var->value > 2.0f || var->value != (int)var->value)
@@ -597,7 +628,7 @@ static void S_StartSoundEx (int entnum, int entchannel, sfx_t *sfx, vec3_t origi
 	channel_t   zero_chan = {0};
 	sfxcache_t *sc;
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 	if (!sound_started || !sfx || nosound.value)
 		goto unlock_mutex;
 
@@ -640,7 +671,7 @@ static void S_StartSoundEx (int entnum, int entchannel, sfx_t *sfx, vec3_t origi
 	SNDAL_StartChannel (target_chan);
 
 unlock_mutex:
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 void S_StartSound (int entnum, int entchannel, sfx_t *sfx, vec3_t origin, float fvol, float attenuation)
@@ -652,7 +683,7 @@ void S_StopSound (int entnum, int entchannel)
 {
 	int i;
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 
 	for (i = NUM_AMBIENTS; i < NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS; i++)
 	{
@@ -666,7 +697,7 @@ void S_StopSound (int entnum, int entchannel)
 	}
 
 unlock_mutex:
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 void S_StopAllSounds (qboolean clear)
@@ -676,7 +707,7 @@ void S_StopAllSounds (qboolean clear)
 	if (!snd_initialized)
 		return;
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 	if (!sound_started)
 		goto unlock_mutex;
 
@@ -696,7 +727,7 @@ void S_StopAllSounds (qboolean clear)
 		S_ClearBuffer ();
 
 unlock_mutex:
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 static void S_StopAllSoundsC (void)
@@ -706,7 +737,7 @@ static void S_StopAllSoundsC (void)
 
 void S_ClearBuffer (void)
 {
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 
 	if (!sound_started || !snd_output.ready)
 		goto unlock_mutex;
@@ -715,22 +746,22 @@ void S_ClearBuffer (void)
 	SNDAL_ClearBuffer ();
 
 unlock_mutex:
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 void S_ClearMusicBuffer (void)
 {
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 	s_rawend = 0;
 	SNDAL_ClearMusic ();
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 void S_PauseMusic (qboolean paused)
 {
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 	SNDAL_PauseMusic (paused);
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 /*
@@ -746,7 +777,7 @@ void S_StaticSound (sfx_t *sfx, vec3_t origin, float vol, float attenuation)
 	if (!sfx)
 		return;
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 
 	if (total_channels == MAX_CHANNELS)
 	{
@@ -776,7 +807,7 @@ void S_StaticSound (sfx_t *sfx, vec3_t origin, float vol, float attenuation)
 	SND_Spatialize (ss);
 
 unlock_mutex:
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 //=============================================================================
@@ -793,7 +824,7 @@ static void S_UpdateAmbientSounds (void)
 	channel_t   *chan;
 	static float vol, levels[NUM_AMBIENTS]; // Spike: fixing ambient levels not changing at high enough framerates due to integer precison.
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 
 	// no ambients when disconnected
 	if (cls.state != ca_connected || cls.signon != SIGNONS)
@@ -837,7 +868,7 @@ static void S_UpdateAmbientSounds (void)
 	}
 
 unlock_mutex:
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 /*
@@ -955,7 +986,7 @@ void S_Update (vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	int        total;
 	channel_t *ch;
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 	if (!sound_started || (snd_blocked > 0))
 		goto unlock_mutex;
 
@@ -1002,7 +1033,7 @@ void S_Update (vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	SNDAL_Update ();
 
 unlock_mutex:
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 void S_ExtraUpdate (void)
@@ -1010,14 +1041,14 @@ void S_ExtraUpdate (void)
 	if (!snd_initialized)
 		return;
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 	SNDAL_ExtraUpdate ();
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 void S_BlockSound (void)
 {
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 	/* FIXME: do we really need the blocking at the
 	 * driver level?
 	 */
@@ -1026,12 +1057,12 @@ void S_BlockSound (void)
 		snd_blocked = 1;
 		SNDAL_BlockSound ();
 	}
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 void S_UnblockSound (void)
 {
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 
 	if (!sound_started || !snd_blocked)
 		goto unlock_mutex;
@@ -1042,7 +1073,7 @@ void S_UnblockSound (void)
 	}
 
 unlock_mutex:
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 /*
@@ -1052,7 +1083,7 @@ S_ClearAll
 */
 void S_ClearAll (void)
 {
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 
 	SNDAL_ClearAll ();
 
@@ -1065,7 +1096,7 @@ void S_ClearAll (void)
 		}
 	}
 
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 /*
@@ -1148,7 +1179,7 @@ void S_LocalSound (const char *name)
 {
 	sfx_t *sfx;
 
-	SDL_LockMutex (snd_mutex);
+	S_LockSoundMutex ();
 
 	if (nosound.value)
 		goto unlock_mutex;
@@ -1164,7 +1195,7 @@ void S_LocalSound (const char *name)
 	S_StartSoundEx (cl.viewentity, -1, sfx, vec3_origin, 1, 1, true);
 
 unlock_mutex:
-	SDL_UnlockMutex (snd_mutex);
+	S_UnlockSoundMutex ();
 }
 
 void S_ClearPrecache (void) {}
