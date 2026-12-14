@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.81.0
+
+### Fixed & Changed
+- **Native Linux AMD FSR 4 ML upscaling & preset-switch stability (`QuakeRaySDK 0.87.0`)** — updated the `renderer` submodule to [`QuakeRaySDK 0.87.0`](https://github.com/f1ames0ff/QuakeRaySDK):
+  - **Dynamic Linux FSR 4 discovery & dual-provider fallback:** removed hardcoded Linux FSR 4 upscaling stubs in `Quake/gl_vidsdl.c`, SDK `FSR`, and the standalone editor so native Linux dynamically detects compatible ML `.so` providers (`libamd_fidelityfx_loader_vk.so`, `libamd_fidelityfx_upscaler_vk.so`, `amd_fidelityfx_upscaler_vk.so`) alongside the source-built FSR 3.1 (`libamd_fidelityfx_vk.so`) fallback, while keeping unsupported native Linux ML Frame Generation 4.x disabled.
+  - **Shared Mesa RADV SPIR-V legalization & resize crash fix:** shared RADV SPIR-V image legalization across both FSR upscaling and Frame Generation, and cleared stale `occluderDepthTextures` slot pointers when releasing RHI targets to prevent crashes when toggling upscaler presets or resizing windows between 720p and 4K.
+
 ## v0.80.0
 
 ### Fixed & Changed
