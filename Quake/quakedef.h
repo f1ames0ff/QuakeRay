@@ -303,6 +303,12 @@ static inline int FindFirstBitNonZero (const uint32_t mask)
 #include <qray/qray.h>
 #define RT_RENDERER 1
 
+#ifdef QR_SDK_VERSION
+#define ENGINE_DISPLAY_VER_STRING ENGINE_VER_STRING " (SDK " QR_SDK_VERSION ")"
+#else
+#define ENGINE_DISPLAY_VER_STRING ENGINE_VER_STRING
+#endif
+
 #include "console.h"
 #include "wad.h"
 #include "vid.h"

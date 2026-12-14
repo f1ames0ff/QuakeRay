@@ -4892,7 +4892,7 @@ static void M_Quit_Key (int key)
 
 static void M_Quit_Draw (cb_context_t *cbx) // johnfitz -- modified for new quit message
 {
-	char msg1[40];
+	char msg1[64];
 	char msg2[] = "by Artem \"f1ames0ff\""; /* msg2/msg3 are mostly [40] */
 	char msg3[] = "Press space or Y to exit";
 	int	 boxlen;
@@ -4905,7 +4905,7 @@ static void M_Quit_Draw (cb_context_t *cbx) // johnfitz -- modified for new quit
 		m_state = m_quit;
 	}
 
-	q_snprintf (msg1, sizeof (msg1), ENGINE_NAME_AND_VER);
+	q_snprintf (msg1, sizeof (msg1), "QuakeRay " ENGINE_DISPLAY_VER_STRING);
 
 	// okay, this is kind of fucked up.  M_DrawTextBox will always act as if
 	// width is even. Also, the width and lines values are for the interior of the box,

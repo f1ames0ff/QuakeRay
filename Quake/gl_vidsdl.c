@@ -3549,7 +3549,7 @@ static qboolean VID_SetMode (int width, int height, int refreshrate, qboolean fu
 {
 	int    temp;
 	Uint32 flags;
-	char   caption[50];
+	char   caption[64];
 	int    previous_display;
 
 	// so Con_Printfs don't mess us up by forcing vid and snd updates
@@ -3559,7 +3559,7 @@ static qboolean VID_SetMode (int width, int height, int refreshrate, qboolean fu
 	CDAudio_Pause ();
 	BGM_Pause ();
 
-	q_snprintf (caption, sizeof (caption), "QuakeRay " ENGINE_VER_STRING);
+	q_snprintf (caption, sizeof (caption), "QuakeRay " ENGINE_DISPLAY_VER_STRING);
 
 	/* Create the window if needed, hidden */
 	if (!draw_context)
