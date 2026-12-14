@@ -4523,12 +4523,8 @@ static QrRenderSharpenTechnique GetSharpenTechniqueFromCvar ()
 
 static qboolean IsFsr4UpscalerRuntimeAvailable (void)
 {
-#ifndef _WIN32
-	return false;
-#else
 	return vulkan_globals.instance != NULL &&
 	       qrIsRenderUpscaleTechniqueAvailable (vulkan_globals.instance, QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4) != 0;
-#endif
 }
 
 #ifdef _WIN32
@@ -4555,10 +4551,6 @@ static qboolean IsFrameGenEffectivelyActive (void)
 
 static qboolean ApplyFsr4UpscaleCvar (QrDrawFrameRenderResolutionParams *pDst)
 {
-#ifndef _WIN32
-	(void)pDst;
-	return false;
-#else
 	static const QrRenderResolutionMode kModes[6] = {
 		QR_RENDER_RESOLUTION_MODE_NATIVE_AA,
 		QR_RENDER_RESOLUTION_MODE_QUALITY,
@@ -4573,7 +4565,6 @@ static qboolean ApplyFsr4UpscaleCvar (QrDrawFrameRenderResolutionParams *pDst)
 	pDst->upscaleTechnique = QR_RENDER_UPSCALE_TECHNIQUE_AMD_FSR4;
 	pDst->resolutionMode = kModes[amdFsr4 - 1];
 	return true;
-#endif
 }
 
 static qboolean IsFsrTechnique (QrRenderUpscaleTechnique technique)
@@ -7047,11 +7038,7 @@ static void VID_Menu_DrawUpscalerQuality (cb_context_t *cbx, int y)
 	M_Print (cbx, 16, y, "            Preset");
 	if (menu_settings.upscaler_type == UPSCALER_FSR4 && !IsFsr4UpscalerRuntimeAvailable ())
 	{
-#ifndef _WIN32
-		M_Print (cbx, 184, y, "Not available on Linux");
-#else
 		M_Print (cbx, 184, y, "Not available");
-#endif
 		return;
 	}
 	switch (menu_settings.upscaler_type)

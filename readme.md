@@ -4,7 +4,7 @@
 
 **QuakeRay** brings **full real-time path tracing** to the classic 1996 *Quake* on **Windows and Linux** — keeping every rocket jump, secret wall, mod, and feel of the original game intact while replacing baked 1990s lighting with physically simulated light, shadows, atmosphere, water, and reflections powered by Vulkan hardware ray tracing and [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK).
 
-[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.80.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
+[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.81.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
 
 ---
 
@@ -27,7 +27,7 @@ Pools of water, slime, polished armor, metal floors, and true mirrors reflect th
 ### 4. Modern Reconstruction, Native HDR, AMD FSR 3.1 / FSR 4 & Frame Generation
 QuakeRay pairs its id Tech 8 **Final Gather GI** and **hybrid Hi-Z SSR/RT specular** reconstruction (plus an optional **emissive A-SVGF denoiser**) with **native HDR output**, wide-gamut tone mapping, and brightness-scaled physical bloom to eliminate shimmering fireflies while preserving highlights cleanly.
 
-To push resolution and framerates even further, QuakeRay builds **AMD FidelityFX Super Resolution 3.1 (FSR 3.1)** directly into the Vulkan pipeline on both Windows and Linux, and on Windows supports runtime-loaded **AMD FSR 4 (`4.1.2`)** ML upscaling and **FSR Frame Generation (`4.0.2` / `3.1.6`)** via optional side-by-side AMD add-on DLLs, letting you play crisp 1440p or 4K path tracing across a wide range of ray-tracing GPUs.
+To push resolution and framerates even further, QuakeRay builds **AMD FidelityFX Super Resolution 3.1 (FSR 3.1)** directly into the Vulkan pipeline on both Windows and Linux, supports runtime-loaded **AMD FSR 4 (`4.1.2`)** ML upscaling on Windows (signed AMD add-on DLLs) as well as native Linux (when a compatible `.so` provider is supplied, while preserving FSR 3.1 as a live fallback), and supports **FSR Frame Generation (`4.0.2` / `3.1.6`)** on Windows, letting you play crisp 1440p or 4K path tracing across a wide range of ray-tracing GPUs.
 
 ### 5. Analytic 4K Procedural Sky, 3D LUT Clouds & Cosmic Backdrops
 Step outdoors and look up: QuakeRay renders a physically modeled **24-hour spherical atmosphere** (cached Rayleigh, Mie, and ozone LUTs) that transitions seamlessly from warm golden-peach sunrises and deep blue noon skies to directional sunsets and calm nights:
@@ -160,6 +160,8 @@ cd QuakeRay
 ```
 
 `./build_linux.sh` configures the engine, builds FidelityFX FSR 3.1 from source, compiles HLSL shaders to SPIR-V, packs `id1/qray.pkz`, and stages assets into `build/linux-debug/` (pass `QR_RUN_TESTS=1` to run the CPU test suite via CTest automatically). On Linux, the standalone `quakerayeditor` binary can be built standalone from the `renderer/` (`QuakeRaySDK`) CMake tree (`cmake -S renderer -B renderer/build`).
+
+**Optional native Linux FSR 4 ML upscaling (transparency note):** QuakeRay bundles **no third-party FSR 4 binaries** on Linux — by default it uses the source-built open-source FSR 3.1 (`libamd_fidelityfx_vk.so`), while native Linux ML Frame Generation 4.x stays disabled. Because AMD distributes FSR 4.1.2 Vulkan shaders and ML weights only inside its Windows signed DLL (`amd_fidelityfx_upscaler_vk.dll` from `FidelityFX-SDK v2.4.0`), community native Linux providers such as [fsr4up-vk](https://github.com/auz466/fsr4up-vk) **use neither Wine/Proton nor any Windows code at runtime**: once at build time, the build script reads AMD's official DLL purely as a data archive (verified against AMD's SHA-256 checksum) to extract platform-independent Vulkan SPIR-V shaders and FP8/INT8 weights into a native Linux ELF `.so` (`amd_fidelityfx_upscaler_vk.so`). Build any `.so` locally from auditable source using your official `v2.4.0` DLL and place it into `ffx/` beside `quakeray` (or set `QRAY_FFX_DIR`).
 
 ### Developer Tools (`-developer` & `camera_observer`)
 - Launch with `-developer` (sets `developer 1`) to enable verbose diagnostic logging and the standalone `camera_observer` console command for free-flying scene inspection (press `Space` in observer mode to pause or unpause world simulation while keeping HUD/visuals clean).
