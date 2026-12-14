@@ -129,13 +129,15 @@ typedef enum
 	PREVIEW_UNDERWATER
 } preview_kind_t;
 
-static struct
+typedef struct
 {
 	enum m_state_e menu;
 	int			   row;
 	preview_kind_t kind;
 	float		   fraction, target, hold;
-} menu_preview;
+} menu_preview_t;
+
+static menu_preview_t menu_preview;
 
 static void M_UpdatePreview (void);
 
@@ -608,10 +610,12 @@ M_MenuChanged
 */
 void M_MenuChanged ()
 {
+	static const menu_preview_t zero_preview = {0};
+
 	m_entersound = true;
 	m_mouse_hover_state = m_none;
 	menu_changed = true;
-	memset (&menu_preview, 0, sizeof (menu_preview));
+	menu_preview = zero_preview;
 }
 
 /*
@@ -2072,6 +2076,8 @@ static void M_GameOptions_Draw (cb_context_t *cbx)
 			M_Print (cbx, MENU_LABEL_X, y, "Live Preview");
 			M_DrawCheckbox (cbx, MENU_VALUE_X, y, ui_live_preview.value);
 			break;
+		default:
+			break;
 		}
 	}
 
@@ -2910,6 +2916,8 @@ static void M_GraphicsOptions_Draw (cb_context_t *cbx)
 			M_Print (cbx, MENU_LABEL_X, y, "Glass particles");
 			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_glass_particles));
 			break;
+		default:
+			break;
 		}
 	}
 
@@ -3083,6 +3091,8 @@ static void M_LightingOptions_Draw (cb_context_t *cbx)
 		case LIGHTING_OPT_PARTICLE_LIGHTING:
 			M_Print (cbx, MENU_LABEL_X, y, "Particle lighting");
 			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (r_particle_lighting));
+			break;
+		default:
 			break;
 		}
 	}
@@ -3535,6 +3545,8 @@ static void M_DebugOptions_Adjust (int dir)
 	case DEBUG_OPT_LIGHT_SYSTEM:
 		Cvar_SetValueQuick (&rt_truelight, CVAR_TO_FLOAT (rt_truelight) > 0.0f ? 0.0f : 1.0f);
 		break;
+	default:
+		break;
 	}
 	M_BeginWorldPreview (debug_options_cursor);
 }
@@ -3578,6 +3590,9 @@ static void M_DebugOptions_Key (int k)
 	case K_RIGHTARROW:
 		M_DebugOptions_Adjust (1);
 		break;
+
+	default:
+		break;
 	}
 }
 
@@ -3609,6 +3624,8 @@ static void M_DebugOptions_Draw (cb_context_t *cbx)
 			M_Print (cbx, MENU_LABEL_X, y, "Light system");
 			M_Print (cbx, MENU_VALUE_X, y, CVAR_TO_FLOAT (rt_truelight) > 0.0f ? "new" : "old");
 			break;
+		default:
+			break;
 		}
 	}
 
@@ -3639,8 +3656,8 @@ enum
 
 typedef struct
 {
-	int         action;
 	const char *label;
+	int         action;
 	int         y;
 } options_row_t;
 

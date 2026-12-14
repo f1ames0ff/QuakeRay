@@ -33,7 +33,7 @@ static int test_failures = 0;
 		int e_ = (expected);                                                                                           \
 		if (a_ != e_)                                                                                                  \
 		{                                                                                                              \
-			fprintf (stderr, "FAIL: %s (expected %d, got %d)\n", (msg), e_, a_);                                       \
+			printf ("FAIL: %s (expected %d, got %d)\n", (msg), e_, a_);                                                \
 			test_failures++;                                                                                           \
 		}                                                                                                              \
 	} while (0)
@@ -45,7 +45,7 @@ static int test_failures = 0;
 		float e_ = (expected);                                                                                         \
 		if (fabsf (a_ - e_) > 1e-5f)                                                                                   \
 		{                                                                                                              \
-			fprintf (stderr, "FAIL: %s (expected %.6f, got %.6f)\n", (msg), (double) e_, (double) a_);                 \
+			printf ("FAIL: %s (expected %.6f, got %.6f)\n", (msg), (double) e_, (double) a_);                          \
 			test_failures++;                                                                                           \
 		}                                                                                                              \
 	} while (0)
@@ -57,7 +57,7 @@ static int test_failures = 0;
 		const char *e_ = (expected);                                                                                   \
 		if (!a_ || !e_ || strcmp (a_, e_) != 0)                                                                        \
 		{                                                                                                              \
-			fprintf (stderr, "FAIL: %s (expected \"%s\", got \"%s\")\n", (msg), e_ ? e_ : "(null)", a_ ? a_ : "(null)"); \
+			printf ("FAIL: %s (expected \"%s\", got \"%s\")\n", (msg), e_ ? e_ : "(null)", a_ ? a_ : "(null)");        \
 			test_failures++;                                                                                           \
 		}                                                                                                              \
 	} while (0)
@@ -225,7 +225,7 @@ int main (void)
 
 	if (test_failures != 0)
 	{
-		fprintf (stderr, "menu_options_tests: %d failure(s)\n", test_failures);
+		printf ("menu_options_tests: %d failure(s)\n", test_failures);
 		return 1;
 	}
 	printf ("menu_options_tests: 0 failure(s)\n");

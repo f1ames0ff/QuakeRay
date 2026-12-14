@@ -1795,6 +1795,7 @@ static void TestChannelBaseGainMixScales (float ref_gain)
 	ch->sfx = &sfx_pkup;
 	ch->is_ui = true;
 	assert (fabsf (SNDAL_ChannelBaseGain (ch) - ref_gain) < 1e-4f);
+	*ch = zero_ch;
 }
 
 static int StartMixTestChannel (int idx, sfx_t *sfx, int entnum, float x_ofs, float dist_mult)
@@ -1824,6 +1825,7 @@ static void TestMixBalanceEfxAlGain (float ref_gain)
 	sfx_t                 sfx_pkup = {0};
 	sfx_t                 sfx_ammo = {0};
 	sfx_t                 sfx_health = {0};
+	channel_t             zero_ch = {0};
 	QrAudioSourceAcoustic ac = {0};
 	QrAudioEfxConfig      cfg = {0};
 	ALfloat               pkup_gain = 0.0f;
@@ -1882,6 +1884,10 @@ static void TestMixBalanceEfxAlGain (float ref_gain)
 	Mem_Free (sfx_ammo.cache);
 	Mem_Free (sfx_health.cache);
 	Mem_Free (sfx_exp.cache);
+	snd_channels[NUM_AMBIENTS] = zero_ch;
+	snd_channels[NUM_AMBIENTS + 1] = zero_ch;
+	snd_channels[NUM_AMBIENTS + 2] = zero_ch;
+	snd_channels[NUM_AMBIENTS + 3] = zero_ch;
 }
 
 static void TestSpatialMixBalanceScales (void)
