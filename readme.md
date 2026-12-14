@@ -4,7 +4,7 @@
 
 **QuakeRay** brings **full real-time path tracing** to the classic 1996 *Quake* on **Windows and Linux** — keeping every rocket jump, secret wall, mod, and feel of the original game intact while replacing baked 1990s lighting with physically simulated light, shadows, atmosphere, water, and reflections powered by Vulkan hardware ray tracing and [`QuakeRaySDK`](https://github.com/f1ames0ff/QuakeRaySDK).
 
-[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.76.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
+[Download](https://github.com/f1ames0ff/QuakeRay/releases) · [What's new in v0.77.0](changelog.md) · [Report a problem](https://github.com/f1ames0ff/QuakeRay/issues)
 
 ---
 
@@ -24,10 +24,10 @@ Sunlight, moonlight, spotlights, overhead skylights, and flickering torches cut 
 ### 3. True Reflections, Smooth Static Water, Glass & Subsurface Scattering
 Pools of water, slime, polished armor, metal floors, and true mirrors reflect the real 3D world around them — including flames, explosions, and monsters behind your back, not just what happens to fit on screen. Looking into deep water or through glass bends light realistically with distance absorption, **thin-sheet waterfalls**, **triplanar waves and foam**, lock-free smoothed water normals, and single-upload static world water, while **real-time Subsurface Scattering (SSS)** lets light soak softly into organic surfaces, wax, skin, and creatures.
 
-### 4. Modern Reconstruction, Native HDR & AMD FSR 3.1 Upscaling
+### 4. Modern Reconstruction, Native HDR, AMD FSR 3.1 / FSR 4 & Frame Generation
 QuakeRay pairs its id Tech 8 **Final Gather GI** and **hybrid Hi-Z SSR/RT specular** reconstruction (plus an optional **emissive A-SVGF denoiser**) with **native HDR output**, wide-gamut tone mapping, and brightness-scaled physical bloom to eliminate shimmering fireflies while preserving highlights cleanly.
 
-To push resolution and framerates even further, QuakeRay builds **AMD FidelityFX Super Resolution 3.1 (FSR 3.1)** directly into the Vulkan pipeline on both Windows and Linux, letting you play crisp 1440p or 4K path tracing on mid-range ray-tracing GPUs.
+To push resolution and framerates even further, QuakeRay builds **AMD FidelityFX Super Resolution 3.1 (FSR 3.1)** directly into the Vulkan pipeline on both Windows and Linux, and on Windows supports runtime-loaded **AMD FSR 4 (`4.1.2`)** ML upscaling and **FSR Frame Generation (`4.0.2` / `3.1.6`)** via optional side-by-side AMD add-on DLLs, letting you play crisp 1440p or 4K path tracing across a wide range of ray-tracing GPUs.
 
 ### 5. Analytic 4K Procedural Sky, 3D LUT Clouds & Cosmic Backdrops
 Step outdoors and look up: QuakeRay renders a physically modeled **24-hour spherical atmosphere** (cached Rayleigh, Mie, and ozone LUTs) that transitions seamlessly from warm golden-peach sunrises and deep blue noon skies to directional sunsets and calm nights:
@@ -104,7 +104,7 @@ Powered by **OpenAL Soft** through [`QuakeRaySDK`](https://github.com/f1ames0ff/
 ## Roadmap
 
 Planned milestones currently in active design and development:
-- **FSR 4 & NVIDIA DLSS**: Expanding AI-accelerated upscaling and frame reconstruction options alongside FSR 3.1.
+- **NVIDIA DLSS & Expanded Upscaling**: Expanding NVIDIA DLSS and AI-accelerated frame reconstruction options alongside FSR 3.1 and Windows FSR 4 + Frame Generation.
 - **Whole-Frame CPU Multithreading**: Expanding the engine's lock-light **task-graph render frame** further across gameplay and world extraction to keep high-refresh CPUs fed ([roadmap & milestones](docs/multithreading.md#roadmap-to-production-ready-whole-frame-multithreading)).
 - **Expanded PBR & Mod Coverage**: Richer out-of-the-box material/SSS packs for official expansions and popular community mods.
 - **Liquid & Material Refinements**: Further visual polish for stained/emissive water decals, sparse surface stain caching, and liquid lighting interactions.
@@ -187,7 +187,7 @@ These technologies help power QuakeRay. You do not need to install them separate
     <td align="center"><a href="https://github.com/NVIDIA-RTX/NVRHI"><img src="https://www.nvidia.com/content/dam/en-zz/Solutions/about-nvidia/logo-and-brand/01-nvidia-logo-horiz-500x200-2c50-d.png" alt="NVIDIA logo — NVRHI" width="180"></a></td>
   </tr>
   <tr>
-    <td align="center"><a href="https://gpuopen.com/fidelityfx/">AMD FidelityFX SDK</a><br>FSR 3.1 upscaling (built from source)</td>
+    <td align="center"><a href="https://gpuopen.com/fidelityfx/">AMD FidelityFX SDK</a><br>FSR 3.1 / FSR 4 upscaling &amp; Frame Generation</td>
     <td align="center"><a href="https://www.vulkan.org/">Vulkan</a><br>Cross-platform graphics &amp; hardware ray tracing</td>
     <td align="center"><a href="https://github.com/NVIDIA-RTX/NVRHI">NVIDIA NVRHI</a><br>Renderer RHI command lists, bindings &amp; resources</td>
   </tr>
