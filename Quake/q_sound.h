@@ -166,6 +166,9 @@ extern cvar_t bgmvolume;
 
 void        S_LocalSound (const char *name);
 void        S_SetSpatialSoundMode (int mode);
+void        S_LockSoundMutex (void);
+void        S_UnlockSoundMutex (void);
+qboolean    S_IsMutexHeld (void);
 sfxcache_t *S_LoadSound (sfx_t *s);
 
 static inline int S_SamplesToOutputTicks (int samples, int rate)

@@ -839,6 +839,22 @@ if(BUILD_TESTING)
 
     add_test(NAME vid_texfilter_tests COMMAND vid_texfilter_tests)
 
+    add_executable(menu_options_tests
+        tests/menu_options_tests.c
+    )
+    target_include_directories(menu_options_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/shared
+    )
+
+    if(MSVC)
+        target_compile_options(menu_options_tests PRIVATE /W4)
+    else()
+        target_compile_options(menu_options_tests PRIVATE -Wall -Wextra)
+        target_link_libraries(menu_options_tests PRIVATE m)
+    endif()
+
+    add_test(NAME menu_options_tests COMMAND menu_options_tests)
+
     add_executable(rt_effects_defaults_tests
         tests/rt_effects_defaults_tests.c
     )

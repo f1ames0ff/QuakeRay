@@ -26,6 +26,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <qray/effects_policy.h>
 #include "../shared/rt_frame_policy.h"
 #include "rt_idtech8_policy.h"
+#include "../shared/menu_options_logic.h"
+#include "../shared/vid_texfilter.h"
 #include <stdbool.h>
 
 void (*vid_menucmdfn) (void); // johnfitz
@@ -149,14 +151,14 @@ qboolean M_ForcedUnderwater (void)
 	return M_MenuPreviewFraction () > 0.0f && menu_preview.kind == PREVIEW_UNDERWATER;
 }
 
-static void M_PreviewRow (cb_context_t *cbx, int row, int y)
+void M_PreviewRow (cb_context_t *cbx, int row, int y)
 {
 	float fraction = M_MenuPreviewFraction ();
 	if (row == menu_preview.row)
 	{
 		Draw_SetOpacity (1.0f);
 		if (fraction > 0.0f)
-			Draw_Fill (cbx, MENU_CURSOR_X - 4, y - 4, 320 - MENU_CURSOR_X, CHARACTER_SIZE + 8, 0, 0.5f * fraction);
+			Draw_Fill (cbx, MENU_CURSOR_X - 4, y - 4, MENU_MOUSE_RIGHT - (MENU_CURSOR_X - 4), CHARACTER_SIZE + 8, 0, 0.5f * fraction);
 	}
 	else
 		Draw_SetOpacity (1.0f - fraction);
@@ -173,7 +175,18 @@ static void M_BeginPreview (int row, preview_kind_t kind)
 	menu_preview.hold = kind == PREVIEW_UNDERWATER ? 2.25f : 1.25f;
 }
 
+void M_BeginWorldPreview (int row)
+{
+	M_BeginPreview (row, PREVIEW_WORLD);
+}
+
+void M_ClearPreview (void)
+{
+	menu_preview.target = menu_preview.hold = 0.0f;
+}
+
 cvar_t ui_mouse = {"ui_mouse", "1", CVAR_ARCHIVE};
+cvar_t qr_devmode = {"qr_devmode", "0", CVAR_NONE};
 
 void		M_ConfigureNetSubsystem (void);
 static void M_SetSkillMenuMap (const char *name);
@@ -182,6 +195,7 @@ extern qboolean keydown[256];
 
 extern cvar_t scr_fov;
 extern cvar_t scr_showfps;
+extern cvar_t scr_clock;
 extern cvar_t r_rtshadows;
 extern cvar_t r_particles;
 extern cvar_t rt_hud_minimal;
@@ -191,10 +205,11 @@ extern cvar_t r_softparticles;
 extern cvar_t r_oit;
 extern cvar_t r_enhancedmodels;
 extern cvar_t r_lerpmodels;
-extern cvar_t r_enhancedmodels;
 extern cvar_t r_lerpmove;
 extern cvar_t r_lerpturn;
+extern cvar_t r_fteparticles;
 extern cvar_t vid_filter;
+extern cvar_t vid_trilinear;
 extern cvar_t rt_bloom;
 extern cvar_t rt_bloom_intensity;
 extern cvar_t rt_bloom_quality;
@@ -265,9 +280,18 @@ extern cvar_t rt_aciddrops_hit_duration;
 extern cvar_t rt_aciddrops_density;
 extern cvar_t rt_sky_godrays;
 extern cvar_t rt_sky_godrays_quality;
-extern cvar_t rt_sky_sun_size;
 extern cvar_t rt_sky_clouds;
 extern cvar_t rt_sky_clouds_quality;
+extern cvar_t rt_physical_sky;
+extern cvar_t rt_glass_particles;
+extern cvar_t rt_glass_shadows;
+extern cvar_t rt_light_shafts;
+extern cvar_t rt_light_shafts_resolution;
+extern cvar_t r_particle_lighting;
+extern cvar_t rt_weapon_heat;
+extern cvar_t rt_denoiser;
+extern cvar_t rt_materials_only;
+extern cvar_t rt_no_textures;
 extern cvar_t rt_gi_level;
 extern cvar_t rt_final_gather;
 extern cvar_t rt_final_gather_quality;
@@ -560,6 +584,23 @@ static void M_DrawTextBox (cb_context_t *cbx, int x, int y, int width, int lines
 	M_DrawTextBoxAlpha (cbx, x, y, width, lines, 1.0f);
 }
 
+void M_DrawOptionsHeader (cb_context_t *cbx, const char *title)
+{
+	qpic_t *p;
+
+	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
+	p = Draw_CachePic ("gfx/p_option.lmp");
+	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
+	if (title && title[0])
+		M_PrintWhite (cbx, (320 - 8 * (int)strlen (title)) / 2, 32, title);
+}
+
+void M_DrawOptionsCursor (cb_context_t *cbx, int row_y)
+{
+	Draw_SetOpacity (1.0f);
+	Draw_Character (cbx, MENU_CURSOR_X, row_y, 12 + ((int)(realtime * 4) & 1));
+}
+
 /*
 ================
 M_MenuChanged
@@ -570,6 +611,7 @@ void M_MenuChanged ()
 	m_entersound = true;
 	m_mouse_hover_state = m_none;
 	menu_changed = true;
+	memset (&menu_preview, 0, sizeof (menu_preview));
 }
 
 /*
@@ -1733,36 +1775,43 @@ static void M_Net_Key (int k)
 enum
 {
 	GAME_OPT_SCALE,
-	GAME_OPT_SBALPHA,
-	GAME_OPT_MOUSESPEED,
-	GAME_OPT_VIEWBOB,
-	GAME_OPT_VIEWROLL,
-	GAME_OPT_GUNKICK,
-	GAME_OPT_SHOWGUN,
-	GAME_OPT_ALWAYRUN,
-	GAME_OPT_INVMOUSE,
 	GAME_OPT_HUD_DETAIL,
+	GAME_OPT_SBALPHA,
+	GAME_OPT_CENTERPRINT_BG,
 	GAME_OPT_CROSSHAIR,
 	GAME_OPT_CROSSHAIR_SIZE,
 	GAME_OPT_CROSSHAIR_COLOR,
 	GAME_OPT_CROSSHAIR_OPACITY,
-	GAME_OPT_STARTUP_DEMOS,
+	GAME_OPT_CURSOR,
 	GAME_OPT_SHOWFPS,
+	GAME_OPT_SHOWCLOCK,
+	GAME_OPT_STARTUP_DEMOS,
 	GAME_OPT_LIVE_PREVIEW,
 	GAME_OPTIONS_ITEMS
 };
 
-#define GAME_OPTIONS_PER_PAGE MAX_MENU_LINES
 static int game_options_cursor = 0;
-static int first_game_option = 0;
+
+static qboolean M_GameOptions_IsSlider (int opt)
+{
+	switch (opt)
+	{
+	case GAME_OPT_SCALE:
+	case GAME_OPT_SBALPHA:
+	case GAME_OPT_CROSSHAIR_SIZE:
+	case GAME_OPT_CROSSHAIR_OPACITY:
+		return true;
+	default:
+		return false;
+	}
+}
 
 static void M_Menu_GameOptions_f (void)
 {
-	memset (&menu_preview, 0, sizeof (menu_preview));
+	M_MenuChanged ();
 	IN_DeactivateForMenu ();
 	key_dest = key_menu;
 	m_state = m_game;
-	m_entersound = true;
 }
 
 static void M_GameOptions_AdjustSliders (int dir, qboolean mouse)
@@ -1770,16 +1819,22 @@ static void M_GameOptions_AdjustSliders (int dir, qboolean mouse)
 	if (scrollbar_grab)
 		return;
 
-	float f, clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
+	const qboolean is_slider = M_GameOptions_IsSlider (game_options_cursor);
+	float          f, clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
 
 	if (fabsf (clamped_mouse - (float)m_mouse_x) > 12.0f)
 		mouse = false;
 
+	if (mouse && is_slider)
+		slider_grab = true;
+	else
+		mouse = false;
+
+	if (!is_slider && !dir)
+		return;
+
 	if (dir)
 		S_LocalSound ("misc/menu3.wav");
-
-	if (mouse)
-		slider_grab = true;
 
 	switch (game_options_cursor)
 	{
@@ -1796,39 +1851,27 @@ static void M_GameOptions_AdjustSliders (int dir, qboolean mouse)
 			Cvar_SetValue ("scr_menuscale", f);
 			Cvar_SetValue ("scr_sbarscale", f);
 		}
+		M_BeginWorldPreview (GAME_OPT_SCALE);
 		break;
-	case GAME_OPT_MOUSESPEED: // mouse speed
-		f = M_GetSliderPos (1, 11, sensitivity.value, false, mouse, clamped_mouse, dir, 0.5, 999);
-		Cvar_SetValue ("sensitivity", f);
-		break;
-	case GAME_OPT_SBALPHA: // statusbar alpha
-		f = M_GetSliderPos (0, 1, 1.0f - scr_sbaralpha.value, true, mouse, clamped_mouse, dir, 0.05, 999);
-		Cvar_SetValue ("scr_sbaralpha", 1.0f - f);
-		break;
-	case GAME_OPT_VIEWBOB: // statusbar alpha
-		f = (1.0f - M_GetSliderPos (0, 1, 1.0f - (cl_bob.value * 20.0f), true, mouse, clamped_mouse, dir, 0.05, 999)) / 20.0f;
-		Cvar_SetValue ("cl_bob", f);
-		break;
-	case GAME_OPT_VIEWROLL: // statusbar alpha
-		f = (1.0f - M_GetSliderPos (0, 1, 1.0f - (cl_rollangle.value * 0.2f), true, mouse, clamped_mouse, dir, 0.05, 999)) / 0.2f;
-		Cvar_SetValue ("cl_rollangle", f);
-		break;
-	case GAME_OPT_GUNKICK: // gun kick
-		Cvar_SetValue ("v_gunkick", ((int)v_gunkick.value + 3 + dir) % 3);
-		break;
-	case GAME_OPT_SHOWGUN: // gun kick
-		Cvar_SetValue ("r_drawviewmodel", ((int)r_drawviewmodel.value + 2 + dir) % 2);
-		break;
-	case GAME_OPT_ALWAYRUN: // always run
-		Cvar_SetValue ("cl_alwaysrun", !(cl_alwaysrun.value || cl_forwardspeed.value > 200));
+	case GAME_OPT_HUD_DETAIL:
+	{
+		float vs = 110.0f;
+		int   minimal = 0;
 
-		// The past vanilla "always run" option set these two CVARs, so reset them too when
-		// changing in case the user previously used that option.
-		Cvar_SetValue ("cl_forwardspeed", 200);
-		Cvar_SetValue ("cl_backspeed", 200);
+		MenuOpt_StepHudDetail (scr_viewsize.value, CVAR_TO_BOOL (rt_hud_minimal), dir, &vs, &minimal);
+		Cvar_SetValue ("viewsize", vs);
+		Cvar_SetValue ("rt_hud_minimal", (float)minimal);
+		M_BeginWorldPreview (GAME_OPT_HUD_DETAIL);
 		break;
-	case GAME_OPT_INVMOUSE:
-		Cvar_SetValue ("m_pitch", -m_pitch.value);
+	}
+	case GAME_OPT_SBALPHA: // statusbar opacity
+		f = M_GetSliderPos (0.0f, 1.0f, scr_sbaralpha.value, false, mouse, clamped_mouse, dir, 0.05f, 999);
+		Cvar_SetValue ("scr_sbaralpha", f);
+		M_BeginWorldPreview (GAME_OPT_SBALPHA);
+		break;
+	case GAME_OPT_CENTERPRINT_BG:
+		Cvar_SetValueQuick (&scr_centerprintbg, (float)MenuOpt_StepCenterprintBg (CVAR_TO_INT32 (scr_centerprintbg), dir));
+		M_BeginPreview (GAME_OPT_CENTERPRINT_BG, PREVIEW_CENTERPRINT);
 		break;
 	case GAME_OPT_CROSSHAIR:
 		if (crosshair.value)
@@ -1863,80 +1906,47 @@ static void M_GameOptions_AdjustSliders (int dir, qboolean mouse)
 				Cvar_SetValue ("crosshair_def", 0.0f);
 			}
 		}
-		break;
-	case GAME_OPT_CROSSHAIR_COLOR:
-		Cvar_SetValue ("crosshair_color", ((int)crosshair_color.value + (int)countof (crosshair_color_names) + dir) % (int)countof (crosshair_color_names));
+		M_BeginWorldPreview (GAME_OPT_CROSSHAIR);
 		break;
 	case GAME_OPT_CROSSHAIR_SIZE:
 		f = M_GetSliderPos (6, 64, crosshair_size.value, false, mouse, clamped_mouse, dir, 1, 999);
 		Cvar_SetValue ("crosshair_size", f);
+		M_BeginWorldPreview (GAME_OPT_CROSSHAIR_SIZE);
+		break;
+	case GAME_OPT_CROSSHAIR_COLOR:
+		Cvar_SetValue ("crosshair_color", ((int)crosshair_color.value + (int)countof (crosshair_color_names) + dir) % (int)countof (crosshair_color_names));
+		M_BeginWorldPreview (GAME_OPT_CROSSHAIR_COLOR);
 		break;
 	case GAME_OPT_CROSSHAIR_OPACITY:
 		f = M_GetSliderPos (0, 1, crosshair_alpha.value, false, mouse, clamped_mouse, dir, 0.1, 999);
 		Cvar_SetValue ("crosshair_alpha", f);
+		M_BeginWorldPreview (GAME_OPT_CROSSHAIR_OPACITY);
 		break;
-	case GAME_OPT_HUD_DETAIL: // interface detail
-		// cycles through 100 (classic full), 110 (classic), 110 + minimal, 120 (none)
-		if (scr_viewsize.value < 110.0f)
-		{
-			if (dir > 0)
-			{
-				Cvar_SetValue ("viewsize", 110.0f);
-				Cvar_SetValue ("rt_hud_minimal", 0.0f);
-			}
-		}
-		else if (scr_viewsize.value < 120.0f && !CVAR_TO_BOOL (rt_hud_minimal))
-		{
-			if (dir < 0)
-			{
-				Cvar_SetValue ("viewsize", 100.0f);
-				Cvar_SetValue ("rt_hud_minimal", 0.0f);
-			}
-			else
-				Cvar_SetValue ("rt_hud_minimal", 1.0f);
-		}
-		else if (scr_viewsize.value < 120.0f && CVAR_TO_BOOL (rt_hud_minimal))
-		{
-			if (dir < 0)
-				Cvar_SetValue ("rt_hud_minimal", 0.0f);
-			else
-			{
-				Cvar_SetValue ("viewsize", 120.0f);
-				Cvar_SetValue ("rt_hud_minimal", 0.0f);
-			}
-		}
-		else if (dir > 0)
-		{
-			Cvar_SetValue ("viewsize", 110.0f);
-			Cvar_SetValue ("rt_hud_minimal", 1.0f);
-		}
-		break;
-	case GAME_OPT_STARTUP_DEMOS:
-		Cvar_SetValue ("cl_startdemos", ((int)cl_startdemos.value + 2 + dir) % 2);
+	case GAME_OPT_CURSOR:
+		Cvar_SetValueQuick (&ui_cursor, !CVAR_TO_BOOL (ui_cursor));
+		M_ClearPreview ();
 		break;
 	case GAME_OPT_SHOWFPS:
 		Cvar_SetValue ("scr_showfps", ((int)scr_showfps.value + 2 + dir) % 2);
+		M_BeginWorldPreview (GAME_OPT_SHOWFPS);
+		break;
+	case GAME_OPT_SHOWCLOCK:
+		Cvar_SetValue ("scr_clock", ((int)scr_clock.value + 2 + dir) % 2);
+		M_BeginWorldPreview (GAME_OPT_SHOWCLOCK);
+		break;
+	case GAME_OPT_STARTUP_DEMOS:
+		Cvar_SetValue ("cl_startdemos", ((int)cl_startdemos.value + 2 + dir) % 2);
+		M_ClearPreview ();
 		break;
 	case GAME_OPT_LIVE_PREVIEW:
 		Cvar_SetValueQuick (&ui_live_preview, !ui_live_preview.value);
-		break;
-	}
-	switch (game_options_cursor)
-	{
-	case GAME_OPT_SCALE:
-	case GAME_OPT_SBALPHA:
-	case GAME_OPT_HUD_DETAIL:
-	default:
-		menu_preview.target = menu_preview.hold = 0.0f;
+		M_ClearPreview ();
 		break;
 	}
 }
 
 static void M_GameOptions_Key (int k)
 {
-	if (M_HandleScrollBarKeys (k, &game_options_cursor, &first_game_option, GAME_OPTIONS_ITEMS, GAME_OPTIONS_PER_PAGE))
-		return;
-
 	switch (k)
 	{
 	case K_MOUSE2:
@@ -1953,6 +1963,20 @@ static void M_GameOptions_Key (int k)
 		M_GameOptions_AdjustSliders (1, k == K_MOUSE1);
 		return;
 
+	case K_UPARROW:
+		S_LocalSound ("misc/menu1.wav");
+		game_options_cursor--;
+		if (game_options_cursor < 0)
+			game_options_cursor = GAME_OPTIONS_ITEMS - 1;
+		break;
+
+	case K_DOWNARROW:
+		S_LocalSound ("misc/menu1.wav");
+		game_options_cursor++;
+		if (game_options_cursor >= GAME_OPTIONS_ITEMS)
+			game_options_cursor = 0;
+		break;
+
 	case K_LEFTARROW:
 		M_GameOptions_AdjustSliders (-1, false);
 		break;
@@ -1962,98 +1986,49 @@ static void M_GameOptions_Key (int k)
 		break;
 	}
 }
+
 static void M_GameOptions_Draw (cb_context_t *cbx)
 {
-	float	  l, r;
-	qpic_t	 *p;
+	float     l, r;
 	const int top = MENU_TOP;
 
-	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
-	p = Draw_CachePic ("gfx/p_option.lmp");
-	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
+	M_DrawOptionsHeader (cbx, "Game Options");
 
-	// Draw the items in the order of the enum defined above:
-
-	for (int i = 0; i < GAME_OPTIONS_PER_PAGE && i < (int)GAME_OPTIONS_ITEMS; i++)
+	for (int i = 0; i < GAME_OPTIONS_ITEMS; i++)
 	{
 		const int y = top + i * CHARACTER_SIZE;
-		M_PreviewRow (cbx, i + first_game_option, y);
-		switch (i + first_game_option)
+		M_PreviewRow (cbx, i, y);
+		switch (i)
 		{
 		case GAME_OPT_SCALE:
 			M_Print (cbx, MENU_LABEL_X, y, "Interface Scale");
-			l = scr_relativescale.value ? 2.0f : ((vid.width / 320.0) - 1);
-			r = l > 0 ? ((scr_relativescale.value ? scr_relativescale.value : scr_conscale.value) - 1) / l : 0;
-			M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.1f", r));
-			break;
-
-		case GAME_OPT_SBALPHA:
-			M_Print (cbx, MENU_LABEL_X, y, "HUD Opacity");
-			r = scr_sbaralpha.value; // scr_sbaralpha range is 1.0 to 0.0
-			M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.2f", r));
-			break;
-
-		case GAME_OPT_MOUSESPEED:
-			M_Print (cbx, MENU_LABEL_X, y, "Mouse Speed");
-			r = (sensitivity.value - 1) / 10;
-			M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.1f", r));
-			break;
-
-		case GAME_OPT_VIEWBOB:
-			M_Print (cbx, MENU_LABEL_X, y, "View Bob");
-			r = cl_bob.value * 20.0f;
-			M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.2f", r));
-			break;
-
-		case GAME_OPT_VIEWROLL:
-			M_Print (cbx, MENU_LABEL_X, y, "View Roll");
-			r = cl_rollangle.value * 0.2f;
-			M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.2f", r));
-			break;
-
-		case GAME_OPT_GUNKICK:
-			M_Print (cbx, MENU_LABEL_X, y, "Gun Kick");
-			M_Print (cbx, MENU_VALUE_X, y, (v_gunkick.value == 2) ? "smooth" : (v_gunkick.value == 1) ? "classic" : "off");
-			break;
-
-		case GAME_OPT_SHOWGUN:
-			M_Print (cbx, MENU_LABEL_X, y, "Show Gun");
-			M_DrawCheckbox (cbx, MENU_VALUE_X, y, r_drawviewmodel.value);
-			break;
-
-		case GAME_OPT_ALWAYRUN:
-			M_Print (cbx, MENU_LABEL_X, y, "Always Run");
-			M_DrawCheckbox (cbx, MENU_VALUE_X, y, cl_alwaysrun.value || cl_forwardspeed.value > 200.0);
-			break;
-
-		case GAME_OPT_INVMOUSE:
-			M_Print (cbx, MENU_LABEL_X, y, "Invert Mouse");
-			M_DrawCheckbox (cbx, MENU_VALUE_X, y, m_pitch.value < 0);
+			l = scr_relativescale.value ? 2.0f : ((vid.width / 320.0f) - 1.0f);
+			r = l > 0.0f ? ((scr_relativescale.value ? scr_relativescale.value : scr_conscale.value) - 1.0f) / l : 0.0f;
+			M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.1fx", scr_relativescale.value ? scr_relativescale.value : scr_conscale.value));
 			break;
 
 		case GAME_OPT_HUD_DETAIL:
 			M_Print (cbx, MENU_LABEL_X, y, "HUD Detail");
-			if (scr_viewsize.value >= 120.0f)
-				M_Print (cbx, MENU_VALUE_X, y, "none");
-			else if (CVAR_TO_BOOL (rt_hud_minimal))
-				M_Print (cbx, MENU_VALUE_X, y, "minimal");
-			else if (scr_viewsize.value >= 110.0f)
-				M_Print (cbx, MENU_VALUE_X, y, "classic");
-			else
-				M_Print (cbx, MENU_VALUE_X, y, "classic full");
+			M_Print (cbx, MENU_VALUE_X, y, MenuOpt_HudDetailName (scr_viewsize.value, CVAR_TO_BOOL (rt_hud_minimal)));
 			break;
 
+		case GAME_OPT_SBALPHA:
+			M_Print (cbx, MENU_LABEL_X, y, "HUD Opacity");
+			r = MenuOpt_SliderFraction (scr_sbaralpha.value, 0.0f, 1.0f);
+			M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.0f%%", r * 100.0f));
+			break;
+
+		case GAME_OPT_CENTERPRINT_BG:
+			M_Print (cbx, MENU_LABEL_X, y, "Message Box");
+			M_Print (cbx, MENU_VALUE_X, y, MenuOpt_CenterprintBgName (CVAR_TO_INT32 (scr_centerprintbg)));
+			break;
 
 		case GAME_OPT_CROSSHAIR:
 			M_Print (cbx, MENU_LABEL_X, y, "Crosshair");
 			if (!crosshair.value)
-			{
 				M_Print (cbx, MENU_VALUE_X, y, "off");
-			}
 			else
-			{
 				M_DrawCrosshair (cbx, MENU_VALUE_X + CHARACTER_SIZE * 0.5f, y + CHARACTER_SIZE * 0.5f, CHARACTER_SIZE);
-			}
 			break;
 
 		case GAME_OPT_CROSSHAIR_SIZE:
@@ -2069,19 +2044,28 @@ static void M_GameOptions_Draw (cb_context_t *cbx)
 
 		case GAME_OPT_CROSSHAIR_OPACITY:
 			M_Print (cbx, MENU_LABEL_X, y, "Crosshair Opacity");
-			M_DrawSlider (cbx, MENU_SLIDER_X, y, crosshair_alpha.value, va ("%.1f", crosshair_alpha.value));
+			r = MenuOpt_SliderFraction (crosshair_alpha.value, 0.0f, 1.0f);
+			M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.0f%%", r * 100.0f));
 			break;
 
-
-
-		case GAME_OPT_STARTUP_DEMOS:
-			M_Print (cbx, MENU_LABEL_X, y, "Startup Demos");
-			M_DrawCheckbox (cbx, MENU_VALUE_X, y, cl_startdemos.value);
+		case GAME_OPT_CURSOR:
+			M_Print (cbx, MENU_LABEL_X, y, "Mouse Cursor");
+			M_Print (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (ui_cursor) ? "default" : "axe");
 			break;
 
 		case GAME_OPT_SHOWFPS:
 			M_Print (cbx, MENU_LABEL_X, y, "Show FPS");
 			M_DrawCheckbox (cbx, MENU_VALUE_X, y, scr_showfps.value);
+			break;
+
+		case GAME_OPT_SHOWCLOCK:
+			M_Print (cbx, MENU_LABEL_X, y, "Show Clock");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, scr_clock.value);
+			break;
+
+		case GAME_OPT_STARTUP_DEMOS:
+			M_Print (cbx, MENU_LABEL_X, y, "Startup Demos");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, cl_startdemos.value);
 			break;
 
 		case GAME_OPT_LIVE_PREVIEW:
@@ -2092,15 +2076,8 @@ static void M_GameOptions_Draw (cb_context_t *cbx)
 	}
 
 	Draw_SetOpacity (1.0f - M_MenuPreviewFraction ());
-	if (GAME_OPTIONS_ITEMS > GAME_OPTIONS_PER_PAGE)
-		M_DrawScrollbar (
-			cbx, MENU_SCROLLBAR_X, MENU_TOP + CHARACTER_SIZE, (float)(first_game_option) / (GAME_OPTIONS_ITEMS - GAME_OPTIONS_PER_PAGE),
-			GAME_OPTIONS_PER_PAGE - 2);
-
-	// cursor
-	M_Mouse_UpdateListCursor (&game_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, GAME_OPTIONS_PER_PAGE, first_game_option);
-	Draw_SetOpacity (1.0f);
-	Draw_Character (cbx, MENU_CURSOR_X, top + (game_options_cursor - first_game_option) * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
+	M_Mouse_UpdateListCursor (&game_options_cursor, MENU_CURSOR_X, MENU_MOUSE_RIGHT, top, CHARACTER_SIZE, GAME_OPTIONS_ITEMS, 0);
+	M_DrawOptionsCursor (cbx, top + game_options_cursor * CHARACTER_SIZE);
 }
 
 
@@ -2124,10 +2101,10 @@ static int sound_options_cursor = 0;
 
 static void M_Menu_SoundOptions_f (void)
 {
+	M_MenuChanged ();
 	IN_DeactivateForMenu ();
 	key_dest = key_menu;
 	m_state = m_sound;
-	m_entersound = true;
 }
 
 static int M_SpatialSoundMode (void)
@@ -2152,27 +2129,14 @@ static const char *M_SpatialSoundLabel (void)
 
 static const char *M_AcousticsLabel (void)
 {
-	int mode;
-
-	if (!SNDAL_EfxAvailable ())
-		return "unavailable";
-	mode = CLAMP (0, (int)s_efx.value, 2);
-	if (mode == 0)
-		return "off";
-	if (mode == 2)
-		return "normal";
-	return "subtle";
+	return MenuOpt_AcousticsName (CVAR_TO_INT32 (s_efx), SNDAL_EfxAvailable () ? 1 : 0);
 }
 
 static void M_StepAcousticsOption (int dir)
 {
-	int mode;
-
 	if (!SNDAL_EfxAvailable ())
 		return;
-	mode = CLAMP (0, (int)s_efx.value, 2);
-	mode = (mode + 3 + (dir >= 0 ? 1 : -1)) % 3;
-	Cvar_SetValueQuick (&s_efx, (float)mode);
+	Cvar_SetValueQuick (&s_efx, (float)MenuOpt_StepAcousticsMode (CVAR_TO_INT32 (s_efx), dir));
 }
 
 static void M_StepFrequencyOption (int dir)
@@ -2195,16 +2159,22 @@ static void M_StepFrequencyOption (int dir)
 
 static void M_SoundOptions_AdjustSliders (int dir, qboolean mouse)
 {
-	float f, clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
+	const qboolean is_slider = (sound_options_cursor == SOUND_OPT_SNDVOL) || (sound_options_cursor == SOUND_OPT_MUSICVOL);
+	float          f, clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
 
 	if (fabsf (clamped_mouse - (float)m_mouse_x) > 12.0f)
 		mouse = false;
 
+	if (mouse && is_slider)
+		slider_grab = true;
+	else
+		mouse = false;
+
+	if (!is_slider && !dir)
+		return;
+
 	if (dir)
 		S_LocalSound ("misc/menu3.wav");
-
-	if (mouse)
-		slider_grab = true;
 
 	switch (sound_options_cursor)
 	{
@@ -2220,12 +2190,8 @@ static void M_SoundOptions_AdjustSliders (int dir, qboolean mouse)
 		Cvar_SetValueQuick (&bgm_extmusic, (float)(((int)bgm_extmusic.value + 2 + dir) % 2));
 		break;
 	case SOUND_OPT_SPATIAL:
-	{
-		int mode = (M_SpatialSoundMode () + 3 + (dir >= 0 ? 1 : -1)) % 3;
-
-		S_SetSpatialSoundMode (mode);
+		S_SetSpatialSoundMode (MenuOpt_StepSpatialMode (M_SpatialSoundMode (), dir));
 		break;
-	}
 	case SOUND_OPT_ACOUSTICS:
 		M_StepAcousticsOption (dir);
 		break;
@@ -2276,17 +2242,13 @@ static void M_SoundOptions_Key (int k)
 		break;
 	}
 }
+
 static void M_SoundOptions_Draw (cb_context_t *cbx)
 {
-	qpic_t	 *p;
 	const int top = MENU_TOP;
+	float     label_value;
 
-	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
-	p = Draw_CachePic ("gfx/p_option.lmp");
-	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
-
-	// Draw the items in the order of the enum defined above:
-	float label_value;
+	M_DrawOptionsHeader (cbx, "Sound Options");
 
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * SOUND_OPT_SNDVOL, "Sound Volume");
 	label_value = sfxvolume.value * 100.f;
@@ -2308,10 +2270,8 @@ static void M_SoundOptions_Draw (cb_context_t *cbx)
 	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * SOUND_OPT_FREQUENCY, "Sound frequency");
 	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * SOUND_OPT_FREQUENCY, va ("%.1f kHz", snd_mixspeed.value / 1000.0));
 
-
-	// cursor
-	M_Mouse_UpdateListCursor (&sound_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, SOUND_OPTIONS_ITEMS, 0);
-	Draw_Character (cbx, MENU_CURSOR_X, top + sound_options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
+	M_Mouse_UpdateListCursor (&sound_options_cursor, MENU_CURSOR_X, MENU_MOUSE_RIGHT, top, CHARACTER_SIZE, SOUND_OPTIONS_ITEMS, 0);
+	M_DrawOptionsCursor (cbx, top + sound_options_cursor * CHARACTER_SIZE);
 }
 
 
@@ -2320,13 +2280,41 @@ static void M_SoundOptions_Draw (cb_context_t *cbx)
 
 enum
 {
+	GAMEPLAY_OPT_RAGDOLL,
+	GAMEPLAY_OPT_DISMEMBER,
 	GAMEPLAY_OPT_GIBS,
-	GAMEPLAY_OPT_PARTICLES,
 	GAMEPLAY_OPT_BLOOD,
+	GAMEPLAY_OPT_NEW_PARTICLES,
+	GAMEPLAY_OPT_PARTICLES,
+	GAMEPLAY_OPT_MOD_PARTICLES,
+	GAMEPLAY_OPT_SMOKE,
+	GAMEPLAY_OPT_WEAPON_HEAT,
+	GAMEPLAY_OPT_SHOWGUN,
+	GAMEPLAY_OPT_GUNKICK,
+	GAMEPLAY_OPT_VIEWBOB,
+	GAMEPLAY_OPT_VIEWROLL,
+	GAMEPLAY_OPT_ALWAYRUN,
+	GAMEPLAY_OPT_MOUSESPEED,
+	GAMEPLAY_OPT_INVMOUSE,
 	GAMEPLAY_OPTIONS_ITEMS
 };
 
+#define GAMEPLAY_OPTIONS_PER_PAGE MAX_MENU_LINES
 static int gameplay_options_cursor = 0;
+static int first_gameplay_option = 0;
+
+static qboolean M_GameplayOptions_IsSlider (int opt)
+{
+	switch (opt)
+	{
+	case GAMEPLAY_OPT_VIEWBOB:
+	case GAMEPLAY_OPT_VIEWROLL:
+	case GAMEPLAY_OPT_MOUSESPEED:
+		return true;
+	default:
+		return false;
+	}
+}
 
 static void M_Menu_GameplayOptions_f (void)
 {
@@ -2346,29 +2334,143 @@ static const char *M_GetBloodModeName (void)
 	}
 }
 
-static void M_GameplayOptions_Step (int dir)
+static const char *M_GetSmokeTypeName (void)
 {
-	S_LocalSound ("misc/menu3.wav");
+	switch (R_SmokeGetMode ())
+	{
+	case 0:  return "classic";
+	case 1:  return "shader";
+	default: return "volumetric";
+	}
+}
+
+static void M_StepSmokeMode (int dir)
+{
+	const int next = (R_SmokeGetMode () + 3 + (dir >= 0 ? 1 : -1)) % 3;
+	Cvar_SetValueQuick (&r_smoke, (float)next);
+}
+
+static void M_GameplayOptions_AdjustSliders (int dir, qboolean mouse)
+{
+	if (scrollbar_grab)
+		return;
+
+	const qboolean is_slider = M_GameplayOptions_IsSlider (gameplay_options_cursor);
+	float          f, clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
+
+	if (fabsf (clamped_mouse - (float)m_mouse_x) > 12.0f)
+		mouse = false;
+
+	if (mouse && is_slider)
+		slider_grab = true;
+	else
+		mouse = false;
+
+	if (!is_slider && !dir)
+		return;
+
+	if (dir)
+		S_LocalSound ("misc/menu3.wav");
 
 	switch (gameplay_options_cursor)
 	{
+	case GAMEPLAY_OPT_RAGDOLL:
+		Cvar_SetValueQuick (&rt_ragdoll, CVAR_TO_BOOL (rt_ragdoll) ? 0.0f : 1.0f);
+		M_ClearPreview ();
+		break;
+	case GAMEPLAY_OPT_DISMEMBER:
+		Cvar_SetValueQuick (&rt_dismember, CVAR_TO_BOOL (rt_dismember) ? 0.0f : 1.0f);
+		M_ClearPreview ();
+		break;
 	case GAMEPLAY_OPT_GIBS:
 		Cvar_SetValueQuick (&gibs_damage_vector, CVAR_TO_BOOL (gibs_damage_vector) ? 0.0f : 1.0f);
-		break;
-	case GAMEPLAY_OPT_PARTICLES:
-		Cvar_SetValueQuick (&new_particles, CVAR_TO_BOOL (new_particles) ? 0.0f : 1.0f);
+		M_ClearPreview ();
 		break;
 	case GAMEPLAY_OPT_BLOOD:
-		{
-			const int cur = CLAMP (0, CVAR_TO_INT32 (new_blood), 2);
-			Cvar_SetValueQuick (&new_blood, (float)((cur + dir + 3) % 3));
-		}
+	{
+		const int cur = CLAMP (0, CVAR_TO_INT32 (new_blood), 2);
+		const int next = (cur + dir + 3) % 3;
+		const int next_p = MenuOpt_ParticlesModeForDependentEnable (CVAR_TO_INT32 (r_particles), next != 0);
+		if (next_p != CVAR_TO_INT32 (r_particles))
+			Cvar_SetValueQuick (&r_particles, (float)next_p);
+		Cvar_SetValueQuick (&new_blood, (float)next);
+		M_ClearPreview ();
+		break;
+	}
+	case GAMEPLAY_OPT_NEW_PARTICLES:
+	{
+		const int next = CVAR_TO_BOOL (new_particles) ? 0 : 1;
+		const int next_p = MenuOpt_ParticlesModeForDependentEnable (CVAR_TO_INT32 (r_particles), next);
+		if (next_p != CVAR_TO_INT32 (r_particles))
+			Cvar_SetValueQuick (&r_particles, (float)next_p);
+		Cvar_SetValueQuick (&new_particles, (float)next);
+		M_ClearPreview ();
+		break;
+	}
+	case GAMEPLAY_OPT_PARTICLES:
+	{
+		int value = (int)r_particles.value;
+		if (dir > 0)
+			value = (value == 0) ? 2 : ((value == 2) ? 1 : 0);
+		else
+			value = (value == 0) ? 1 : ((value == 2) ? 0 : 2);
+		Cvar_SetValueQuick (&r_particles, (float)value);
+		M_BeginWorldPreview (GAMEPLAY_OPT_PARTICLES);
+		break;
+	}
+	case GAMEPLAY_OPT_MOD_PARTICLES:
+		Cvar_SetValueQuick (&r_fteparticles, CVAR_TO_BOOL (r_fteparticles) ? 0.0f : 1.0f);
+		M_ClearPreview ();
+		break;
+	case GAMEPLAY_OPT_SMOKE:
+		M_StepSmokeMode (dir);
+		M_BeginWorldPreview (GAMEPLAY_OPT_SMOKE);
+		break;
+	case GAMEPLAY_OPT_WEAPON_HEAT:
+		Cvar_SetValueQuick (&rt_weapon_heat, CVAR_TO_BOOL (rt_weapon_heat) ? 0.0f : 1.0f);
+		M_BeginWorldPreview (GAMEPLAY_OPT_WEAPON_HEAT);
+		break;
+	case GAMEPLAY_OPT_SHOWGUN:
+		Cvar_SetValue ("r_drawviewmodel", ((int)r_drawviewmodel.value + 2 + dir) % 2);
+		M_BeginWorldPreview (GAMEPLAY_OPT_SHOWGUN);
+		break;
+	case GAMEPLAY_OPT_GUNKICK:
+		Cvar_SetValue ("v_gunkick", ((int)v_gunkick.value + 3 + dir) % 3);
+		M_ClearPreview ();
+		break;
+	case GAMEPLAY_OPT_VIEWBOB:
+		f = M_GetSliderPos (0.0f, 0.05f, cl_bob.value, false, mouse, clamped_mouse, dir, 0.0025f, 999);
+		Cvar_SetValue ("cl_bob", f);
+		M_ClearPreview ();
+		break;
+	case GAMEPLAY_OPT_VIEWROLL:
+		f = M_GetSliderPos (0.0f, 5.0f, cl_rollangle.value, false, mouse, clamped_mouse, dir, 0.25f, 999);
+		Cvar_SetValue ("cl_rollangle", f);
+		M_ClearPreview ();
+		break;
+	case GAMEPLAY_OPT_ALWAYRUN:
+		Cvar_SetValue ("cl_alwaysrun", !(cl_alwaysrun.value || cl_forwardspeed.value > 200));
+		Cvar_SetValue ("cl_forwardspeed", 200);
+		Cvar_SetValue ("cl_backspeed", 200);
+		M_ClearPreview ();
+		break;
+	case GAMEPLAY_OPT_MOUSESPEED:
+		f = M_GetSliderPos (1.0f, 11.0f, sensitivity.value, false, mouse, clamped_mouse, dir, 0.5f, 999);
+		Cvar_SetValue ("sensitivity", f);
+		M_ClearPreview ();
+		break;
+	case GAMEPLAY_OPT_INVMOUSE:
+		Cvar_SetValue ("m_pitch", -m_pitch.value);
+		M_ClearPreview ();
 		break;
 	}
 }
 
 static void M_GameplayOptions_Key (int k)
 {
+	if (M_HandleScrollBarKeys (k, &gameplay_options_cursor, &first_gameplay_option, GAMEPLAY_OPTIONS_ITEMS, GAMEPLAY_OPTIONS_PER_PAGE))
+		return;
+
 	switch (k)
 	{
 	case K_MOUSE2:
@@ -2382,180 +2484,125 @@ static void M_GameplayOptions_Key (int k)
 	case K_KP_ENTER:
 	case K_ABUTTON:
 		m_entersound = true;
-		M_GameplayOptions_Step (1);
+		M_GameplayOptions_AdjustSliders (1, k == K_MOUSE1);
 		return;
 
 	case K_LEFTARROW:
-		M_GameplayOptions_Step (-1);
+		M_GameplayOptions_AdjustSliders (-1, false);
 		break;
 
 	case K_RIGHTARROW:
-		M_GameplayOptions_Step (1);
+		M_GameplayOptions_AdjustSliders (1, false);
 		break;
+	}
+}
 
-	case K_UPARROW:
-		S_LocalSound ("misc/menu1.wav");
-		gameplay_options_cursor--;
-		if (gameplay_options_cursor < 0)
-			gameplay_options_cursor = GAMEPLAY_OPTIONS_ITEMS - 1;
+static void M_GameplayOptions_DrawRow (cb_context_t *cbx, int opt, int y)
+{
+	float r;
+
+	switch (opt)
+	{
+	case GAMEPLAY_OPT_RAGDOLL:
+		M_Print (cbx, MENU_LABEL_X, y, "Ragdoll");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_ragdoll));
 		break;
-
-	case K_DOWNARROW:
-		S_LocalSound ("misc/menu1.wav");
-		gameplay_options_cursor++;
-		if (gameplay_options_cursor >= GAMEPLAY_OPTIONS_ITEMS)
-			gameplay_options_cursor = 0;
+	case GAMEPLAY_OPT_DISMEMBER:
+		M_Print (cbx, MENU_LABEL_X, y, "New gibs system");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_dismember));
+		break;
+	case GAMEPLAY_OPT_GIBS:
+		M_Print (cbx, MENU_LABEL_X, y, "Physical gibs");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (gibs_damage_vector));
+		break;
+	case GAMEPLAY_OPT_BLOOD:
+		M_Print (cbx, MENU_LABEL_X, y, "New blood");
+		M_Print (cbx, MENU_VALUE_X, y, M_GetBloodModeName ());
+		break;
+	case GAMEPLAY_OPT_NEW_PARTICLES:
+		M_Print (cbx, MENU_LABEL_X, y, "New particles");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (new_particles));
+		break;
+	case GAMEPLAY_OPT_PARTICLES:
+		M_Print (cbx, MENU_LABEL_X, y, "Classic particles");
+		M_Print (cbx, MENU_VALUE_X, y,
+			((int)r_particles.value == 0) ? "none" : (((int)r_particles.value == 2) ? "classic" : "circle"));
+		break;
+	case GAMEPLAY_OPT_MOD_PARTICLES:
+		M_Print (cbx, MENU_LABEL_X, y, "Mod particles");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (r_fteparticles));
+		break;
+	case GAMEPLAY_OPT_SMOKE:
+		M_Print (cbx, MENU_LABEL_X, y, "Smoke type");
+		M_Print (cbx, MENU_VALUE_X, y, M_GetSmokeTypeName ());
+		break;
+	case GAMEPLAY_OPT_WEAPON_HEAT:
+		M_Print (cbx, MENU_LABEL_X, y, "Weapon heat");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_weapon_heat));
+		break;
+	case GAMEPLAY_OPT_SHOWGUN:
+		M_Print (cbx, MENU_LABEL_X, y, "Show Gun");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, r_drawviewmodel.value);
+		break;
+	case GAMEPLAY_OPT_GUNKICK:
+		M_Print (cbx, MENU_LABEL_X, y, "Gun Kick");
+		M_Print (cbx, MENU_VALUE_X, y, (v_gunkick.value == 2) ? "smooth" : ((v_gunkick.value == 1) ? "classic" : "off"));
+		break;
+	case GAMEPLAY_OPT_VIEWBOB:
+		M_Print (cbx, MENU_LABEL_X, y, "View Bob");
+		r = MenuOpt_SliderFraction (cl_bob.value, 0.0f, 0.05f);
+		M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.0f%%", r * 100.0f));
+		break;
+	case GAMEPLAY_OPT_VIEWROLL:
+		M_Print (cbx, MENU_LABEL_X, y, "View Roll");
+		r = MenuOpt_SliderFraction (cl_rollangle.value, 0.0f, 5.0f);
+		M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.0f%%", r * 100.0f));
+		break;
+	case GAMEPLAY_OPT_ALWAYRUN:
+		M_Print (cbx, MENU_LABEL_X, y, "Always Run");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, cl_alwaysrun.value || cl_forwardspeed.value > 200.0f);
+		break;
+	case GAMEPLAY_OPT_MOUSESPEED:
+		M_Print (cbx, MENU_LABEL_X, y, "Mouse Speed");
+		r = MenuOpt_SliderFraction (sensitivity.value, 1.0f, 11.0f);
+		M_DrawSlider (cbx, MENU_SLIDER_X, y, r, va ("%.1f", sensitivity.value));
+		break;
+	case GAMEPLAY_OPT_INVMOUSE:
+		M_Print (cbx, MENU_LABEL_X, y, "Invert Mouse");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, m_pitch.value < 0);
 		break;
 	}
 }
 
 static void M_GameplayOptions_Draw (cb_context_t *cbx)
 {
-	qpic_t	 *p;
 	const int top = MENU_TOP;
 
-	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
-	p = Draw_CachePic ("gfx/p_option.lmp");
-	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
+	M_DrawOptionsHeader (cbx, "Gameplay");
 
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_GIBS, "New gibs");
-	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_GIBS, CVAR_TO_BOOL (gibs_damage_vector));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_PARTICLES, "New particles");
-	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_PARTICLES, CVAR_TO_BOOL (new_particles));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_BLOOD, "New blood");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GAMEPLAY_OPT_BLOOD, M_GetBloodModeName ());
-
-	M_Mouse_UpdateListCursor (&gameplay_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, GAMEPLAY_OPTIONS_ITEMS, 0);
-	Draw_Character (cbx, MENU_CURSOR_X, top + gameplay_options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
-}
-
-
-//=============================================================================
-/* PHYSICS OPTIONS MENU */
-
-enum
-{
-	PHYSICS_OPT_RAGDOLL,
-	PHYSICS_OPT_NEW_GIBS,
-	PHYSICS_OPTIONS_ITEMS
-};
-
-static int physics_options_cursor = 0;
-
-static void M_Menu_PhysicsOptions_f (void)
-{
-	M_MenuChanged ();
-	IN_DeactivateForMenu ();
-	key_dest = key_menu;
-	m_state = m_physics;
-}
-
-static void M_PhysicsOptions_Step (int dir)
-{
-	(void)dir;
-	S_LocalSound ("misc/menu3.wav");
-
-	switch (physics_options_cursor)
+	for (int i = 0; i < GAMEPLAY_OPTIONS_PER_PAGE && i < (int)GAMEPLAY_OPTIONS_ITEMS; i++)
 	{
-	case PHYSICS_OPT_RAGDOLL:
-		Cvar_SetValueQuick (&rt_ragdoll, CVAR_TO_BOOL (rt_ragdoll) ? 0.0f : 1.0f);
-		break;
-	case PHYSICS_OPT_NEW_GIBS:
-		Cvar_SetValueQuick (&rt_dismember, CVAR_TO_BOOL (rt_dismember) ? 0.0f : 1.0f);
-		break;
-	default:
-		break;
+		const int y = top + i * CHARACTER_SIZE;
+		M_PreviewRow (cbx, i + first_gameplay_option, y);
+		M_GameplayOptions_DrawRow (cbx, i + first_gameplay_option, y);
 	}
-}
 
-static void M_PhysicsOptions_Key (int k)
-{
-	switch (k)
-	{
-	case K_MOUSE2:
-	case K_ESCAPE:
-	case K_BBUTTON:
-		M_Menu_Options_f ();
-		break;
+	Draw_SetOpacity (1.0f - M_MenuPreviewFraction ());
+	if (GAMEPLAY_OPTIONS_ITEMS > GAMEPLAY_OPTIONS_PER_PAGE)
+		M_DrawScrollbar (
+			cbx, MENU_SCROLLBAR_X, MENU_TOP + CHARACTER_SIZE,
+			(float)(first_gameplay_option) / (GAMEPLAY_OPTIONS_ITEMS - GAMEPLAY_OPTIONS_PER_PAGE),
+			GAMEPLAY_OPTIONS_PER_PAGE - 2);
 
-	case K_MOUSE1:
-	case K_ENTER:
-	case K_KP_ENTER:
-	case K_ABUTTON:
-		m_entersound = true;
-		M_PhysicsOptions_Step (1);
-		return;
-
-	case K_LEFTARROW:
-		M_PhysicsOptions_Step (-1);
-		break;
-
-	case K_RIGHTARROW:
-		M_PhysicsOptions_Step (1);
-		break;
-
-	case K_UPARROW:
-		S_LocalSound ("misc/menu1.wav");
-		physics_options_cursor--;
-		if (physics_options_cursor < 0)
-			physics_options_cursor = PHYSICS_OPTIONS_ITEMS - 1;
-		break;
-
-	case K_DOWNARROW:
-		S_LocalSound ("misc/menu1.wav");
-		physics_options_cursor++;
-		if (physics_options_cursor >= PHYSICS_OPTIONS_ITEMS)
-			physics_options_cursor = 0;
-		break;
-
-	default:
-		break;
-	}
-}
-
-static void M_PhysicsOptions_Draw (cb_context_t *cbx)
-{
-	qpic_t	 *p;
-	const int top = MENU_TOP;
-
-	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
-	p = Draw_CachePic ("gfx/p_option.lmp");
-	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * PHYSICS_OPT_RAGDOLL, "Ragdoll");
-	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * PHYSICS_OPT_RAGDOLL, CVAR_TO_BOOL (rt_ragdoll));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * PHYSICS_OPT_NEW_GIBS, "New gibs system");
-	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * PHYSICS_OPT_NEW_GIBS, CVAR_TO_BOOL (rt_dismember));
-
-	M_Mouse_UpdateListCursor (&physics_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, PHYSICS_OPTIONS_ITEMS, 0);
-	Draw_Character (cbx, MENU_CURSOR_X, top + physics_options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
+	M_Mouse_UpdateListCursor (
+		&gameplay_options_cursor, MENU_CURSOR_X, MENU_MOUSE_RIGHT, top, CHARACTER_SIZE, GAMEPLAY_OPTIONS_PER_PAGE,
+		first_gameplay_option);
+	M_DrawOptionsCursor (cbx, top + (gameplay_options_cursor - first_gameplay_option) * CHARACTER_SIZE);
 }
 
 
 //=============================================================================
 /* QUALITY LADDERS */
-
-static const char *M_GetQualityName (const cvar_t *var)
-{
-	const int maximum = var == &rt_sky_clouds_quality ? QR_SKY_CLOUDS_MAX_QUALITY : 4;
-	switch (CLAMP (0, (int)var->value, maximum))
-	{
-	case 0:  return "low";
-	case 1:  return "medium";
-	case 3:  return "ultra";
-	case 4:  return "extreme";
-	default: return "high";
-	}
-}
-
-static void M_StepQuality (cvar_t *var, int dir)
-{
-	const int maximum = var == &rt_sky_clouds_quality ? QR_SKY_CLOUDS_MAX_QUALITY : 4;
-	Cvar_SetValueQuick (var, (float)CLAMP (0, (int)var->value + dir, maximum));
-}
 
 static const char *M_GetGiLevelName (void)
 {
@@ -2573,9 +2620,9 @@ static const char *M_GetGiLevelName (void)
 
 static void M_StepGiLevel (int dir)
 {
-	static const float levels[] = { 0.0f, 0.5f, 1.0f, 2.0f };
-	const int numlevels = (int)(sizeof (levels) / sizeof (levels[0]));
-	const float cur = CVAR_TO_FLOAT (rt_gi_level);
+	static const float levels[] = {0.0f, 0.5f, 1.0f, 2.0f};
+	const int          numlevels = (int)(sizeof (levels) / sizeof (levels[0]));
+	const float        cur = CVAR_TO_FLOAT (rt_gi_level);
 
 	int   idx = 2; // medium
 	float best = 1e9f;
@@ -2613,9 +2660,9 @@ static void M_StepReflDepth (int dir)
 	if (rt_reflrefr_depth.flags & CVAR_ROM)
 		return;
 
-	static const float depths[] = { 0.0f, 1.0f, 2.0f, 4.0f, 8.0f };
-	const int numdepths = (int)(sizeof (depths) / sizeof (depths[0]));
-	const float cur = CVAR_TO_FLOAT (rt_reflrefr_depth);
+	static const float depths[] = {0.0f, 1.0f, 2.0f, 4.0f, 8.0f};
+	const int          numdepths = (int)(sizeof (depths) / sizeof (depths[0]));
+	const float        cur = CVAR_TO_FLOAT (rt_reflrefr_depth);
 
 	int   idx = 2; // 2 bounces
 	float best = 1e9f;
@@ -2639,35 +2686,16 @@ static void M_StepReflDepth (int dir)
 //=============================================================================
 /* GRAPHICS OPTIONS MENU */
 
-static const char *M_GetSmokeTypeName (void)
-{
-	switch (R_SmokeGetMode ())
-	{
-	case 0:
-		return "classic";
-	case 1:
-		return "shader";
-	default:
-		return "volumetric";
-	}
-}
-
-static void M_StepSmokeMode (int dir)
-{
-	const int next = (R_SmokeGetMode () + 3 + (dir >= 0 ? 1 : -1)) % 3;
-	Cvar_SetValueQuick (&r_smoke, (float)next);
-}
-
 enum
 {
 	GRAPHICS_OPT_FILTER,
+	GRAPHICS_OPT_TEXFILTER,
 	GRAPHICS_OPT_MODELS,
-	GRAPHICS_OPT_PARTICLES,
+	GRAPHICS_OPT_REFLECT,
+	GRAPHICS_OPT_SKY_TYPE,
 	GRAPHICS_OPT_CLOUDS,
 	GRAPHICS_OPT_CLOUDS_QUALITY,
-	GRAPHICS_OPT_REFLECT,
-	GRAPHICS_OPT_SMOKE,
-	GRAPHICS_OPT_CURSOR,
+	GRAPHICS_OPT_GLASS_PARTICLES,
 	GRAPHICS_OPTIONS_ITEMS
 };
 
@@ -2683,8 +2711,6 @@ static void M_Menu_GraphicsOptions_f (void)
 
 static void M_GraphicsOptions_Adjust (int dir)
 {
-	int value;
-
 	if (dir)
 		S_LocalSound ("misc/menu3.wav");
 
@@ -2693,33 +2719,42 @@ static void M_GraphicsOptions_Adjust (int dir)
 	case GRAPHICS_OPT_FILTER:
 		Cvar_SetValue ("vid_filter", (Cvar_VariableValue ("vid_filter") == 0.0) ? 1.0f : 0.0f);
 		break;
+	case GRAPHICS_OPT_TEXFILTER:
+	{
+		const vid_texfilter_preset_t current = VID_TexFilter_PresetFromCvars (
+			CVAR_TO_INT32 (vid_trilinear),
+			CVAR_TO_INT32 (vid_anisotropic));
+		const vid_texfilter_preset_t next = VID_TexFilter_StepPreset ((int)current, dir);
+		int                          trilinear = 1;
+		int                          anisotropic = 16;
+
+		VID_TexFilter_PresetToCvars (next, &trilinear, &anisotropic);
+		Cvar_SetValueQuick (&vid_trilinear, (float)trilinear);
+		Cvar_SetValueQuick (&vid_anisotropic, (float)anisotropic);
+		break;
+	}
 	case GRAPHICS_OPT_MODELS:
 		Cvar_SetValueQuick (&r_enhancedmodels, (float)(((int)r_enhancedmodels.value + 2 + dir) % 2));
 		break;
-	case GRAPHICS_OPT_PARTICLES:
-		value = (int)r_particles.value;
-		if (dir > 0)
-			value = (value == 0) ? 2 : ((value == 2) ? 1 : 0);
-		else
-			value = (value == 0) ? 1 : ((value == 2) ? 0 : 2);
-		Cvar_SetValueQuick (&r_particles, (float)value);
+	case GRAPHICS_OPT_REFLECT:
+		M_StepReflDepth (dir);
+		break;
+	case GRAPHICS_OPT_SKY_TYPE:
+		Cvar_SetValueQuick (&rt_physical_sky, !CVAR_TO_BOOL (rt_physical_sky));
 		break;
 	case GRAPHICS_OPT_CLOUDS:
 		Cvar_SetValueQuick (&rt_sky_clouds, !CVAR_TO_BOOL (rt_sky_clouds));
 		break;
 	case GRAPHICS_OPT_CLOUDS_QUALITY:
-		M_StepQuality (&rt_sky_clouds_quality, dir);
+		Cvar_SetValueQuick (
+			&rt_sky_clouds_quality,
+			(float)MenuOpt_StepQuality (CVAR_TO_INT32 (rt_sky_clouds_quality), dir, QR_SKY_CLOUDS_MAX_QUALITY));
 		break;
-	case GRAPHICS_OPT_REFLECT:
-		M_StepReflDepth (dir);
-		break;
-	case GRAPHICS_OPT_SMOKE:
-		M_StepSmokeMode (dir);
-		break;
-	case GRAPHICS_OPT_CURSOR:
-		Cvar_SetValueQuick (&ui_cursor, !CVAR_TO_BOOL (ui_cursor));
+	case GRAPHICS_OPT_GLASS_PARTICLES:
+		Cvar_SetValueQuick (&rt_glass_particles, !CVAR_TO_BOOL (rt_glass_particles));
 		break;
 	}
+	M_BeginWorldPreview (graphics_options_cursor);
 }
 
 static void M_GraphicsOptions_Key (int k)
@@ -2766,42 +2801,59 @@ static void M_GraphicsOptions_Key (int k)
 
 static void M_GraphicsOptions_Draw (cb_context_t *cbx)
 {
-	qpic_t	 *p;
 	const int top = MENU_TOP;
 
-	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
-	p = Draw_CachePic ("gfx/p_option.lmp");
-	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
+	M_DrawOptionsHeader (cbx, "Graphics");
 
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_FILTER, "World textures");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_FILTER, (Cvar_VariableValue ("vid_filter") == 0.0) ? "smooth" : "classic");
+	for (int i = 0; i < GRAPHICS_OPTIONS_ITEMS; i++)
+	{
+		const int y = top + i * CHARACTER_SIZE;
+		M_PreviewRow (cbx, i, y);
+		switch (i)
+		{
+		case GRAPHICS_OPT_FILTER:
+			M_Print (cbx, MENU_LABEL_X, y, "World textures");
+			M_Print (cbx, MENU_VALUE_X, y, (Cvar_VariableValue ("vid_filter") == 0.0) ? "smooth" : "classic");
+			break;
+		case GRAPHICS_OPT_TEXFILTER:
+			M_Print (cbx, MENU_LABEL_X, y, "Texture filtering");
+			M_Print (
+				cbx, MENU_VALUE_X, y,
+				VID_TexFilter_PresetName (
+					VID_TexFilter_PresetFromCvars (CVAR_TO_INT32 (vid_trilinear), CVAR_TO_INT32 (vid_anisotropic))));
+			break;
+		case GRAPHICS_OPT_MODELS:
+			M_Print (cbx, MENU_LABEL_X, y, "Models");
+			M_Print (cbx, MENU_VALUE_X, y, (r_enhancedmodels.value == 0) ? "classic" : "enhanced");
+			break;
+		case GRAPHICS_OPT_REFLECT:
+			M_Print (cbx, MENU_LABEL_X, y, "Reflections");
+			M_Print (cbx, MENU_VALUE_X, y, M_GetReflDepthName ());
+			break;
+		case GRAPHICS_OPT_SKY_TYPE:
+			M_Print (cbx, MENU_LABEL_X, y, "Sky type");
+			M_Print (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_physical_sky) ? "procedural" : "classic");
+			break;
+		case GRAPHICS_OPT_CLOUDS:
+			M_Print (cbx, MENU_LABEL_X, y, "Volumetric clouds");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_sky_clouds));
+			break;
+		case GRAPHICS_OPT_CLOUDS_QUALITY:
+			M_Print (cbx, MENU_LABEL_X, y, "Clouds quality");
+			M_Print (
+				cbx, MENU_VALUE_X, y,
+				MenuOpt_QualityName (CVAR_TO_INT32 (rt_sky_clouds_quality), QR_SKY_CLOUDS_MAX_QUALITY));
+			break;
+		case GRAPHICS_OPT_GLASS_PARTICLES:
+			M_Print (cbx, MENU_LABEL_X, y, "Glass particles");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_glass_particles));
+			break;
+		}
+	}
 
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_MODELS, "Models");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_MODELS, (r_enhancedmodels.value == 0) ? "classic" : "enhanced");
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_PARTICLES, "Particles");
-	M_Print (
-		cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_PARTICLES,
-		((int)r_particles.value == 0) ? "none" : (((int)r_particles.value == 2) ? "classic" : "circle"));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_CLOUDS, "Volumetric clouds");
-	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_CLOUDS, CVAR_TO_BOOL (rt_sky_clouds));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_CLOUDS_QUALITY, "Clouds quality");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_CLOUDS_QUALITY,
-		M_GetQualityName (&rt_sky_clouds_quality));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_REFLECT, "Reflections");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_REFLECT, M_GetReflDepthName ());
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_SMOKE, "Smoke type");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_SMOKE, M_GetSmokeTypeName ());
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * GRAPHICS_OPT_CURSOR, "Mouse cursor");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * GRAPHICS_OPT_CURSOR, CVAR_TO_BOOL (ui_cursor) ? "default" : "axe");
-
-	M_Mouse_UpdateListCursor (&graphics_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, GRAPHICS_OPTIONS_ITEMS, 0);
-	Draw_Character (cbx, MENU_CURSOR_X, top + graphics_options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
+	Draw_SetOpacity (1.0f - M_MenuPreviewFraction ());
+	M_Mouse_UpdateListCursor (&graphics_options_cursor, MENU_CURSOR_X, MENU_MOUSE_RIGHT, top, CHARACTER_SIZE, GRAPHICS_OPTIONS_ITEMS, 0);
+	M_DrawOptionsCursor (cbx, top + graphics_options_cursor * CHARACTER_SIZE);
 }
 
 
@@ -2810,13 +2862,15 @@ static void M_GraphicsOptions_Draw (cb_context_t *cbx)
 
 enum
 {
-	LIGHTING_OPT_SYSTEM,
 	LIGHTING_OPT_FINAL_GATHER,
 	LIGHTING_OPT_FINAL_GATHER_QUALITY,
 	LIGHTING_OPT_GI,
-	LIGHTING_OPT_SUN_SIZE,
+	LIGHTING_OPT_LIGHT_SHAFTS,
+	LIGHTING_OPT_SHAFTS_QUALITY,
 	LIGHTING_OPT_GODRAYS,
 	LIGHTING_OPT_GODRAYS_QUALITY,
+	LIGHTING_OPT_GLASS_SHADOWS,
+	LIGHTING_OPT_PARTICLE_LIGHTING,
 	LIGHTING_OPTIONS_ITEMS
 };
 
@@ -2837,10 +2891,6 @@ static void M_LightingOptions_Adjust (int dir)
 
 	switch (lighting_options_cursor)
 	{
-	case LIGHTING_OPT_SYSTEM:
-		// the light system is a choice, not a checkbox: new (1) or old (0)
-		Cvar_SetValueQuick (&rt_truelight, CVAR_TO_FLOAT (rt_truelight) > 0.0f ? 0.0f : 1.0f);
-		break;
 	case LIGHTING_OPT_FINAL_GATHER:
 		Cvar_SetValueQuick (&rt_final_gather, CVAR_TO_BOOL (rt_final_gather) ? 0.0f : 1.0f);
 		break;
@@ -2852,16 +2902,30 @@ static void M_LightingOptions_Adjust (int dir)
 		if (RT_LegacyGiLevelActive (CVAR_TO_BOOL (rt_final_gather)))
 			M_StepGiLevel (dir);
 		break;
-	case LIGHTING_OPT_SUN_SIZE:
-		Cvar_SetValueQuick (&rt_sky_sun_size, CLAMP (0.0f, CVAR_TO_FLOAT (rt_sky_sun_size) + dir * 0.1f, 10.0f));
+	case LIGHTING_OPT_LIGHT_SHAFTS:
+		Cvar_SetValueQuick (&rt_light_shafts, !CVAR_TO_BOOL (rt_light_shafts));
+		break;
+	case LIGHTING_OPT_SHAFTS_QUALITY:
+		Cvar_SetValueQuick (
+			&rt_light_shafts_resolution,
+			(float)MenuOpt_StepQuality (CVAR_TO_INT32 (rt_light_shafts_resolution), dir, 2));
 		break;
 	case LIGHTING_OPT_GODRAYS:
 		Cvar_SetValueQuick (&rt_sky_godrays, !CVAR_TO_BOOL (rt_sky_godrays));
 		break;
 	case LIGHTING_OPT_GODRAYS_QUALITY:
-		M_StepQuality (&rt_sky_godrays_quality, dir);
+		Cvar_SetValueQuick (
+			&rt_sky_godrays_quality,
+			(float)MenuOpt_StepQuality (CVAR_TO_INT32 (rt_sky_godrays_quality), dir, 4));
+		break;
+	case LIGHTING_OPT_GLASS_SHADOWS:
+		Cvar_SetValueQuick (&rt_glass_shadows, !CVAR_TO_BOOL (rt_glass_shadows));
+		break;
+	case LIGHTING_OPT_PARTICLE_LIGHTING:
+		Cvar_SetValueQuick (&r_particle_lighting, !CVAR_TO_BOOL (r_particle_lighting));
 		break;
 	}
+	M_BeginWorldPreview (lighting_options_cursor);
 }
 
 static void M_LightingOptions_Key (int k)
@@ -2908,63 +2972,85 @@ static void M_LightingOptions_Key (int k)
 
 static void M_LightingOptions_Draw (cb_context_t *cbx)
 {
-	qpic_t	 *p;
 	const int top = MENU_TOP;
 
-	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
-	p = Draw_CachePic ("gfx/p_option.lmp");
-	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
+	M_DrawOptionsHeader (cbx, "Lighting");
 
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_SYSTEM, "Light system");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_SYSTEM,
-		CVAR_TO_FLOAT (rt_truelight) > 0.0f ? "new" : "old");
+	for (int i = 0; i < LIGHTING_OPTIONS_ITEMS; i++)
+	{
+		const int y = top + i * CHARACTER_SIZE;
+		M_PreviewRow (cbx, i, y);
+		switch (i)
+		{
+		case LIGHTING_OPT_FINAL_GATHER:
+			M_Print (cbx, MENU_LABEL_X, y, "Final gather GI");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_final_gather));
+			break;
+		case LIGHTING_OPT_FINAL_GATHER_QUALITY:
+			M_Print (cbx, MENU_LABEL_X, y, "Gather resolution");
+			M_Print (
+				cbx, MENU_VALUE_X, y,
+				CVAR_TO_INT32 (rt_final_gather_quality) >= RT_FINAL_GATHER_QUALITY_MAX ? "quarter" : "half");
+			break;
+		case LIGHTING_OPT_GI:
+			M_Print (cbx, MENU_LABEL_X, y, "Legacy indirect");
+			M_Print (
+				cbx, MENU_VALUE_X, y,
+				RT_LegacyGiLevelActive (CVAR_TO_BOOL (rt_final_gather)) ? M_GetGiLevelName () : "bypassed");
+			break;
+		case LIGHTING_OPT_LIGHT_SHAFTS:
+			M_Print (cbx, MENU_LABEL_X, y, "Light shafts");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_light_shafts));
+			break;
+		case LIGHTING_OPT_SHAFTS_QUALITY:
+			M_Print (cbx, MENU_LABEL_X, y, "Shafts quality");
+			M_Print (cbx, MENU_VALUE_X, y, MenuOpt_QualityName (CVAR_TO_INT32 (rt_light_shafts_resolution), 2));
+			break;
+		case LIGHTING_OPT_GODRAYS:
+			M_Print (cbx, MENU_LABEL_X, y, "God rays");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_sky_godrays));
+			break;
+		case LIGHTING_OPT_GODRAYS_QUALITY:
+			M_Print (cbx, MENU_LABEL_X, y, "God rays quality");
+			M_Print (cbx, MENU_VALUE_X, y, MenuOpt_QualityName (CVAR_TO_INT32 (rt_sky_godrays_quality), 4));
+			break;
+		case LIGHTING_OPT_GLASS_SHADOWS:
+			M_Print (cbx, MENU_LABEL_X, y, "Glass shadows");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_glass_shadows));
+			break;
+		case LIGHTING_OPT_PARTICLE_LIGHTING:
+			M_Print (cbx, MENU_LABEL_X, y, "Particle lighting");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (r_particle_lighting));
+			break;
+		}
+	}
 
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_FINAL_GATHER, "Final gather GI");
-	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_FINAL_GATHER, CVAR_TO_BOOL (rt_final_gather));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_FINAL_GATHER_QUALITY, "Gather resolution");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_FINAL_GATHER_QUALITY,
-		CVAR_TO_INT32 (rt_final_gather_quality) >= RT_FINAL_GATHER_QUALITY_MAX ? "quarter" : "half");
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_GI, "Legacy indirect");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_GI,
-		RT_LegacyGiLevelActive (CVAR_TO_BOOL (rt_final_gather)) ? M_GetGiLevelName () : "bypassed");
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_SUN_SIZE, "Sun disc size");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_SUN_SIZE,
-		va ("%.1fx", CVAR_TO_FLOAT (rt_sky_sun_size)));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_GODRAYS, "God rays");
-	M_DrawCheckbox (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_GODRAYS, CVAR_TO_BOOL (rt_sky_godrays));
-
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * LIGHTING_OPT_GODRAYS_QUALITY, "God rays quality");
-	M_Print (cbx, MENU_VALUE_X, top + CHARACTER_SIZE * LIGHTING_OPT_GODRAYS_QUALITY,
-		M_GetQualityName (&rt_sky_godrays_quality));
-
-	M_Mouse_UpdateListCursor (&lighting_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, LIGHTING_OPTIONS_ITEMS, 0);
-	Draw_Character (cbx, MENU_CURSOR_X, top + lighting_options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
+	Draw_SetOpacity (1.0f - M_MenuPreviewFraction ());
+	M_Mouse_UpdateListCursor (&lighting_options_cursor, MENU_CURSOR_X, MENU_MOUSE_RIGHT, top, CHARACTER_SIZE, LIGHTING_OPTIONS_ITEMS, 0);
+	M_DrawOptionsCursor (cbx, top + lighting_options_cursor * CHARACTER_SIZE);
 }
 
 
 enum
 {
-	EFFECTS_OPT_BLOOM,
-	EFFECTS_OPT_BLOOM_QUALITY,
-	EFFECTS_OPT_NEAR_DOF,
 	EFFECTS_OPT_TONEMAP_TYPE,
 	EFFECTS_OPT_TONEMAPPING,
 	EFFECTS_OPT_HDR_DISPLAY,
 	EFFECTS_OPT_EXPOSURE,
-	EFFECTS_OPT_DAMAGE,
-	EFFECTS_OPT_LIQUID,
+	EFFECTS_OPT_LOCAL_EXPOSURE,
+	EFFECTS_OPT_BLOOM,
+	EFFECTS_OPT_BLOOM_QUALITY,
+	EFFECTS_OPT_LENS_FLARE,
+	EFFECTS_OPT_NEAR_DOF,
+	EFFECTS_OPT_MOTION_BLUR,
+	EFFECTS_OPT_CHROMATIC_ABERRATION,
 	EFFECTS_OPT_SHARPEN,
 	EFFECTS_OPT_VIGNETTE,
 	EFFECTS_OPT_FILM_GRAIN,
-	EFFECTS_OPT_LOCAL_EXPOSURE,
-	EFFECTS_OPT_LENS_FLARE,
 	EFFECTS_OPT_DISTORTION,
-	EFFECTS_OPT_MOTION_BLUR,
-	EFFECTS_OPT_CHROMATIC_ABERRATION,
+	EFFECTS_OPT_WATERWARP,
+	EFFECTS_OPT_DAMAGE,
+	EFFECTS_OPT_LIQUID,
 	EFFECTS_OPT_WATER_DROPS,
 	EFFECTS_OPT_BLOOD_DROPS,
 	EFFECTS_OPT_ACID_DROPS,
@@ -2987,12 +3073,12 @@ static qboolean M_IsHdrDisplaySupported (void)
 	       hdr_status.hdrSupported != QR_FALSE;
 }
 
-static void M_EffectsOptions_DrawSlider (cb_context_t *cbx, int row, const cvar_t *var, const cvar_t *enable_var, float maximum)
+static void M_EffectsOptions_DrawSlider (cb_context_t *cbx, int y, const cvar_t *var, const cvar_t *enable_var, float maximum)
 {
 	const int   enabled = (enable_var == NULL) || CVAR_TO_BOOL (*enable_var);
 	const float fraction = qrGetEffectsSliderFraction (CVAR_TO_FLOAT (*var), maximum, enabled);
 
-	M_DrawSlider (cbx, MENU_SLIDER_X, MENU_TOP + CHARACTER_SIZE * row, fraction, va ("%.0f%%", fraction * 100.0f));
+	M_DrawSlider (cbx, MENU_SLIDER_X, y, fraction, va ("%.0f%%", fraction * 100.0f));
 }
 
 static void M_Menu_EffectsOptions_f (void)
@@ -3053,6 +3139,7 @@ static void M_EffectsOptions_ResetDefaults (void)
 	Cvar_SetValueQuick (&rt_lens_flare_anamorphic, 0.0f);
 	Cvar_SetValueQuick (&rt_lens_flare_quality, 0.0f);
 	Cvar_SetValueQuick (&rt_distortion, (float)d.distortion);
+	Cvar_SetValueQuick (&r_waterwarp, 1.0f);
 	Cvar_SetValueQuick (&rt_motionblur, (float)d.motionBlur);
 	Cvar_SetValueQuick (&rt_motionblur_intensity, d.motionBlurIntensity);
 	Cvar_SetValueQuick (&rt_chromatic_aberration, d.chromaticAberration);
@@ -3061,11 +3148,11 @@ static void M_EffectsOptions_ResetDefaults (void)
 	Cvar_SetValueQuick (&rt_waterdrops_duration, 4.5f);
 	Cvar_SetValueQuick (&rt_waterdrops_density, 1.0f);
 	Cvar_SetValueQuick (&rt_blooddrops, 1.0f);
-	Cvar_SetValueQuick (&rt_blooddrops_intensity, 1.0f);
+	Cvar_SetValueQuick (&rt_blooddrops_intensity, 2.0f);
 	Cvar_SetValueQuick (&rt_blooddrops_duration, 9.0f);
 	Cvar_SetValueQuick (&rt_blooddrops_density, 1.0f);
 	Cvar_SetValueQuick (&rt_aciddrops, 1.0f);
-	Cvar_SetValueQuick (&rt_aciddrops_intensity, 1.0f);
+	Cvar_SetValueQuick (&rt_aciddrops_intensity, 2.0f);
 	Cvar_SetValueQuick (&rt_aciddrops_duration, 4.5f);
 	Cvar_SetValueQuick (&rt_aciddrops_hit_duration, 1.2f);
 	Cvar_SetValueQuick (&rt_aciddrops_density, 1.0f);
@@ -3087,7 +3174,6 @@ static qboolean M_EffectsOptions_TryAdjustSlider (int opt, int dir, qboolean mou
 {
 	static const effects_slider_desc_t effects_slider_descs[] = {
 		{&rt_bloom_intensity, &rt_bloom, EFFECTS_OPT_BLOOM, 0.0f, QR_SLIDER_MAX_BLOOM_INTENSITY, 0.005f, 1.0f, false},
-		{&rt_bloom_quality, NULL, EFFECTS_OPT_BLOOM_QUALITY, 0.0f, 2.0f, 1.0f, 0.0f, false},
 		{&rt_dof_near, NULL, EFFECTS_OPT_NEAR_DOF, 0.0f, QR_SLIDER_MAX_DOF_NEAR, 0.01f, 0.0f, false},
 		{&rt_tonemap_power, NULL, EFFECTS_OPT_TONEMAPPING, 0.0f, QR_SLIDER_MAX_TONEMAP_POWER, 0.01f, 0.0f, false},
 		{&rt_exposure_bias, NULL, EFFECTS_OPT_EXPOSURE, -3.0f, 3.0f, 0.1f, 0.0f, true},
@@ -3113,7 +3199,7 @@ static qboolean M_EffectsOptions_TryAdjustSlider (int opt, int dir, qboolean mou
 			continue;
 		}
 		const float current = (desc->enable_cvar != NULL && !CVAR_TO_BOOL (*desc->enable_cvar)) ? 0.0f : CVAR_TO_FLOAT (*desc->cvar);
-		float f = M_GetSliderPos (desc->min_val, desc->max_val, current, false, mouse, clamped_mouse, dir, desc->step, 0);
+		float       f = M_GetSliderPos (desc->min_val, desc->max_val, current, false, mouse, clamped_mouse, dir, desc->step, 0);
 		if (desc->snap_tenths)
 		{
 			f = floorf (f * 10.0f + 0.5f) / 10.0f;
@@ -3132,7 +3218,9 @@ static qboolean M_EffectsOptions_IsDiscreteOpt (int opt)
 {
 	switch (opt)
 	{
+	case EFFECTS_OPT_BLOOM_QUALITY:
 	case EFFECTS_OPT_DISTORTION:
+	case EFFECTS_OPT_WATERWARP:
 	case EFFECTS_OPT_TONEMAP_TYPE:
 	case EFFECTS_OPT_HDR_DISPLAY:
 	case EFFECTS_OPT_RESET:
@@ -3144,25 +3232,26 @@ static qboolean M_EffectsOptions_IsDiscreteOpt (int opt)
 
 static void M_EffectsOptions_AdjustDiscrete (int opt, int dir, qboolean hdr_supported)
 {
+	if (!dir)
+		return;
+
 	switch (opt)
 	{
+	case EFFECTS_OPT_BLOOM_QUALITY:
+		Cvar_SetValueQuick (&rt_bloom_quality, (float)MenuOpt_StepQuality (CVAR_TO_INT32 (rt_bloom_quality), dir, 2));
+		break;
 	case EFFECTS_OPT_TONEMAP_TYPE:
-		if (dir != 0)
-		{
-			Cvar_SetValueQuick (&rt_tonemap,
-				(float)qrStepTonemapMenuValue (CVAR_TO_INT32 (rt_tonemap), dir));
-		}
+		Cvar_SetValueQuick (&rt_tonemap, (float)qrStepTonemapMenuValue (CVAR_TO_INT32 (rt_tonemap), dir));
 		break;
 	case EFFECTS_OPT_HDR_DISPLAY:
-		if (dir != 0 && hdr_supported)
-		{
-			Cvar_SetValueQuick (&rt_hdr_mode,
-				(float)qrToggleHdrDisplayMenuMode (hdr_supported, CVAR_TO_INT32 (rt_hdr_mode)));
-		}
+		if (hdr_supported)
+			Cvar_SetValueQuick (&rt_hdr_mode, (float)qrToggleHdrDisplayMenuMode (hdr_supported, CVAR_TO_INT32 (rt_hdr_mode)));
 		break;
 	case EFFECTS_OPT_DISTORTION:
-		if (dir != 0)
-			Cvar_SetValueQuick (&rt_distortion, !CVAR_TO_BOOL (rt_distortion));
+		Cvar_SetValueQuick (&rt_distortion, !CVAR_TO_BOOL (rt_distortion));
+		break;
+	case EFFECTS_OPT_WATERWARP:
+		Cvar_SetValueQuick (&r_waterwarp, (float)MenuOpt_StepWaterWarp (CVAR_TO_INT32 (r_waterwarp), dir));
 		break;
 	case EFFECTS_OPT_RESET:
 		M_EffectsOptions_ResetDefaults ();
@@ -3174,23 +3263,36 @@ static void M_EffectsOptions_AdjustDiscrete (int opt, int dir, qboolean hdr_supp
 
 static void M_EffectsOptions_AdjustSliders (int dir, qboolean mouse)
 {
-	float clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
+	if (scrollbar_grab)
+		return;
+
+	const qboolean is_discrete = M_EffectsOptions_IsDiscreteOpt (effects_options_cursor);
+	const qboolean hdr_supported = M_IsHdrDisplaySupported ();
+	float          clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
 
 	if (fabsf (clamped_mouse - (float)m_mouse_x) > 12.0f)
 		mouse = false;
 
-	const qboolean hdr_supported = M_IsHdrDisplaySupported ();
+	if (mouse && !is_discrete)
+		slider_grab = true;
+	else
+		mouse = false;
+
+	if (is_discrete && !dir)
+		return;
 
 	if (dir && !(effects_options_cursor == EFFECTS_OPT_HDR_DISPLAY && !hdr_supported))
 		S_LocalSound ("misc/menu3.wav");
 
-	if (mouse && !M_EffectsOptions_IsDiscreteOpt (effects_options_cursor))
-		slider_grab = true;
+	if (!M_EffectsOptions_TryAdjustSlider (effects_options_cursor, dir, mouse, clamped_mouse))
+		M_EffectsOptions_AdjustDiscrete (effects_options_cursor, dir, hdr_supported);
 
-	if (M_EffectsOptions_TryAdjustSlider (effects_options_cursor, dir, mouse, clamped_mouse))
-		return;
-
-	M_EffectsOptions_AdjustDiscrete (effects_options_cursor, dir, hdr_supported);
+	if (effects_options_cursor == EFFECTS_OPT_RESET || (effects_options_cursor == EFFECTS_OPT_HDR_DISPLAY && !hdr_supported))
+		M_ClearPreview ();
+	else if (effects_options_cursor == EFFECTS_OPT_WATERWARP)
+		M_BeginPreview (EFFECTS_OPT_WATERWARP, PREVIEW_UNDERWATER);
+	else
+		M_BeginWorldPreview (effects_options_cursor);
 }
 
 static void M_EffectsOptions_Key (int k)
@@ -3224,7 +3326,7 @@ static void M_EffectsOptions_Key (int k)
 	}
 }
 
-static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int row, int opt, int y)
+static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int opt, int y)
 {
 	static const struct
 	{
@@ -3257,7 +3359,7 @@ static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int row, int opt, int y
 		{
 			M_Print (cbx, MENU_LABEL_X, y, kEffectsSliderRows[i].label);
 			M_EffectsOptions_DrawSlider (
-				cbx, row, kEffectsSliderRows[i].cvar, kEffectsSliderRows[i].enable_cvar, kEffectsSliderRows[i].max_val);
+				cbx, y, kEffectsSliderRows[i].cvar, kEffectsSliderRows[i].enable_cvar, kEffectsSliderRows[i].max_val);
 			return;
 		}
 	}
@@ -3266,8 +3368,7 @@ static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int row, int opt, int y
 	{
 	case EFFECTS_OPT_BLOOM_QUALITY:
 		M_Print (cbx, MENU_LABEL_X, y, "Bloom quality");
-		M_DrawSlider (cbx, MENU_SLIDER_X, y,
-			CLAMP (0.0f, CVAR_TO_FLOAT (rt_bloom_quality) / 2.0f, 1.0f), M_GetQualityName (&rt_bloom_quality));
+		M_Print (cbx, MENU_VALUE_X, y, MenuOpt_QualityName (CVAR_TO_INT32 (rt_bloom_quality), 2));
 		break;
 	case EFFECTS_OPT_TONEMAP_TYPE:
 		M_Print (cbx, MENU_LABEL_X, y, "Tonemap type");
@@ -3279,16 +3380,20 @@ static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int row, int opt, int y
 		break;
 	case EFFECTS_OPT_EXPOSURE:
 		M_Print (cbx, MENU_LABEL_X, y, "Exposure bias");
-		M_DrawSlider (cbx, MENU_SLIDER_X, y,
-			(CLAMP (-3.0f, CVAR_TO_FLOAT (rt_exposure_bias), 3.0f) + 3.0f) / 6.0f,
+		M_DrawSlider (
+			cbx, MENU_SLIDER_X, y, MenuOpt_SliderFraction (CVAR_TO_FLOAT (rt_exposure_bias), -3.0f, 3.0f),
 			va ("%+.1f EV", CVAR_TO_FLOAT (rt_exposure_bias)));
 		break;
 	case EFFECTS_OPT_DISTORTION:
 		M_Print (cbx, MENU_LABEL_X, y, "Distortion");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_distortion));
 		break;
+	case EFFECTS_OPT_WATERWARP:
+		M_Print (cbx, MENU_LABEL_X, y, "Underwater warp");
+		M_Print (cbx, MENU_VALUE_X, y, MenuOpt_WaterWarpName (CVAR_TO_INT32 (r_waterwarp)));
+		break;
 	case EFFECTS_OPT_RESET:
-		M_Print (cbx, MENU_LABEL_X, y, "Reset effects defaults");
+		M_Print (cbx, MENU_LABEL_X, y, "Reset to defaults");
 		break;
 	default:
 		break;
@@ -3297,18 +3402,18 @@ static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int row, int opt, int y
 
 static void M_EffectsOptions_Draw (cb_context_t *cbx)
 {
-	qpic_t	 *p;
 	const int top = MENU_TOP;
 
-	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
-	p = Draw_CachePic ("gfx/p_option.lmp");
-	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
+	M_DrawOptionsHeader (cbx, "Effects");
 
 	for (int i = 0; i < EFFECTS_OPTIONS_PER_PAGE && i < (int)EFFECTS_OPTIONS_ITEMS; i++)
 	{
-		M_EffectsOptions_DrawRow (cbx, i, i + first_effects_option, top + i * CHARACTER_SIZE);
+		const int y = top + i * CHARACTER_SIZE;
+		M_PreviewRow (cbx, i + first_effects_option, y);
+		M_EffectsOptions_DrawRow (cbx, i + first_effects_option, y);
 	}
 
+	Draw_SetOpacity (1.0f - M_MenuPreviewFraction ());
 	if (EFFECTS_OPTIONS_ITEMS > EFFECTS_OPTIONS_PER_PAGE)
 		M_DrawScrollbar (
 			cbx, MENU_SCROLLBAR_X, MENU_TOP + CHARACTER_SIZE,
@@ -3316,35 +3421,215 @@ static void M_EffectsOptions_Draw (cb_context_t *cbx)
 			EFFECTS_OPTIONS_PER_PAGE - 2);
 
 	M_Mouse_UpdateListCursor (
-		&effects_options_cursor, MENU_CURSOR_X, 320, top, CHARACTER_SIZE, EFFECTS_OPTIONS_PER_PAGE, first_effects_option);
-	Draw_Character (
-		cbx, MENU_CURSOR_X, top + (effects_options_cursor - first_effects_option) * CHARACTER_SIZE,
-		12 + ((int)(realtime * 4) & 1));
+		&effects_options_cursor, MENU_CURSOR_X, MENU_MOUSE_RIGHT, top, CHARACTER_SIZE, EFFECTS_OPTIONS_PER_PAGE,
+		first_effects_option);
+	M_DrawOptionsCursor (cbx, top + (effects_options_cursor - first_effects_option) * CHARACTER_SIZE);
+}
+
+
+//=============================================================================
+/* DEBUG OPTIONS MENU */
+
+enum
+{
+	DEBUG_OPT_DENOISER,
+	DEBUG_OPT_TEXTURES,
+	DEBUG_OPT_MATERIALS_ONLY,
+	DEBUG_OPT_LIGHT_SYSTEM,
+	DEBUG_OPTIONS_ITEMS
+};
+
+static int debug_options_cursor = 0;
+
+static void M_Menu_DebugOptions_f (void)
+{
+	if (!CVAR_TO_BOOL (qr_devmode))
+	{
+		M_Menu_Options_f ();
+		return;
+	}
+	M_MenuChanged ();
+	IN_DeactivateForMenu ();
+	key_dest = key_menu;
+	m_state = m_debug;
+}
+
+static void M_DebugOptions_Adjust (int dir)
+{
+	if (dir)
+		S_LocalSound ("misc/menu3.wav");
+
+	switch (debug_options_cursor)
+	{
+	case DEBUG_OPT_DENOISER:
+		Cvar_SetValueQuick (&rt_denoiser, !CVAR_TO_BOOL (rt_denoiser));
+		break;
+	case DEBUG_OPT_TEXTURES:
+		Cvar_SetValueQuick (&rt_no_textures, !CVAR_TO_BOOL (rt_no_textures));
+		break;
+	case DEBUG_OPT_MATERIALS_ONLY:
+		Cvar_SetValueQuick (&rt_materials_only, !CVAR_TO_BOOL (rt_materials_only));
+		break;
+	case DEBUG_OPT_LIGHT_SYSTEM:
+		Cvar_SetValueQuick (&rt_truelight, CVAR_TO_FLOAT (rt_truelight) > 0.0f ? 0.0f : 1.0f);
+		break;
+	}
+	M_BeginWorldPreview (debug_options_cursor);
+}
+
+static void M_DebugOptions_Key (int k)
+{
+	switch (k)
+	{
+	case K_MOUSE2:
+	case K_ESCAPE:
+	case K_BBUTTON:
+		M_Menu_Options_f ();
+		break;
+
+	case K_MOUSE1:
+	case K_ENTER:
+	case K_KP_ENTER:
+	case K_ABUTTON:
+		m_entersound = true;
+		M_DebugOptions_Adjust (1);
+		return;
+
+	case K_UPARROW:
+		S_LocalSound ("misc/menu1.wav");
+		debug_options_cursor--;
+		if (debug_options_cursor < 0)
+			debug_options_cursor = DEBUG_OPTIONS_ITEMS - 1;
+		break;
+
+	case K_DOWNARROW:
+		S_LocalSound ("misc/menu1.wav");
+		debug_options_cursor++;
+		if (debug_options_cursor >= DEBUG_OPTIONS_ITEMS)
+			debug_options_cursor = 0;
+		break;
+
+	case K_LEFTARROW:
+		M_DebugOptions_Adjust (-1);
+		break;
+
+	case K_RIGHTARROW:
+		M_DebugOptions_Adjust (1);
+		break;
+	}
+}
+
+static void M_DebugOptions_Draw (cb_context_t *cbx)
+{
+	const int top = MENU_TOP;
+
+	M_DrawOptionsHeader (cbx, "Debug");
+
+	for (int i = 0; i < DEBUG_OPTIONS_ITEMS; i++)
+	{
+		const int y = top + i * CHARACTER_SIZE;
+		M_PreviewRow (cbx, i, y);
+		switch (i)
+		{
+		case DEBUG_OPT_DENOISER:
+			M_Print (cbx, MENU_LABEL_X, y, "Denoiser");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_denoiser));
+			break;
+		case DEBUG_OPT_TEXTURES:
+			M_Print (cbx, MENU_LABEL_X, y, "Textures");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, !CVAR_TO_BOOL (rt_no_textures));
+			break;
+		case DEBUG_OPT_MATERIALS_ONLY:
+			M_Print (cbx, MENU_LABEL_X, y, "Materials only");
+			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_materials_only));
+			break;
+		case DEBUG_OPT_LIGHT_SYSTEM:
+			M_Print (cbx, MENU_LABEL_X, y, "Light system");
+			M_Print (cbx, MENU_VALUE_X, y, CVAR_TO_FLOAT (rt_truelight) > 0.0f ? "new" : "old");
+			break;
+		}
+	}
+
+	Draw_SetOpacity (1.0f - M_MenuPreviewFraction ());
+	M_Mouse_UpdateListCursor (&debug_options_cursor, MENU_CURSOR_X, MENU_MOUSE_RIGHT, top, CHARACTER_SIZE, DEBUG_OPTIONS_ITEMS, 0);
+	M_DrawOptionsCursor (cbx, top + debug_options_cursor * CHARACTER_SIZE);
 }
 
 
 //=============================================================================
 /* OPTIONS MENU */
 
-
 enum
 {
-	OPT_GAME = 0,
-	OPT_CONTROLS,
-	OPT_VIDEO,
-	OPT_GRAPHICS,
-	OPT_EFFECTS,
-	OPT_GAMEPLAY,
-	OPT_PHYSICS,
-	OPT_LIGHTING,
-	OPT_SOUND,
-	OPT_BENCHMARK,
-	OPT_PADDING,
-	OPT_DEFAULTS,
-	OPTIONS_ITEMS
+	OPT_ACTION_GAME = 0,
+	OPT_ACTION_CONTROLS,
+	OPT_ACTION_VIDEO,
+	OPT_ACTION_GRAPHICS,
+	OPT_ACTION_LIGHTING,
+	OPT_ACTION_EFFECTS,
+	OPT_ACTION_GAMEPLAY,
+	OPT_ACTION_SOUND,
+	OPT_ACTION_BENCHMARK,
+	OPT_ACTION_DEBUG,
+	OPT_ACTION_DEFAULTS,
+	MAX_OPTIONS_ROWS = 16
 };
 
+typedef struct
+{
+	int         action;
+	const char *label;
+	int         y;
+} options_row_t;
+
 static int options_cursor;
+
+static int M_Options_BuildList (options_row_t *rows, int max_rows)
+{
+	static const struct
+	{
+		int         action;
+		const char *label;
+	} kBaseRows[] = {
+		{OPT_ACTION_GAME, "Game"},
+		{OPT_ACTION_CONTROLS, "Key Bindings"},
+		{OPT_ACTION_VIDEO, "Video"},
+		{OPT_ACTION_GRAPHICS, "Graphics"},
+		{OPT_ACTION_LIGHTING, "Lighting"},
+		{OPT_ACTION_EFFECTS, "Effects"},
+		{OPT_ACTION_GAMEPLAY, "Gameplay"},
+		{OPT_ACTION_SOUND, "Sound"},
+		{OPT_ACTION_BENCHMARK, "Benchmark"},
+	};
+	int count = 0;
+	int y = MENU_TOP;
+
+	for (size_t i = 0; i < countof (kBaseRows) && count < max_rows; i++)
+	{
+		rows[count].action = kBaseRows[i].action;
+		rows[count].label = kBaseRows[i].label;
+		rows[count].y = y;
+		count++;
+		y += CHARACTER_SIZE;
+	}
+	if (CVAR_TO_BOOL (qr_devmode) && count < max_rows)
+	{
+		rows[count].action = OPT_ACTION_DEBUG;
+		rows[count].label = "Debug";
+		rows[count].y = y;
+		count++;
+		y += CHARACTER_SIZE;
+	}
+	y += CHARACTER_SIZE;
+	if (count < max_rows)
+	{
+		rows[count].action = OPT_ACTION_DEFAULTS;
+		rows[count].label = "Reset config";
+		rows[count].y = y;
+		count++;
+	}
+	return count;
+}
 
 void M_Menu_Options_f (void)
 {
@@ -3356,45 +3641,42 @@ void M_Menu_Options_f (void)
 
 static void M_Options_Draw (cb_context_t *cbx)
 {
-	qpic_t	 *p;
-	const int top = 40;
+	options_row_t rows[MAX_OPTIONS_ROWS];
+	const int     count = M_Options_BuildList (rows, MAX_OPTIONS_ROWS);
 
-	M_DrawTransPic (cbx, 16, 4, Draw_CachePic ("gfx/qplaque.lmp"));
-	p = Draw_CachePic ("gfx/p_option.lmp");
-	M_DrawPic (cbx, (320 - p->width) / 2, 4, p);
+	if (options_cursor >= count)
+		options_cursor = count - 1;
+	if (options_cursor < 0)
+		options_cursor = 0;
 
-	// Draw the items in the order of the enum defined above:
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_GAME, "Game");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_CONTROLS, "Key Bindings");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_VIDEO, "Video");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_GRAPHICS, "Graphics");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_EFFECTS, "Effects");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_GAMEPLAY, "Gameplay");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_PHYSICS, "Physics");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_LIGHTING, "Lighting");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_SOUND, "Sound");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_BENCHMARK, "Benchmark");
-	M_Print (cbx, MENU_LABEL_X, top + CHARACTER_SIZE * OPT_DEFAULTS, "Reset config");
+	M_DrawOptionsHeader (cbx, NULL);
 
-	// cursor
-	M_Mouse_UpdateListCursor (&options_cursor, MENU_LABEL_X, 320, top, CHARACTER_SIZE, OPT_PADDING, 0);
-	M_Mouse_UpdateCursor (&options_cursor, MENU_LABEL_X, 320, top + OPT_DEFAULTS * CHARACTER_SIZE, CHARACTER_SIZE, OPT_DEFAULTS);
-	if (options_cursor == OPT_PADDING)
-		options_cursor = OPT_SOUND;
-	Draw_Character (cbx, MENU_CURSOR_X, top + options_cursor * CHARACTER_SIZE, 12 + ((int)(realtime * 4) & 1));
+	for (int i = 0; i < count; i++)
+	{
+		M_Print (cbx, MENU_LABEL_X, rows[i].y, rows[i].label);
+		M_Mouse_UpdateCursor (&options_cursor, MENU_CURSOR_X, MENU_MOUSE_RIGHT, rows[i].y, CHARACTER_SIZE, i);
+	}
+
+	M_DrawOptionsCursor (cbx, rows[options_cursor].y);
 }
 
 static void M_Options_ActivateSelected (void)
 {
-	switch (options_cursor)
+	options_row_t rows[MAX_OPTIONS_ROWS];
+	const int     count = M_Options_BuildList (rows, MAX_OPTIONS_ROWS);
+
+	if (options_cursor < 0 || options_cursor >= count)
+		return;
+
+	switch (rows[options_cursor].action)
 	{
-	case OPT_GAME:
+	case OPT_ACTION_GAME:
 		M_Menu_GameOptions_f ();
 		break;
-	case OPT_CONTROLS:
+	case OPT_ACTION_CONTROLS:
 		M_Menu_Keys_f ();
 		break;
-	case OPT_DEFAULTS:
+	case OPT_ACTION_DEFAULTS:
 		if (SCR_ModalMessage (
 				"This will reset all controls\n"
 				"and stored cvars. Continue? (y/n)\n",
@@ -3404,29 +3686,29 @@ static void M_Options_ActivateSelected (void)
 			Cbuf_AddText ("exec default.cfg\n");
 		}
 		break;
-	case OPT_VIDEO:
+	case OPT_ACTION_VIDEO:
 		M_Menu_Video_f ();
 		break;
-	case OPT_GRAPHICS:
+	case OPT_ACTION_GRAPHICS:
 		M_Menu_GraphicsOptions_f ();
 		break;
-	case OPT_EFFECTS:
-		M_Menu_EffectsOptions_f ();
-		break;
-	case OPT_GAMEPLAY:
-		M_Menu_GameplayOptions_f ();
-		break;
-	case OPT_PHYSICS:
-		M_Menu_PhysicsOptions_f ();
-		break;
-	case OPT_LIGHTING:
+	case OPT_ACTION_LIGHTING:
 		M_Menu_LightingOptions_f ();
 		break;
-	case OPT_BENCHMARK:
+	case OPT_ACTION_EFFECTS:
+		M_Menu_EffectsOptions_f ();
+		break;
+	case OPT_ACTION_GAMEPLAY:
+		M_Menu_GameplayOptions_f ();
+		break;
+	case OPT_ACTION_SOUND:
+		M_Menu_SoundOptions_f ();
+		break;
+	case OPT_ACTION_BENCHMARK:
 		M_Menu_Benchmark_f ();
 		break;
-	case OPT_SOUND:
-		M_Menu_SoundOptions_f ();
+	case OPT_ACTION_DEBUG:
+		M_Menu_DebugOptions_f ();
 		break;
 	default:
 		break;
@@ -3435,6 +3717,9 @@ static void M_Options_ActivateSelected (void)
 
 void M_Options_Key (int k)
 {
+	options_row_t rows[MAX_OPTIONS_ROWS];
+	const int     count = M_Options_BuildList (rows, MAX_OPTIONS_ROWS);
+
 	switch (k)
 	{
 	case K_MOUSE2:
@@ -3455,18 +3740,14 @@ void M_Options_Key (int k)
 	case K_UPARROW:
 		S_LocalSound ("misc/menu1.wav");
 		--options_cursor;
-		if (options_cursor == OPT_PADDING)
-			--options_cursor;
 		if (options_cursor < 0)
-			options_cursor = OPTIONS_ITEMS - 1;
+			options_cursor = count - 1;
 		break;
 
 	case K_DOWNARROW:
 		S_LocalSound ("misc/menu1.wav");
 		++options_cursor;
-		if (options_cursor == OPT_PADDING)
-			++options_cursor;
-		if (options_cursor >= OPTIONS_ITEMS)
+		if (options_cursor >= count)
 			options_cursor = 0;
 		break;
 	}
@@ -5871,7 +6152,8 @@ void M_Init (void)
 	Cmd_AddCommand ("menu_options", M_Menu_Options_f);
 	Cmd_AddCommand ("menu_effects", M_Menu_EffectsOptions_f);
 	Cmd_AddCommand ("menu_gameplay", M_Menu_GameplayOptions_f);
-	Cmd_AddCommand ("menu_physics", M_Menu_PhysicsOptions_f);
+	Cmd_AddCommand ("menu_physics", M_Menu_GameplayOptions_f);
+	Cmd_AddCommand ("menu_debug", M_Menu_DebugOptions_f);
 	Cmd_AddCommand ("menu_keys", M_Menu_Keys_f);
 	Cmd_AddCommand ("menu_video", M_Menu_Video_f);
 	Cmd_AddCommand ("help", M_Menu_Help_f);
@@ -5880,6 +6162,7 @@ void M_Init (void)
 
 	Cvar_RegisterVariable (&ui_mouse);
 	Cvar_RegisterVariable (&ui_live_preview);
+	Cvar_RegisterVariable (&qr_devmode);
 }
 
 void M_NewGame (void)
@@ -5889,10 +6172,26 @@ void M_NewGame (void)
 		m_state = m_main;
 }
 
+static int M_CurrentPreviewRow (void)
+{
+	switch (m_state)
+	{
+	case m_game:     return game_options_cursor;
+	case m_sound:    return sound_options_cursor;
+	case m_gameplay: return gameplay_options_cursor;
+	case m_graphics: return graphics_options_cursor;
+	case m_lighting: return lighting_options_cursor;
+	case m_effects:  return effects_options_cursor;
+	case m_debug:    return debug_options_cursor;
+	case m_video:    return M_Video_GetCursor ();
+	default:         return -1;
+	}
+}
+
 static void M_UpdatePreview (void)
 {
 	float dt = q_min (host_rawframetime, 1.0 / 30.0);
-	int	  row = m_state == m_sound ? sound_options_cursor : game_options_cursor;
+	int	  row = M_CurrentPreviewRow ();
 
 	if (!ui_live_preview.value || key_dest != key_menu || m_state != menu_preview.menu || cls.state != ca_connected || cls.signon != SIGNONS)
 	{
@@ -6208,14 +6507,15 @@ void M_UpdateMouse (void)
 	}
 	else if (slider_grab)
 	{
-		const bool game_option_has_sliders = ((game_options_cursor >= GAME_OPT_SCALE) && (game_options_cursor <= GAME_OPT_VIEWROLL)) ||
-											 (game_options_cursor == GAME_OPT_CROSSHAIR_SIZE) || (game_options_cursor == GAME_OPT_CROSSHAIR_OPACITY);
-
-		if (keydown[K_MOUSE1] && (m_state == m_game) && game_option_has_sliders)
+		if (keydown[K_MOUSE1] && (m_state == m_game) && M_GameOptions_IsSlider (game_options_cursor))
 			M_GameOptions_AdjustSliders (0, true);
-		else if (keydown[K_MOUSE1] && (m_state == m_sound) && (sound_options_cursor >= SOUND_OPT_SNDVOL) && (sound_options_cursor <= SOUND_OPT_MUSICVOL))
+		else if (
+			keydown[K_MOUSE1] && (m_state == m_sound) &&
+			(sound_options_cursor == SOUND_OPT_SNDVOL || sound_options_cursor == SOUND_OPT_MUSICVOL))
 			M_SoundOptions_AdjustSliders (0, true);
-		else if (keydown[K_MOUSE1] && (m_state == m_effects) && (effects_options_cursor != EFFECTS_OPT_RESET))
+		else if (keydown[K_MOUSE1] && (m_state == m_gameplay) && M_GameplayOptions_IsSlider (gameplay_options_cursor))
+			M_GameplayOptions_AdjustSliders (0, true);
+		else if (keydown[K_MOUSE1] && (m_state == m_effects) && !M_EffectsOptions_IsDiscreteOpt (effects_options_cursor))
 			M_EffectsOptions_AdjustSliders (0, true);
 		else
 			slider_grab = false;
@@ -6252,11 +6552,11 @@ static qboolean M_Draw_OptionsState (cb_context_t *cbx)
 	case m_gameplay:
 		M_GameplayOptions_Draw (cbx);
 		return true;
-	case m_physics:
-		M_PhysicsOptions_Draw (cbx);
-		return true;
 	case m_lighting:
 		M_LightingOptions_Draw (cbx);
+		return true;
+	case m_debug:
+		M_DebugOptions_Draw (cbx);
 		return true;
 	case m_sound:
 		M_SoundOptions_Draw (cbx);
@@ -6436,11 +6736,11 @@ static qboolean M_Keydown_OptionsState (int key)
 	case m_gameplay:
 		M_GameplayOptions_Key (key);
 		return true;
-	case m_physics:
-		M_PhysicsOptions_Key (key);
-		return true;
 	case m_lighting:
 		M_LightingOptions_Key (key);
+		return true;
+	case m_debug:
+		M_DebugOptions_Key (key);
 		return true;
 	case m_sound:
 		M_SoundOptions_Key (key);

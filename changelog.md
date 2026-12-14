@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.82.0
+
+### Changed & Fixed
+- **In-game settings menu reorganization & Live Preview** — audited all non-keybind Options menus: unlocked reflection/refraction bounce depth (`rt_reflrefr_depth`), revived `Live Preview` transparency fading while adjusting sliders, merged **Physics** into **Gameplay** (with scrollbar and `menu_physics` alias), moved diagnostic overlays into a developer-gated **Debug** menu, aligned `Blood drops` and `Acid drops` defaults to `100%` (`2.0`) alongside `Water drops`, synchronized `Misc/default.cfg`, and added unit tests (`menu_options_tests`).
+- **Spatial audio defaults, mix balance, & sound-mutex deadlock fixes** — enabled **Spatial sound** (`neutral` HRTF) and **Room acoustics** (`normal` EFX) by default, reduced explosion and weapon/ammo pickup gain by 25% (`0.75x`) across dry and room-reverb paths in OpenAL Soft, fixed slider-drag trapping on discrete Sound rows, and fixed sound-mutex re-entrancy deadlocks during audio backend restarts and mod level loads (`S_LoadSound` / `S_RestartBackend`).
+
 ## v0.81.0
 
 ### Fixed & Changed

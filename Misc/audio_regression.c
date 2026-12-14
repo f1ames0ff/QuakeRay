@@ -174,6 +174,9 @@ static byte *COM_LoadFile (const char *name, void *unused)
 }
 
 #include "../Quake/q_sound.h"
+void S_LockSoundMutex (void) {}
+void S_UnlockSoundMutex (void) {}
+qboolean S_IsMutexHeld (void) { return false; }
 #include "../Quake/snd_mem.c"
 #include "../Quake/snd_openal.c"
 
@@ -1721,6 +1724,193 @@ static void TestEfxExplosionVsMonsterDistance (void)
 	        exp_dry, mon_dry, exp_tail, mon_tail, exp_bass_ret, norm_bass_ret);
 }
 
+static void TestSpatialMixBalanceScales (void)
+{
+	const int     saved_viewentity = cl.viewentity;
+	const float   saved_sfxvolume = sfxvolume.value;
+	const float   saved_efx = s_efx.value;
+	const float   saved_hrtf = s_openal_hrtf.value;
+	const char   *saved_profile = s_openal_hrtf_profile.string;
+	const int     saved_paintedtime = paintedtime;
+	const float   ref_gain = (255.0f / 510.0f) * 0.7f;
+	sfx_t         sfx_exp = {0};
+	sfx_t         sfx_pkup = {0};
+	sfx_t         sfx_ammo = {0};
+	sfx_t         sfx_health = {0};
+	sfx_t         sfx_shot = {0};
+	channel_t     zero_ch = {0};
+	channel_t    *ch;
+	ALfloat       pkup_gain = 0.0f;
+	ALfloat       ammo_gain = 0.0f;
+	ALfloat       health_gain = 0.0f;
+	ALfloat       exp_gain = 0.0f;
+	float         unscaled_exp_gain;
+	int           slot_pkup, slot_ammo, slot_health, slot_exp;
+	int           i;
+	qboolean      ok;
+
+	assert (fabsf (SNDAC_MixGainScale ("weapons/r_exp3.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("shambler/sboom.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("ambience/thunder1.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("ad/explode1.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("weapons/pkup.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("weapons/lock4.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("sound/weapons/pkup.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("sound/weapons/lock4.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("items/ammo_shells.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("items/pack.wav") - 0.75f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("items/backpack.wav") - 0.75f) < 1e-5f);
+
+	assert (fabsf (SNDAC_MixGainScale ("ogre/ogwake.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("weapons/sgun1.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("weapons/shotgn2.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("weapons/ric1.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("items/health1.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("items/armor1.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("items/r_item1.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("items/damage.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("misc/menu1.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("nav_editor/add_node.wav") - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale (NULL) - 1.0f) < 1e-5f);
+	assert (fabsf (SNDAC_MixGainScale ("") - 1.0f) < 1e-5f);
+
+	cl.viewentity = 1;
+	sfxvolume.value = 0.7f;
+	ch = &snd_channels[NUM_AMBIENTS];
+
+	q_strlcpy (sfx_exp.name, "weapons/r_exp3.wav", sizeof (sfx_exp.name));
+	q_strlcpy (sfx_pkup.name, "weapons/pkup.wav", sizeof (sfx_pkup.name));
+	q_strlcpy (sfx_ammo.name, "weapons/lock4.wav", sizeof (sfx_ammo.name));
+	q_strlcpy (sfx_health.name, "items/health1.wav", sizeof (sfx_health.name));
+	q_strlcpy (sfx_shot.name, "weapons/sgun1.wav", sizeof (sfx_shot.name));
+
+	*ch = zero_ch;
+	ch->master_vol = 255;
+	ch->entnum = 2;
+	ch->sfx = &sfx_exp;
+	assert (fabsf (SNDAL_ChannelBaseGain (ch) - ref_gain * 1.45f * 0.75f) < 1e-4f);
+
+	ch->entnum = 1;
+	ch->sfx = &sfx_pkup;
+	assert (fabsf (SNDAL_ChannelBaseGain (ch) - ref_gain * 0.75f) < 1e-4f);
+
+	ch->sfx = &sfx_ammo;
+	assert (fabsf (SNDAL_ChannelBaseGain (ch) - ref_gain * 0.75f) < 1e-4f);
+
+	ch->entnum = 2;
+	ch->sfx = &sfx_ammo;
+	assert (fabsf (SNDAL_ChannelBaseGain (ch) - ref_gain * 0.75f) < 1e-4f);
+
+	ch->entnum = 1;
+	ch->sfx = &sfx_health;
+	assert (fabsf (SNDAL_ChannelBaseGain (ch) - ref_gain) < 1e-4f);
+
+	ch->sfx = &sfx_shot;
+	assert (fabsf (SNDAL_ChannelBaseGain (ch) - ref_gain) < 1e-4f);
+
+	ch->sfx = &sfx_pkup;
+	ch->is_ui = true;
+	assert (fabsf (SNDAL_ChannelBaseGain (ch) - ref_gain) < 1e-4f);
+
+	for (i = 0; i < MAX_CHANNELS; i++)
+		snd_channels[i] = zero_ch;
+	paintedtime = 0;
+
+	s_openal_hrtf.value = 1.0f;
+	s_openal_hrtf_profile.string = "neutral";
+	s_efx.value = 2.0f;
+	ok = SNDAL_Init ();
+	assert (ok);
+	assert (SNDAL_HrtfEnabled ());
+	assert (sndal_efx.available);
+	SNDAL_Update ();
+	assert (sndal_efx.active);
+
+	sfx_pkup.cache = AllocTestSfxCache (48000, 48000, 2);
+	sfx_ammo.cache = AllocTestSfxCache (48000, 48000, 2);
+	sfx_health.cache = AllocTestSfxCache (48000, 48000, 2);
+	sfx_exp.cache = AllocTestSfxCache (48000, 48000, 2);
+
+	snd_channels[NUM_AMBIENTS] = zero_ch;
+	snd_channels[NUM_AMBIENTS].sfx = &sfx_pkup;
+	snd_channels[NUM_AMBIENTS].entnum = 1;
+	snd_channels[NUM_AMBIENTS].end = 48000;
+	snd_channels[NUM_AMBIENTS].master_vol = 255;
+	SNDAL_StartChannel (&snd_channels[NUM_AMBIENTS]);
+	slot_pkup = sndal_binding[NUM_AMBIENTS];
+	assert (slot_pkup >= 0);
+
+	snd_channels[NUM_AMBIENTS + 1] = zero_ch;
+	snd_channels[NUM_AMBIENTS + 1].sfx = &sfx_ammo;
+	snd_channels[NUM_AMBIENTS + 1].entnum = 1;
+	snd_channels[NUM_AMBIENTS + 1].end = 48000;
+	snd_channels[NUM_AMBIENTS + 1].master_vol = 255;
+	SNDAL_StartChannel (&snd_channels[NUM_AMBIENTS + 1]);
+	slot_ammo = sndal_binding[NUM_AMBIENTS + 1];
+	assert (slot_ammo >= 0);
+
+	snd_channels[NUM_AMBIENTS + 2] = zero_ch;
+	snd_channels[NUM_AMBIENTS + 2].sfx = &sfx_health;
+	snd_channels[NUM_AMBIENTS + 2].entnum = 1;
+	snd_channels[NUM_AMBIENTS + 2].end = 48000;
+	snd_channels[NUM_AMBIENTS + 2].master_vol = 255;
+	SNDAL_StartChannel (&snd_channels[NUM_AMBIENTS + 2]);
+	slot_health = sndal_binding[NUM_AMBIENTS + 2];
+	assert (slot_health >= 0);
+
+	snd_channels[NUM_AMBIENTS + 3] = zero_ch;
+	snd_channels[NUM_AMBIENTS + 3].sfx = &sfx_exp;
+	snd_channels[NUM_AMBIENTS + 3].entnum = 2;
+	snd_channels[NUM_AMBIENTS + 3].origin[0] = listener_origin[0] + 64.0f;
+	snd_channels[NUM_AMBIENTS + 3].origin[1] = listener_origin[1];
+	snd_channels[NUM_AMBIENTS + 3].origin[2] = listener_origin[2];
+	snd_channels[NUM_AMBIENTS + 3].dist_mult = 0.30f / 1000.0f;
+	snd_channels[NUM_AMBIENTS + 3].end = 48000;
+	snd_channels[NUM_AMBIENTS + 3].master_vol = 255;
+	SNDAL_StartChannel (&snd_channels[NUM_AMBIENTS + 3]);
+	slot_exp = sndal_binding[NUM_AMBIENTS + 3];
+	assert (slot_exp >= 0);
+
+	alGetSourcef (sndal_sources[slot_pkup].source, AL_GAIN, &pkup_gain);
+	alGetSourcef (sndal_sources[slot_ammo].source, AL_GAIN, &ammo_gain);
+	alGetSourcef (sndal_sources[slot_health].source, AL_GAIN, &health_gain);
+	alGetSourcef (sndal_sources[slot_exp].source, AL_GAIN, &exp_gain);
+
+	assert (fabsf (pkup_gain - health_gain * 0.75f) < 1e-3f);
+	assert (fabsf (ammo_gain - health_gain * 0.75f) < 1e-3f);
+
+	{
+		QrAudioSourceAcoustic ac = {0};
+		QrAudioEfxConfig      cfg = {0};
+
+		ac.dry_atten = SNDAC_DistanceAttenuation (64.0f * (0.30f / 1000.0f));
+		ac.reverb_weight = SNDAC_ReverbWeight (SNDAC_CLASS_EXPLOSION);
+		ac.is_explosive = 1;
+		SNDAL_GetEfxConfig (&cfg);
+		unscaled_exp_gain = qrAudioEfxComputeSourceGain (&sndal_efx, &ac, &cfg,
+		                                                 ref_gain * SNDAC_GainBoost (SNDAC_CLASS_EXPLOSION),
+		                                                 NULL, NULL);
+		assert (fabsf (exp_gain - unscaled_exp_gain * 0.75f) < 1e-3f);
+	}
+
+	SNDAL_StopAll ();
+	SNDAL_Shutdown ();
+	Mem_Free (sfx_pkup.cache);
+	Mem_Free (sfx_ammo.cache);
+	Mem_Free (sfx_health.cache);
+	Mem_Free (sfx_exp.cache);
+
+	for (i = 0; i < MAX_CHANNELS; i++)
+		snd_channels[i] = zero_ch;
+	cl.viewentity = saved_viewentity;
+	sfxvolume.value = saved_sfxvolume;
+	s_efx.value = saved_efx;
+	s_openal_hrtf.value = saved_hrtf;
+	s_openal_hrtf_profile.string = saved_profile;
+	paintedtime = saved_paintedtime;
+	puts ("Spatial mix balance: -25% explosion and weapon/ammo pickup scaling (direct + EFX) passed");
+}
+
 static void TestWaveHeaders (void)
 {
 	byte wav[48] = {
@@ -1769,5 +1959,6 @@ int main (void)
 	TestEfxSmoothTransitions ();
 	TestEfxOpenSkyCourtyardNoHallEcho ();
 	TestEfxExplosionVsMonsterDistance ();
+	TestSpatialMixBalanceScales ();
 	return 0;
 }

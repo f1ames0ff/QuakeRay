@@ -61,13 +61,9 @@ static char default_cfg[] =
 	"bind LTRIGGER +jump\n"
 	"bind RTRIGGER +attack\n"
 
-	"gamma 1.0\n"
-	"volume 0.7\n"
 	"sensitivity 3\n"
+	"volume 0.7\n"
 
 	"viewsize 110\n"
-	"scr_conscale 1.6\n"
-	"scr_menuscale 1.6\n"
-	"scr_sbarscale 1.6\n"
 
 	"+mlook\n";
