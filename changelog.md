@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.78.0
+
+### Added & Changed
+- **Stage-2 multithreaded host runtime & work-stealing (`QuakeRaySDK 0.84.0`)** — updated the `renderer` submodule to [`QuakeRaySDK 0.84.0`](https://github.com/f1ames0ff/QuakeRaySDK), parallelizing entity snapshot/model traversal, visibility marking, light submission, GPU particle simulation/upload, audio acoustics, and multi-worker RHI command-list recording with async frame-preparation overlap.
+- **Persistent ragdoll corpse geometry & DTAL stabilization** — settled ragdoll corpses now keep separate GPU geometry updates instead of triggering full static world AS rebuilds (`Mod_BuildStaticWorldGeometry`), eliminating 100–200 ms frame hitches on monster deaths and preserving accumulated blood stains and surface decals; DTAL source grouping and stress/chaos validation suites are enabled and verified under multi-worker contention.
+
 ## v0.77.0
 
 ### Added & Changed
