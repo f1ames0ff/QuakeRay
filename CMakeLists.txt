@@ -1208,13 +1208,15 @@ if(QUAKERAY_PLATFORM_WINDOWS)
         COMMENT "Copying OpenAL32.dll..."
     )
 
-    add_custom_target(qray_deploy_fidelityfx ALL
-        COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:quakeray>"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${QR_FFX_VK_RUNTIME_DLL}"
-            "$<TARGET_FILE_DIR:quakeray>"
-        COMMENT "Copying amd_fidelityfx_vk.dll..."
-        VERBATIM
-    )
-    add_dependencies(quakeray qray_deploy_fidelityfx)
+    if(QR_FFX_VK_RUNTIME_DLL AND EXISTS "${QR_FFX_VK_RUNTIME_DLL}")
+        add_custom_target(qray_deploy_fidelityfx ALL
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:quakeray>"
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                "${QR_FFX_VK_RUNTIME_DLL}"
+                "$<TARGET_FILE_DIR:quakeray>"
+            COMMENT "Copying amd_fidelityfx_vk.dll..."
+            VERBATIM
+        )
+        add_dependencies(quakeray qray_deploy_fidelityfx)
+    endif()
 endif()

@@ -102,6 +102,16 @@ void TestFramePolicy()
     Require(!RT_EndFrameConsumesEarlyResult(7, 8), "a frame does not consume a foreign early result");
     Require(!RT_EndFrameConsumesEarlyResult(0, 7), "serial mode consumes no task results");
     Require(!RT_EndFrameConsumesEarlyResult(7, 0), "a frame without an early result consumes nothing");
+
+    for (int requested = 1; requested <= 3; ++requested)
+    {
+        Require(RT_ResolveVsyncModeForFrameGen(requested, 2, 0) == requested,
+                "inactive frame generation must preserve requested vsync mode");
+        Require(RT_ResolveVsyncModeForFrameGen(requested, 2, 1) == 2,
+                "active frame generation must force strict vsync mode");
+    }
+    Require(RT_CanChangeVsyncMode(0) != 0, "vsync can change when frame generation is inactive");
+    Require(RT_CanChangeVsyncMode(1) == 0, "vsync changes must be locked while frame generation is active");
 }
 
 void TestEndTaskCompletionOrder()
