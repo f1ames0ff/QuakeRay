@@ -1563,28 +1563,11 @@ void R_ReportFrameSpeeds (void)
 
 /*
 ================
-R_RenderView
+R_EnsurePartitionScratch
 ================
 */
-void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame_task, task_handle_t draw_done_task)
+static void R_EnsurePartitionScratch (void)
 {
-	if (!cl.worldmodel)
-		Sys_Error ("R_RenderView: NULL worldmodel");
-
-	rt_gui_draw_done_task = INVALID_TASK_HANDLE;
-
-	RT_ColorsRefresh ();
-
-	if (RT_StaticAliasNeedsSubmit () || RT_StaticBrushNeedsSubmit ())
-		Atomic_StoreUInt32 (&rt_require_static_submit, true);
-
-	if (Atomic_LoadUInt32 (&rt_require_static_submit) != 0)
-	{
-		RT_StaticMovablePrepare ();
-		RT_StaticAliasPrepare ();
-		QR_Physics_StaticChunksPrepare ();
-	}
-
 	const int needed_partition_cap = q_max (cl_maxvisedicts, cl_numvisedicts);
 	if (needed_partition_cap > rt_partition_edicts_cap)
 	{
@@ -1607,10 +1590,15 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 		rt_partition_dedup_cap = needed_dedup_cap;
 		RT_PtrDedupInit (&rt_partition_dedup, rt_partition_dedup_keys, rt_partition_dedup_stamps, rt_partition_dedup_cap);
 	}
+}
 
-	rt_render_view_start_time = Sys_DoubleTime ();
-
-	// johnfitz -- rendering statistics
+/*
+================
+R_ResetRenderStats
+================
+*/
+static void R_ResetRenderStats (void)
+{
 	Atomic_StoreUInt32 (&rs_brushpolys, 0u);
 	Atomic_StoreUInt32 (&rs_aliaspolys, 0u);
 	Atomic_StoreUInt32 (&rs_covered_surfaces, 0u);
@@ -1621,6 +1609,38 @@ void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame
 	Atomic_StoreUInt32 (&rs_aliaspasses, 0u);
 	Atomic_StoreUInt32 (&rs_skypasses, 0u);
 	Atomic_StoreUInt32 (&rs_brushpasses, 0u);
+}
+
+/*
+================
+R_RenderView
+================
+*/
+void R_RenderView (task_handle_t begin_rendering_task, task_handle_t setup_frame_task, task_handle_t draw_done_task)
+{
+	if (!cl.worldmodel)
+		Sys_Error ("R_RenderView: NULL worldmodel");
+
+	rt_gui_draw_done_task = INVALID_TASK_HANDLE;
+
+	RT_ColorsRefresh ();
+
+	if (RT_StaticAliasNeedsSubmit () || RT_StaticBrushNeedsSubmit ())
+		Atomic_StoreUInt32 (&rt_require_static_submit, true);
+
+	if (Atomic_LoadUInt32 (&rt_require_static_submit) != 0)
+	{
+		RT_StaticMovablePrepare ();
+		RT_StaticAliasPrepare ();
+		QR_Physics_StaticChunksPrepare ();
+	}
+
+	R_EnsurePartitionScratch ();
+
+	rt_render_view_start_time = Sys_DoubleTime ();
+
+	// johnfitz -- rendering statistics
+	R_ResetRenderStats ();
 
 	{
 		task_handle_t before_mark = Task_AllocateAndAssignFunc (R_SetupViewBeforeMark, NULL, 0);

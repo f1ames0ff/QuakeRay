@@ -984,6 +984,102 @@ void Host_SynchronizePostDrawTasks (void)
 	}
 }
 
+static void Host_PollInputAndCommands (void)
+{
+	// get new key events
+	Key_UpdateForDest ();
+	IN_UpdateInputMode ();
+	Sys_SendKeyEvents ();
+
+	// allow mice or other external controllers to add commands
+	IN_Commands ();
+
+	// check the stdin for commands (dedicated servers)
+	Host_GetConsoleCommands ();
+
+	// process console commands
+	Cbuf_Execute ();
+
+	NET_Poll ();
+
+	if (cl.sendprespawn)
+	{
+		CL_LoadCSProgs ();
+
+		cl.sendprespawn = false;
+		MSG_WriteByte (&cls.message, clc_stringcmd);
+		MSG_WriteString (&cls.message, "prespawn");
+		vid.recalc_refdef = true;
+	}
+
+	CL_AccumulateCmd ();
+	M_UpdateMouse ();
+}
+
+static void Host_RunServerAndNetworkLoop (double *accumtime)
+{
+	// Run the server+networking (client->server->client), at a different rate from everyt
+	while ((host_netinterval == 0) || (*accumtime >= host_netinterval))
+	{
+		float realframetime = host_frametime;
+		if (host_netinterval && isDedicated == 0)
+		{
+			host_frametime = sv.active ? (listening ? q_min (*accumtime, 0.017) : host_netinterval) : *accumtime;
+			*accumtime -= host_frametime;
+			if (host_timescale.value > 0)
+				host_frametime *= host_timescale.value;
+			else if (host_framerate.value)
+				host_frametime = host_framerate.value;
+		}
+
+		CL_SendCmd ();
+		if (sv.active)
+		{
+			PR_SwitchQCVM (&sv.qcvm);
+			Host_ServerFrame ();
+			PR_SwitchQCVM (NULL);
+		}
+		host_frametime = realframetime;
+		Cbuf_Waited ();
+
+		if (host_netinterval == 0 || isDedicated)
+			break;
+	}
+}
+
+static void Host_LaunchPostDrawTasks (void)
+{
+	if (Tasks_NumWorkers () > 1)
+	{
+		host_post_particles_task = Task_AllocateAndAssignFunc (Host_PostParticlesTask, NULL, 0);
+		host_post_fx_task = Task_AllocateAndAssignFunc (Host_PostWeaponAndSmokeTask, NULL, 0);
+		task_handle_t post_tasks[2] = {host_post_particles_task, host_post_fx_task};
+		Tasks_Submit (2, post_tasks);
+	}
+	else
+	{
+		Host_PostParticlesTask (NULL);
+		Host_PostWeaponAndSmokeTask (NULL);
+	}
+}
+
+static void Host_UpdateAudioAndSync (void)
+{
+	// update audio
+	BGM_Update (); // adds music raw samples and/or advances midi driver
+	if (cls.signon == SIGNONS)
+	{
+		S_Update (r_origin, vpn, vright, vup);
+		CL_DecayLights ();
+	}
+	else if (!isDedicated)
+		S_Update (vec3_origin, vec3_origin, vec3_origin, vec3_origin);
+
+	CDAudio_Update ();
+
+	Host_SynchronizePostDrawTasks ();
+}
+
 void _Host_Frame (double time)
 {
 	static double accumtime = 0;
@@ -1014,63 +1110,10 @@ void _Host_Frame (double time)
 
 	RT_Prof_Update ();
 
-	// get new key events
-	Key_UpdateForDest ();
-	IN_UpdateInputMode ();
-	Sys_SendKeyEvents ();
-
-	// allow mice or other external controllers to add commands
-	IN_Commands ();
-
-	// check the stdin for commands (dedicated servers)
-	Host_GetConsoleCommands ();
-
-	// process console commands
-	Cbuf_Execute ();
-
-	NET_Poll ();
-
-	if (cl.sendprespawn)
-	{
-		CL_LoadCSProgs ();
-
-		cl.sendprespawn = false;
-		MSG_WriteByte (&cls.message, clc_stringcmd);
-		MSG_WriteString (&cls.message, "prespawn");
-		vid.recalc_refdef = true;
-	}
-
-	CL_AccumulateCmd ();
-	M_UpdateMouse ();
+	Host_PollInputAndCommands ();
 	const double t_after_cmd = Host_BenchMark ();
 
-	// Run the server+networking (client->server->client), at a different rate from everyt
-	while ((host_netinterval == 0) || (accumtime >= host_netinterval))
-	{
-		float realframetime = host_frametime;
-		if (host_netinterval && isDedicated == 0)
-		{
-			host_frametime = sv.active ? (listening ? q_min (accumtime, 0.017) : host_netinterval) : accumtime;
-			accumtime -= host_frametime;
-			if (host_timescale.value > 0)
-				host_frametime *= host_timescale.value;
-			else if (host_framerate.value)
-				host_frametime = host_framerate.value;
-		}
-
-		CL_SendCmd ();
-		if (sv.active)
-		{
-			PR_SwitchQCVM (&sv.qcvm);
-			Host_ServerFrame ();
-			PR_SwitchQCVM (NULL);
-		}
-		host_frametime = realframetime;
-		Cbuf_Waited ();
-
-		if (host_netinterval == 0 || isDedicated)
-			break;
-	}
+	Host_RunServerAndNetworkLoop (&accumtime);
 
 	if (cl.qcvm.progs)
 	{
@@ -1096,34 +1139,11 @@ void _Host_Frame (double time)
 	SCR_UpdateScreen (false);
 	const double t_after_scr = Host_BenchMark ();
 
-	if (Tasks_NumWorkers () > 1)
-	{
-		host_post_particles_task = Task_AllocateAndAssignFunc (Host_PostParticlesTask, NULL, 0);
-		host_post_fx_task = Task_AllocateAndAssignFunc (Host_PostWeaponAndSmokeTask, NULL, 0);
-		task_handle_t post_tasks[2] = {host_post_particles_task, host_post_fx_task};
-		Tasks_Submit (2, post_tasks);
-	}
-	else
-	{
-		Host_PostParticlesTask (NULL);
-		Host_PostWeaponAndSmokeTask (NULL);
-	}
+	Host_LaunchPostDrawTasks ();
 
 	time2 = Sys_DoubleTime ();
 
-	// update audio
-	BGM_Update (); // adds music raw samples and/or advances midi driver
-	if (cls.signon == SIGNONS)
-	{
-		S_Update (r_origin, vpn, vright, vup);
-		CL_DecayLights ();
-	}
-	else if (!isDedicated)
-		S_Update (vec3_origin, vec3_origin, vec3_origin, vec3_origin);
-
-	CDAudio_Update ();
-
-	Host_SynchronizePostDrawTasks ();
+	Host_UpdateAudioAndSync ();
 
 	pass1 = (time1 - time3) * 1000;
 	const double frame_start_t = time3;

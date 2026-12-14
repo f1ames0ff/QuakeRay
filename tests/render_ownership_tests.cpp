@@ -149,30 +149,28 @@ uint32_t NextLcg(uint32_t *state)
     return *state;
 }
 
-void TestTwoPhaseRelinkDeterminism()
+static std::vector<SimEntity> BuildTestEntities(int count)
 {
-    constexpr int kEntities = 128;
-    std::vector<SimEntity> seq(kEntities);
-    std::vector<SimEntity> two_phase(kEntities);
-
-    for (int i = 1; i < kEntities; ++i)
+    std::vector<SimEntity> out(count);
+    for (int i = 1; i < count; ++i)
     {
-        SimEntity e{
+        out[i] = SimEntity{
             (i % 5 != 0) ? 1 : 0,
             (i % 7 == 0) ? 1 : 0,
             (i % 3) + ((i % 11 == 0) ? 1 : 0),
             static_cast<uint32_t>(i & 7),
             static_cast<float>(i) * 1.5f,
         };
-        seq[i] = e;
-        two_phase[i] = e;
     }
+    return out;
+}
 
-    // Sequential reference.
-    uint32_t         seq_rng = 0x12345678u;
-    std::vector<int> seq_visedicts;
-    std::vector<uint32_t> seq_rolls;
-    for (int i = 1; i < kEntities; ++i)
+static void RunSequentialRelink(std::vector<SimEntity> &seq,
+                                std::vector<int> &visedicts,
+                                std::vector<uint32_t> &rolls)
+{
+    uint32_t rng = 0x12345678u;
+    for (int i = 1; i < static_cast<int>(seq.size()); ++i)
     {
         if (!seq[i].active)
             continue;
@@ -180,16 +178,21 @@ void TestTwoPhaseRelinkDeterminism()
         if (seq[i].attached && (i % 14 == 0))
             continue;
         for (int r = 0; r < seq[i].effects_rand_count; ++r)
-            seq_rolls.push_back(NextLcg(&seq_rng));
-        seq_visedicts.push_back(i);
+            rolls.push_back(NextLcg(&rng));
+        visedicts.push_back(i);
     }
+}
 
-    // Parallel slice phase across 4 worker threads, followed by ascending commit.
+static void RunTwoPhaseRelink(std::vector<SimEntity> &two_phase,
+                              std::vector<int> &visedicts,
+                              std::vector<uint32_t> &rolls)
+{
     struct SliceResult
     {
         int   state; // 0 skip, 1 active, 2 attach
         float origin;
     };
+    const int                kEntities = static_cast<int>(two_phase.size());
     std::vector<SliceResult> results(kEntities);
     constexpr int            kWorkers = 4;
     std::vector<std::thread> workers;
@@ -217,9 +220,7 @@ void TestTwoPhaseRelinkDeterminism()
         t.join();
     }
 
-    uint32_t              tp_rng = 0x12345678u;
-    std::vector<int>      tp_visedicts;
-    std::vector<uint32_t> tp_rolls;
+    uint32_t rng = 0x12345678u;
     for (int i = 1; i < kEntities; ++i)
     {
         if (results[i].state == 0)
@@ -227,9 +228,24 @@ void TestTwoPhaseRelinkDeterminism()
         if (results[i].state == 2 && (i % 14 == 0))
             continue;
         for (int r = 0; r < two_phase[i].effects_rand_count; ++r)
-            tp_rolls.push_back(NextLcg(&tp_rng));
-        tp_visedicts.push_back(i);
+            rolls.push_back(NextLcg(&rng));
+        visedicts.push_back(i);
     }
+}
+
+void TestTwoPhaseRelinkDeterminism()
+{
+    constexpr int         kEntities = 128;
+    std::vector<SimEntity> seq = BuildTestEntities(kEntities);
+    std::vector<SimEntity> two_phase = seq;
+
+    std::vector<int>      seq_visedicts;
+    std::vector<uint32_t> seq_rolls;
+    RunSequentialRelink(seq, seq_visedicts, seq_rolls);
+
+    std::vector<int>      tp_visedicts;
+    std::vector<uint32_t> tp_rolls;
+    RunTwoPhaseRelink(two_phase, tp_visedicts, tp_rolls);
 
     Require(seq_visedicts == tp_visedicts, "two-phase visedicts order diverged");
     Require(seq_rolls == tp_rolls, "two-phase PRNG sequence diverged");

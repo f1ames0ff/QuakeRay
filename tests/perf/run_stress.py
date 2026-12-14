@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import dataclass
 from datetime import datetime
 import json
 import math
@@ -318,429 +319,522 @@ def _check_foreign_activity(own_pid: int, ancestors: set[int], check_gpu: bool =
             raise RuntimeError(f"MACHINE_BUSY: foreign GPU activity contaminated this capture: {owners}")
 
 
-def run_stress(args: argparse.Namespace) -> list[dict[str, str]]:
+@dataclass
+class _StressContext:
+    exe: Path
+    basedir: Path
+    game_dir: Path
+    console_path: Path
+    config_path: Path
+    output: Path
+    manifest_path: Path
+    manifest: dict[str, Any]
+    ancestors: set[int]
+    save: str
+    expected_map: str
+    map_mode: bool
+    scheduled_warmup_frames: int
+    scheduled_capture_frames: int
+    minimum_capture_seconds: int
+    shutdown_reserve: int
+
+
+@dataclass
+class _RepeatState:
+    run_id: str
+    label: str
+    repeat: int
+    run_deadline: float
+    stdout_path: Path
+    stderr_path: Path
+    old_dumps: set[Path]
+    old_screenshots: set[Path]
+    old_bench_lines: int
+    proc: subprocess.Popen[bytes] | None = None
+    waiter: ConsoleWaiter | None = None
+    win_id: str | None = None
+    move_key_held: bool = False
+    focus_losses: int = 0
+
+
+def _populate_stress_manifest(
+    ctx: _StressContext, args: argparse.Namespace, saves: list[str], engine_pkz: Path
+) -> None:
+    working_changes = [line for line in _git_output(["status", "--short"]).splitlines() if line.strip()]
+    manifest: dict[str, Any] = {
+        "Timestamp": datetime.now().astimezone().isoformat(),
+        "Revision": _git_output(["rev-parse", "HEAD"], default="unknown"),
+        "WorkingChanges": working_changes,
+        "Executable": str(ctx.exe),
+        "ExecutableSha256": sha256_file(ctx.exe),
+        "EngineAssetsSha256": sha256_file(engine_pkz),
+        "Game": args.game,
+        "Maps": [args.map_name] if args.map_name else [],
+        "Saves": saves,
+        "Presets": [args.preset],
+        "RtProfile": args.rt_profile,
+        "Seconds": args.seconds,
+        "Warmup": args.warmup,
+        "Fullscreen": args.fullscreen,
+        "Repeats": args.repeats,
+        "MaxRunSeconds": args.max_run_seconds,
+        "StatsLevel": args.stats_level,
+        "Workers": args.workers,
+        "NoSound": bool(args.no_sound),
+        "EnableStatsAfterWarmup": bool(args.enable_stats_after_warmup),
+        "Scheduled": bool(args.scheduled),
+        "ScheduledWarmupFrames": ctx.scheduled_warmup_frames,
+        "ScheduledCaptureFrames": ctx.scheduled_capture_frames,
+        "MoveDuringCapture": bool(args.move_during_capture),
+        "AllowProfileOverrides": bool(args.allow_profile_overrides),
+        "ExpectedVsync": args.expected_vsync,
+        "ExpectedMaxFrameLatency": args.expected_max_frame_latency,
+        "ExpectedRestir": args.expected_restir,
+        "Overrides": list(args.override),
+        "LoaderLayers": os.environ.get("VK_INSTANCE_LAYERS"),
+        "LoaderLayersDisabled": os.environ.get("VK_LOADER_LAYERS_DISABLE"),
+        "ActiveDisplays": get_active_displays(),
+        "Assets": [],
+    }
+    asset_names = ["pak0.pak", "pak1.pak", "pak2.pak", "qray.materials.yaml", "qray.lights.yaml"]
+    if not ctx.map_mode:
+        asset_names.append(f"{ctx.save}.sav")
+    for asset in asset_names:
+        asset_path = ctx.game_dir / asset
+        if asset_path.is_file():
+            manifest["Assets"].append({"File": asset, "Sha256": sha256_file(asset_path)})
+    _write_manifest(ctx.manifest_path, manifest)
+
+    inventory_path = ctx.output / "assets.json"
+    inventory_path.write_text(json.dumps(build_asset_inventory(ctx.basedir)), encoding="utf-8")
+    manifest["AssetInventorySha256"] = sha256_file(inventory_path)
+    manifest["AssetInventoryPolicy"] = 1
+    _write_manifest(ctx.manifest_path, manifest)
+    ctx.manifest = manifest
+
+
+def _resolve_stress_paths(args: argparse.Namespace) -> tuple[Path, Path, Path, Path]:
+    basedir = Path(args.basedir).resolve() if args.basedir else default_basedir().resolve()
+    exe = basedir / "quakeray"
+    if not exe.is_file():
+        raise FileNotFoundError(f"Missing Linux runtime binary: {exe}")
+    if args.game == "ad" or args.ad_dir or args.ad_saves_dir:
+        stage_ad_assets(basedir, ad_dir=args.ad_dir or None, saves_dir=args.ad_saves_dir or None)
+
+    game_dir = basedir / args.game
+    game_dir.mkdir(parents=True, exist_ok=True)
+    engine_pkz = basedir / "id1/qray.pkz"
+    if not engine_pkz.is_file():
+        raise FileNotFoundError(f"Missing engine asset archive: {engine_pkz}")
+    return basedir, exe, game_dir, engine_pkz
+
+
+def _resolve_stress_map(args: argparse.Namespace, game_dir: Path) -> tuple[list[str], str, bool, str]:
+    saves = [args.map_name] if args.map_name else [args.save]
+    save = saves[0]
+    map_mode = bool(args.map_name) or save == "qr_swampy_start"
+    expected_map = Path(args.map_name).name.removesuffix(".bsp") if args.map_name else EXPECTED_MAPS[save]
+    if not map_mode and not (game_dir / f"{save}.sav").is_file():
+        raise FileNotFoundError(f"Missing save: {game_dir / f'{save}.sav'}")
+    return saves, save, map_mode, expected_map
+
+
+def _init_stress_context(args: argparse.Namespace) -> _StressContext:
     shutdown_reserve = 15
     minimum_capture_seconds = args.warmup + args.seconds + shutdown_reserve
     if minimum_capture_seconds > args.max_run_seconds:
         raise ValueError("Warmup, capture and shutdown reserve cannot fit within --max-run-seconds.")
 
-    basedir = Path(args.basedir).resolve() if args.basedir else default_basedir().resolve()
-    exe = basedir / "quakeray"
-    if not exe.is_file():
-        raise FileNotFoundError(f"Missing Linux runtime binary: {exe}")
-
-    if args.game == "ad" or args.ad_dir or args.ad_saves_dir:
-        stage_ad_assets(
-            basedir,
-            ad_dir=args.ad_dir or None,
-            saves_dir=args.ad_saves_dir or None,
-        )
-
-    game_dir = basedir / args.game
-    game_dir.mkdir(parents=True, exist_ok=True)
-    console_path = basedir / "qconsole.log"
-    config_path = game_dir / "config.cfg"
-    engine_pkz = basedir / "id1/qray.pkz"
-    if not engine_pkz.is_file():
-        raise FileNotFoundError(f"Missing engine asset archive: {engine_pkz}")
-
-    saves = [args.map_name] if args.map_name else [args.save]
-    save = saves[0]
-    map_mode = bool(args.map_name) or save == "qr_swampy_start"
-    expected_map = Path(args.map_name).name.removesuffix(".bsp") if args.map_name else EXPECTED_MAPS[save]
-
-    if not map_mode and not (game_dir / f"{save}.sav").is_file():
-        raise FileNotFoundError(f"Missing save: {game_dir / f'{save}.sav'}")
-
+    basedir, exe, game_dir, engine_pkz = _resolve_stress_paths(args)
+    saves, save, map_mode, expected_map = _resolve_stress_map(args, game_dir)
     scheduled_warmup_frames = int(math.ceil(args.warmup * 60.0)) if args.scheduled else 0
     scheduled_capture_frames = int(math.ceil(args.seconds * 60.0)) if args.scheduled else 0
-
     safe_tag = re.sub(r"[^a-zA-Z0-9_-]", "_", args.tag)
-    run_tag = f"{safe_tag}-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
-    output = basedir / f"audit-{run_tag}"
+    output = basedir / f"audit-{safe_tag}-{datetime.now().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
     output.mkdir(parents=True, exist_ok=True)
-    manifest_path = output / "manifest.json"
+    ctx = _StressContext(
+        exe=exe, basedir=basedir, game_dir=game_dir, console_path=basedir / "qconsole.log",
+        config_path=game_dir / "config.cfg", output=output, manifest_path=output / "manifest.json",
+        manifest={}, ancestors=get_process_ancestor_ids(), save=save, expected_map=expected_map,
+        map_mode=map_mode, scheduled_warmup_frames=scheduled_warmup_frames,
+        scheduled_capture_frames=scheduled_capture_frames,
+        minimum_capture_seconds=minimum_capture_seconds, shutdown_reserve=shutdown_reserve,
+    )
+    _populate_stress_manifest(ctx, args, saves, engine_pkz)
+    return ctx
 
+
+def _build_stress_cmd(ctx: _StressContext, args: argparse.Namespace, run_id: str) -> list[str]:
+    cmd = [
+        str(ctx.exe), "-basedir", ".", "-game", args.game,
+        "-window", "-width", "1280", "-height", "720",
+        "-condebug", "+exec", f"qs_{run_id}.cfg",
+    ]
+    if getattr(args, "workers", 0) > 0:
+        cmd.extend(["-workers", str(args.workers)])
+    if args.no_sound:
+        cmd.append("-nosound")
+    return cmd
+
+
+def _drive_scheduled_run(
+    ctx: _StressContext, args: argparse.Namespace, x11: X11Controller, state: _RepeatState
+) -> None:
+    assert state.proc is not None and state.waiter is not None
+    state.win_id = x11.find_window_for_pid(state.proc.pid)
+    if state.win_id:
+        x11.force_focus(state.win_id, state.proc.pid, retries=5, sleep_s=0.2)
+    state.waiter.wait_for_marker(state.proc, f"QR_START_{state.run_id}", state.run_deadline, state.stderr_path)
+    _check_foreign_activity(state.proc.pid, ctx.ancestors, check_gpu=True)
+
+    cap_deadline = get_stress_deadline(state.run_deadline - ctx.shutdown_reserve, args.max_run_seconds)
+    next_owner_check = time.monotonic()
+    while True:
+        if test_stop_requested():
+            raise RuntimeError("CANCELLED: owned runtime stopped; capture remains unaccepted.")
+        if state.waiter.count_marker(f"QR_STOP_{state.run_id}") >= 1:
+            break
+        if state.proc.poll() is not None:
+            raise RuntimeError(f"Runtime exited with code {state.proc.returncode} before QR_STOP_{state.run_id}")
+        if time.monotonic() >= cap_deadline:
+            raise RuntimeError(f"Timed out waiting for QR_STOP_{state.run_id}")
+        if time.monotonic() >= next_owner_check:
+            _check_foreign_activity(state.proc.pid, ctx.ancestors, check_gpu=True)
+            next_owner_check = time.monotonic() + 1.0
+        time.sleep(0.1)
+
+    _check_foreign_activity(state.proc.pid, ctx.ancestors, check_gpu=True)
+    state.proc.wait(timeout=max(1.0, get_stress_exit_timeout(state.run_deadline) / 1000.0))
+    if state.proc.returncode != 0:
+        raise RuntimeError(f"Runtime exit code {state.proc.returncode}")
+
+
+def _prepare_interactive_state(
+    ctx: _StressContext, x11: X11Controller, state: _RepeatState
+) -> bool:
+    assert state.proc is not None and state.waiter is not None and state.win_id is not None
+    if not test_stress_budget(state.run_deadline, ctx.minimum_capture_seconds):
+        print("Loading consumed the capture budget; this attempt is deferred.")
+        if x11.force_focus(state.win_id, state.proc.pid, retries=5, sleep_s=0.2):
+            x11.send_key(state.win_id, state.proc.pid, "F11")
+        state.proc.wait(timeout=max(1.0, get_stress_exit_timeout(state.run_deadline) / 1000.0))
+        return False
+
+    x11.force_focus(state.win_id, state.proc.pid, retries=8, sleep_s=0.25)
+    state.waiter.wait_for_marker(state.proc, "RHI: acceleration structures:", state.run_deadline, state.stderr_path)
+    time.sleep(0.3)
+    if not ctx.map_mode:
+        x11.send_key(state.win_id, state.proc.pid, "F8")
+        state.waiter.wait_for_marker(state.proc, f"QR_RESTART_{state.run_id}", state.run_deadline, state.stderr_path)
+        time.sleep(0.8)
+        x11.send_key(state.win_id, state.proc.pid, "F9")
+        state.waiter.wait_for_marker(state.proc, f"QR_RELOAD_{state.run_id}", state.run_deadline, state.stderr_path)
+        time.sleep(0.8)
+        if not test_stress_budget(state.run_deadline, ctx.minimum_capture_seconds):
+            print("The restart sequence consumed the capture budget; this attempt is deferred.")
+            x11.send_key(state.win_id, state.proc.pid, "F11")
+            state.proc.wait(timeout=max(1.0, get_stress_exit_timeout(state.run_deadline) / 1000.0))
+            return False
+    else:
+        x11.send_key(state.win_id, state.proc.pid, "F9")
+        state.waiter.wait_for_marker(state.proc, f"QR_RELOAD_{state.run_id}", state.run_deadline, state.stderr_path)
+        time.sleep(0.3)
+    return True
+
+
+def _monitor_interactive_window(
+    ctx: _StressContext, args: argparse.Namespace, x11: X11Controller, state: _RepeatState
+) -> int:
+    assert state.proc is not None and state.win_id is not None
+    cap_deadline = get_stress_deadline(state.run_deadline - ctx.shutdown_reserve, args.seconds)
+    next_owner_check = time.monotonic()
+    focus_losses = 0
+    focus_lost_since: float | None = None
+    while time.monotonic() < cap_deadline:
+        if test_stop_requested():
+            break
+        if not x11.owns_focus(state.proc.pid):
+            if focus_lost_since is None:
+                focus_lost_since = time.monotonic()
+                focus_losses += 1
+            x11.force_focus(state.win_id, state.proc.pid, retries=2, sleep_s=0.1)
+            if (time.monotonic() - focus_lost_since) > 3.0:
+                raise RuntimeError("Focus was lost during capture.")
+        else:
+            focus_lost_since = None
+
+        if time.monotonic() >= next_owner_check:
+            _check_foreign_activity(state.proc.pid, ctx.ancestors, check_gpu=False)
+            next_owner_check = time.monotonic() + 1.0
+        time.sleep(0.1)
+    return focus_losses
+
+
+def _drive_interactive_run(
+    ctx: _StressContext, args: argparse.Namespace, x11: X11Controller, state: _RepeatState
+) -> tuple[bool, int]:
+    assert state.proc is not None and state.waiter is not None
+    state.win_id = x11.wait_for_window(state.proc, timeout_s=max(5.0, min(30.0, state.run_deadline - time.monotonic())))
+    if not _prepare_interactive_state(ctx, x11, state):
+        return False, 0
+
+    assert state.win_id is not None
+    time.sleep(args.warmup)
+    x11.send_key(state.win_id, state.proc.pid, "F7")
+    state.waiter.wait_for_marker(state.proc, f"QR_EFFECTIVE_{state.run_id}", state.run_deadline, state.stderr_path)
+    if not x11.force_focus(state.win_id, state.proc.pid, retries=10, sleep_s=0.3):
+        raise RuntimeError("Runtime lacks foreground focus; refusing a contaminated measurement.")
+
+    _check_foreign_activity(state.proc.pid, ctx.ancestors, check_gpu=True)
+    x11.send_key(state.win_id, state.proc.pid, "F4")
+    state.waiter.wait_for_marker(state.proc, f"QR_START_{state.run_id}", state.run_deadline, state.stderr_path)
+    if args.move_during_capture:
+        x11.set_key_state(state.win_id, state.proc.pid, "d", True, require_focus=True)
+        state.move_key_held = True
+
+    if not test_stress_budget(state.run_deadline, args.seconds + ctx.shutdown_reserve):
+        print("Start marker consumed the capture budget; this attempt is deferred.")
+        if state.move_key_held:
+            x11.set_key_state(state.win_id, state.proc.pid, "d", False, require_focus=False)
+            state.move_key_held = False
+        x11.send_key(state.win_id, state.proc.pid, "F5")
+        x11.send_key(state.win_id, state.proc.pid, "F11")
+        state.proc.wait(timeout=max(1.0, get_stress_exit_timeout(state.run_deadline) / 1000.0))
+        return False, 0
+
+    focus_losses = _monitor_interactive_window(ctx, args, x11, state)
+    _check_foreign_activity(state.proc.pid, ctx.ancestors, check_gpu=True)
+    if focus_losses != 0:
+        raise RuntimeError(f"Capture lost runtime focus {focus_losses} time(s); refusing a contaminated measurement.")
+    if state.move_key_held:
+        x11.set_key_state(state.win_id, state.proc.pid, "d", False, require_focus=False)
+        state.move_key_held = False
+
+    x11.send_key(state.win_id, state.proc.pid, "F5")
+    if not test_stop_requested():
+        state.waiter.wait_for_marker(state.proc, f"QR_STOP_{state.run_id}", state.run_deadline, state.stderr_path)
+    if args.screenshot and test_stress_budget(state.run_deadline, 10):
+        x11.send_key(state.win_id, state.proc.pid, "F6")
+        time.sleep(2.0)
+    x11.send_key(state.win_id, state.proc.pid, "F11")
+    state.proc.wait(timeout=max(1.0, get_stress_exit_timeout(state.run_deadline) / 1000.0))
+    if state.proc.returncode != 0:
+        raise RuntimeError(f"Runtime exit code {state.proc.returncode}")
+    return True, focus_losses
+
+
+def _collect_stats_dump(
+    ctx: _StressContext, args: argparse.Namespace, state: _RepeatState
+) -> dict[str, Any] | None:
+    if args.stats_level <= 0:
+        return None
+    new_dumps = sorted((p for p in ctx.game_dir.glob("stats-*.dump") if p not in state.old_dumps), key=lambda p: p.stat().st_mtime)
+    if not new_dumps:
+        raise RuntimeError("No stats dump was generated")
+    dump_src = new_dumps[-1]
+    shutil.copy2(dump_src, ctx.output / f"{state.label}.dump")
+    return validate_profiler_windows(dump_src) if args.stats_level == 3 else None
+
+
+def _collect_bench_frames(
+    ctx: _StressContext, args: argparse.Namespace, state: _RepeatState
+) -> Path:
+    bench_path = ctx.game_dir / "benchmark.log"
+    if not bench_path.is_file():
+        raise RuntimeError(f"Missing benchmark log: {bench_path}")
+    all_bench_lines = bench_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    new_block = all_bench_lines[state.old_bench_lines:]
+    (ctx.output / f"{state.label}.bench.log").write_text("\n".join(new_block) + "\n", encoding="utf-8")
+
+    settings_lines = [line for line in new_block if line.startswith("settings ")]
+    validate_settings_line(
+        settings_line=settings_lines[-1] if settings_lines else "",
+        fsr=PRESET_FSR[args.preset],
+        rt_profile=args.rt_profile,
+        expected_vsync=args.expected_vsync,
+        expected_max_frame_latency=args.expected_max_frame_latency,
+        expected_restir=args.expected_restir,
+        allow_profile_overrides=args.allow_profile_overrides,
+    )
+    console_text = ctx.console_path.read_text(encoding="utf-8", errors="replace") if ctx.console_path.is_file() else ""
+    if ctx.map_mode:
+        expected_marker = f'"mapname" is "{ctx.expected_map}"'
+        if expected_marker not in console_text:
+            raise RuntimeError(f"Unexpected map in benchmark capture (expected {expected_marker})")
+    elif f"demo=maps/{ctx.expected_map}.bsp" not in "\n".join(new_block):
+        raise RuntimeError(f"Unexpected map in benchmark capture (expected maps/{ctx.expected_map}.bsp)")
+
+    sample_records = [line for line in new_block if line.startswith("frame_samples file=")]
+    if not sample_records:
+        raise RuntimeError("Per-frame benchmark samples are missing.")
+    match = re.fullmatch(r"frame_samples file=(\S+) samples=(\d+) dropped=0", sample_records[-1].strip())
+    if not match:
+        raise RuntimeError(f"Per-frame benchmark samples are missing or truncated: {sample_records[-1]!r}")
+    frame_path = ctx.output / f"{state.label}.frames.csv"
+    shutil.copy2(ctx.game_dir / match.group(1), frame_path)
+    return frame_path
+
+
+def _copy_repeat_artifacts_and_record(
+    ctx: _StressContext, args: argparse.Namespace, state: _RepeatState, window_checks: dict[str, Any] | None
+) -> None:
+    if args.screenshot:
+        for image in sorted(ctx.game_dir.glob("screenshot*.png")):
+            if image not in state.old_screenshots:
+                shutil.copy2(image, ctx.output / f"{state.label}-{image.name}")
+    if ctx.console_path.is_file():
+        shutil.copy2(ctx.console_path, ctx.output / f"{state.label}.console.log")
+
+    entry: dict[str, Any] = {
+        "FocusVerified": (not args.scheduled and state.focus_losses == 0),
+        "FocusLosses": state.focus_losses,
+        "ScheduledCommands": bool(args.scheduled),
+        "ScheduledWarmupFrames": ctx.scheduled_warmup_frames,
+        "ScheduledCaptureFrames": ctx.scheduled_capture_frames,
+        "Completed": True,
+        "StatsLevel": args.stats_level,
+    }
+    if window_checks is not None:
+        entry["ProfilerWindows"] = window_checks
+    ctx.manifest.setdefault("CaptureChecks", {})[state.label] = entry
+    _write_manifest(ctx.manifest_path, ctx.manifest)
+
+
+def _collect_repeat_outputs(
+    ctx: _StressContext, args: argparse.Namespace, state: _RepeatState
+) -> dict[str, str]:
+    window_checks = _collect_stats_dump(ctx, args, state)
+    frame_path = _collect_bench_frames(ctx, args, state)
+    _copy_repeat_artifacts_and_record(ctx, args, state, window_checks)
+
+    print(f"Saved {state.label}; runtime closed before analysis.")
+    return {
+        "Save": ctx.save,
+        "Preset": args.preset,
+        "Repeat": str(state.repeat),
+        "Output": str(ctx.output),
+        "Frames": str(frame_path),
+        "Summary": str(ctx.output / f"{state.label}.summary.json"),
+    }
+
+
+def _prepare_repeat_fixture(
+    ctx: _StressContext, args: argparse.Namespace, label: str, run_id: str
+) -> Path:
+    fixture = ctx.game_dir / f"qs_{run_id}.cfg"
+    fixture_text = _build_fixture_text(
+        rt_profile=args.rt_profile, fsr=PRESET_FSR[args.preset], overrides=list(args.override),
+        fullscreen=args.fullscreen, initial_stats_level=0 if args.enable_stats_after_warmup else args.stats_level,
+        stats_level=args.stats_level, enable_stats_after_warmup=args.enable_stats_after_warmup,
+        scheduled=args.scheduled, scheduled_warmup_frames=ctx.scheduled_warmup_frames,
+        scheduled_capture_frames=ctx.scheduled_capture_frames,
+        map_command=f"map {ctx.expected_map}" if ctx.map_mode else f"load {ctx.save}",
+        save=ctx.save, run_id=run_id,
+    )
+    fixture.write_text(fixture_text, encoding="ascii")
+    shutil.copy2(fixture, ctx.output / f"{label}.cfg")
+    if ctx.console_path.is_file():
+        ctx.console_path.unlink()
+    return fixture
+
+
+def _execute_and_collect_repeat(
+    ctx: _StressContext, args: argparse.Namespace, x11: X11Controller, state: _RepeatState
+) -> tuple[dict[str, str] | None, float | None, bool]:
+    cmd = _build_stress_cmd(ctx, args, state.run_id)
+    with state.stdout_path.open("wb") as out_f, state.stderr_path.open("wb") as err_f:
+        state.proc = subprocess.Popen(cmd, cwd=str(ctx.basedir), env=display_env(), stdout=out_f, stderr=err_f)
+    assert state.waiter is not None
+    state.waiter.wait_for_marker(state.proc, f"QR_LOADED0_{state.run_id}", state.run_deadline, state.stderr_path)
+    state.waiter.wait_for_marker(state.proc, f"QR_MAP_{state.run_id}", state.run_deadline, state.stderr_path)
+
+    if args.scheduled:
+        _drive_scheduled_run(ctx, args, x11, state)
+    else:
+        completed, state.focus_losses = _drive_interactive_run(ctx, args, x11, state)
+        if not completed:
+            return None, state.run_deadline, True
+    if test_stop_requested():
+        raise RuntimeError("CANCELLED: owned runtime stopped; capture remains unaccepted.")
+
+    return _collect_repeat_outputs(ctx, args, state), state.run_deadline, False
+
+
+def _cleanup_repeat(
+    ctx: _StressContext, x11: X11Controller, state: _RepeatState, label: str, saved_config: bytes | None
+) -> None:
+    if state.move_key_held and state.win_id is not None and state.proc is not None:
+        try:
+            x11.set_key_state(state.win_id, state.proc.pid, "d", False, require_focus=False)
+        except Exception:
+            pass
+    kill_process_gracefully(state.proc)
+    if ctx.console_path.is_file():
+        shutil.copy2(ctx.console_path, ctx.output / f"{label}.console.log")
+    if saved_config is not None:
+        ctx.config_path.write_bytes(saved_config)
+    elif ctx.config_path.is_file():
+        ctx.config_path.unlink()
+
+
+def _run_single_repeat(
+    ctx: _StressContext, args: argparse.Namespace, x11: X11Controller, repeat: int, run_deadline: float | None
+) -> tuple[dict[str, str] | None, float | None, bool]:
+    if not test_stress_budget(run_deadline, ctx.minimum_capture_seconds):
+        print("Runtime budget reached; remaining repeats are deferred.")
+        return None, run_deadline, True
+    wait_for_idle(deadline=run_deadline, excluded_pids=ctx.ancestors)
+    if not test_stress_budget(run_deadline, ctx.minimum_capture_seconds):
+        print("Runtime budget reached; remaining repeats are deferred.")
+        return None, run_deadline, True
+
+    run_id = uuid.uuid4().hex[:8]
+    raw_label = f"{args.game}-{args.map_name}-{args.preset}-{repeat}" if args.map_name else f"{ctx.save}-{args.preset}-{repeat}"
+    label = re.sub(r"[^A-Za-z0-9_.-]", "_", raw_label)
+    saved_config = ctx.config_path.read_bytes() if ctx.config_path.is_file() else None
+    bench_path = ctx.game_dir / "benchmark.log"
+    fixture = _prepare_repeat_fixture(ctx, args, label, run_id)
+
+    if not test_stress_budget(run_deadline, ctx.minimum_capture_seconds):
+        if fixture.is_file():
+            fixture.unlink()
+        print("Preparation consumed the capture budget; remaining repeats are deferred.")
+        return None, run_deadline, True
+    if run_deadline is None:
+        run_deadline = time.monotonic() + args.max_run_seconds
+
+    state = _RepeatState(
+        run_id=run_id, label=label, repeat=repeat, run_deadline=run_deadline,
+        stdout_path=ctx.output / f"{label}.stdout.log", stderr_path=ctx.output / f"{label}.stderr.log",
+        old_dumps=set(ctx.game_dir.glob("stats-*.dump")),
+        old_screenshots=set(ctx.game_dir.glob("screenshot*.png")),
+        old_bench_lines=len(bench_path.read_text(encoding="utf-8", errors="replace").splitlines()) if bench_path.is_file() else 0,
+        waiter=ConsoleWaiter(ctx.console_path),
+    )
+    try:
+        return _execute_and_collect_repeat(ctx, args, x11, state)
+    finally:
+        _cleanup_repeat(ctx, x11, state, label, saved_config)
+        if fixture.is_file():
+            fixture.unlink()
+
+
+def run_stress(args: argparse.Namespace) -> list[dict[str, str]]:
+    ctx = _init_stress_context(args)
     results: list[dict[str, str]] = []
     run_deadline: float | None = None
 
-    with MachineGuard():
-        ancestors = get_process_ancestor_ids()
-        active_displays = get_active_displays()
-        working_changes = [line for line in _git_output(["status", "--short"]).splitlines() if line.strip()]
-        manifest: dict[str, Any] = {
-            "Timestamp": datetime.now().astimezone().isoformat(),
-            "Revision": _git_output(["rev-parse", "HEAD"], default="unknown"),
-            "WorkingChanges": working_changes,
-            "Executable": str(exe),
-            "ExecutableSha256": sha256_file(exe),
-            "EngineAssetsSha256": sha256_file(engine_pkz),
-            "Game": args.game,
-            "Maps": [args.map_name] if args.map_name else [],
-            "Saves": saves,
-            "Presets": [args.preset],
-            "RtProfile": args.rt_profile,
-            "Seconds": args.seconds,
-            "Warmup": args.warmup,
-            "Fullscreen": args.fullscreen,
-            "Repeats": args.repeats,
-            "MaxRunSeconds": args.max_run_seconds,
-            "StatsLevel": args.stats_level,
-            "Workers": args.workers,
-            "NoSound": bool(args.no_sound),
-            "EnableStatsAfterWarmup": bool(args.enable_stats_after_warmup),
-            "Scheduled": bool(args.scheduled),
-            "ScheduledWarmupFrames": scheduled_warmup_frames,
-            "ScheduledCaptureFrames": scheduled_capture_frames,
-            "MoveDuringCapture": bool(args.move_during_capture),
-            "AllowProfileOverrides": bool(args.allow_profile_overrides),
-            "ExpectedVsync": args.expected_vsync,
-            "ExpectedMaxFrameLatency": args.expected_max_frame_latency,
-            "ExpectedRestir": args.expected_restir,
-            "Overrides": list(args.override),
-            "LoaderLayers": os.environ.get("VK_INSTANCE_LAYERS"),
-            "LoaderLayersDisabled": os.environ.get("VK_LOADER_LAYERS_DISABLE"),
-            "ActiveDisplays": active_displays,
-            "Assets": [],
-        }
-
-        asset_names = ["pak0.pak", "pak1.pak", "pak2.pak", "qray.materials.yaml", "qray.lights.yaml"]
-        if not map_mode:
-            asset_names.append(f"{save}.sav")
-        for asset in asset_names:
-            asset_path = game_dir / asset
-            if asset_path.is_file():
-                manifest["Assets"].append({"File": asset, "Sha256": sha256_file(asset_path)})
-        _write_manifest(manifest_path, manifest)
-
-        inventory_entries = build_asset_inventory(basedir)
-        inventory_path = output / "assets.json"
-        inventory_path.write_text(json.dumps(inventory_entries), encoding="utf-8")
-        manifest["AssetInventorySha256"] = sha256_file(inventory_path)
-        manifest["AssetInventoryPolicy"] = 1
-        _write_manifest(manifest_path, manifest)
-
-        with X11Controller() as x11:
-            for repeat in range(1, args.repeats + 1):
-                if not test_stress_budget(run_deadline, minimum_capture_seconds):
-                    print("Runtime budget reached; remaining repeats are deferred.")
-                    break
-                wait_for_idle(deadline=run_deadline, excluded_pids=ancestors)
-                if not test_stress_budget(run_deadline, minimum_capture_seconds):
-                    print("Runtime budget reached; remaining repeats are deferred.")
-                    break
-
-                run_id = uuid.uuid4().hex[:8]
-                fixture = game_dir / f"qs_{run_id}.cfg"
-                raw_label = f"{args.game}-{args.map_name}-{args.preset}-{repeat}" if args.map_name else f"{save}-{args.preset}-{repeat}"
-                label = re.sub(r"[^A-Za-z0-9_.-]", "_", raw_label)
-                saved_config = config_path.read_bytes() if config_path.is_file() else None
-                old_dumps = set(game_dir.glob("stats-*.dump"))
-                old_screenshots = set(game_dir.glob("screenshot*.png"))
-                bench_path = game_dir / "benchmark.log"
-                old_bench_lines = len(bench_path.read_text(encoding="utf-8", errors="replace").splitlines()) if bench_path.is_file() else 0
-
-                fsr = PRESET_FSR[args.preset]
-                initial_stats_level = 0 if args.enable_stats_after_warmup else args.stats_level
-                map_command = f"map {expected_map}" if map_mode else f"load {save}"
-                fixture_text = _build_fixture_text(
-                    rt_profile=args.rt_profile,
-                    fsr=fsr,
-                    overrides=list(args.override),
-                    fullscreen=args.fullscreen,
-                    initial_stats_level=initial_stats_level,
-                    stats_level=args.stats_level,
-                    enable_stats_after_warmup=args.enable_stats_after_warmup,
-                    scheduled=args.scheduled,
-                    scheduled_warmup_frames=scheduled_warmup_frames,
-                    scheduled_capture_frames=scheduled_capture_frames,
-                    map_command=map_command,
-                    save=save,
-                    run_id=run_id,
-                )
-                fixture.write_text(fixture_text, encoding="ascii")
-                shutil.copy2(fixture, output / f"{label}.cfg")
-
-                if console_path.is_file():
-                    console_path.unlink()
-
-                stdout_path = output / f"{label}.stdout.log"
-                stderr_path = output / f"{label}.stderr.log"
-                proc: subprocess.Popen[bytes] | None = None
-                move_key_held = False
-                win_id: str | None = None
-
-                try:
-                    if not test_stress_budget(run_deadline, minimum_capture_seconds):
-                        print("Preparation consumed the capture budget; remaining repeats are deferred.")
-                        break
-                    if run_deadline is None:
-                        run_deadline = time.monotonic() + args.max_run_seconds
-
-                    cmd = [
-                        str(exe),
-                        "-basedir",
-                        ".",
-                        "-game",
-                        args.game,
-                        "-window",
-                        "-width",
-                        "1280",
-                        "-height",
-                        "720",
-                        "-condebug",
-                        "+exec",
-                        f"qs_{run_id}.cfg",
-                    ]
-                    if getattr(args, "workers", 0) > 0:
-                        cmd.extend(["-workers", str(args.workers)])
-                    if args.no_sound:
-                        cmd.append("-nosound")
-
-                    waiter = ConsoleWaiter(console_path)
-                    with stdout_path.open("wb") as out_f, stderr_path.open("wb") as err_f:
-                        proc = subprocess.Popen(
-                            cmd,
-                            cwd=str(basedir),
-                            env=display_env(),
-                            stdout=out_f,
-                            stderr=err_f,
-                        )
-
-                    waiter.wait_for_marker(proc, f"QR_LOADED0_{run_id}", run_deadline, stderr_path)
-                    waiter.wait_for_marker(proc, f"QR_MAP_{run_id}", run_deadline, stderr_path)
-
-                    focus_losses = 0
-                    if args.scheduled:
-                        win_id = x11.find_window_for_pid(proc.pid)
-                        if win_id:
-                            x11.force_focus(win_id, proc.pid, retries=5, sleep_s=0.2)
-                        waiter.wait_for_marker(proc, f"QR_START_{run_id}", run_deadline, stderr_path)
-                        _check_foreign_activity(proc.pid, ancestors, check_gpu=True)
-
-                        cap_deadline = get_stress_deadline(run_deadline - shutdown_reserve, args.max_run_seconds)
-                        next_owner_check = time.monotonic()
-                        while True:
-                            if test_stop_requested():
-                                raise RuntimeError("CANCELLED: owned runtime stopped; capture remains unaccepted.")
-                            if waiter.count_marker(f"QR_STOP_{run_id}") >= 1:
-                                break
-                            if proc.poll() is not None:
-                                raise RuntimeError(f"Runtime exited with code {proc.returncode} before QR_STOP_{run_id}")
-                            if time.monotonic() >= cap_deadline:
-                                raise RuntimeError(f"Timed out waiting for QR_STOP_{run_id}")
-                            if time.monotonic() >= next_owner_check:
-                                _check_foreign_activity(proc.pid, ancestors, check_gpu=True)
-                                next_owner_check = time.monotonic() + 1.0
-                            time.sleep(0.1)
-
-                        _check_foreign_activity(proc.pid, ancestors, check_gpu=True)
-                        exit_timeout_ms = get_stress_exit_timeout(run_deadline)
-                        proc.wait(timeout=max(1.0, exit_timeout_ms / 1000.0))
-                        if proc.returncode != 0:
-                            raise RuntimeError(f"Runtime exit code {proc.returncode}")
-                    else:
-                        win_id = x11.wait_for_window(proc, timeout_s=max(5.0, min(30.0, run_deadline - time.monotonic())))
-                        if not test_stress_budget(run_deadline, minimum_capture_seconds):
-                            print("Loading consumed the capture budget; this attempt is deferred.")
-                            if x11.force_focus(win_id, proc.pid, retries=5, sleep_s=0.2):
-                                x11.send_key(win_id, proc.pid, "F11")
-                            proc.wait(timeout=max(1.0, get_stress_exit_timeout(run_deadline) / 1000.0))
-                            break
-
-                        x11.force_focus(win_id, proc.pid, retries=8, sleep_s=0.25)
-                        waiter.wait_for_marker(proc, "RHI: acceleration structures:", run_deadline, stderr_path)
-                        time.sleep(0.3)
-                        if not map_mode:
-                            x11.send_key(win_id, proc.pid, "F8")
-                            waiter.wait_for_marker(proc, f"QR_RESTART_{run_id}", run_deadline, stderr_path)
-                            time.sleep(0.8)
-                            x11.send_key(win_id, proc.pid, "F9")
-                            waiter.wait_for_marker(proc, f"QR_RELOAD_{run_id}", run_deadline, stderr_path)
-                            time.sleep(0.8)
-                            if not test_stress_budget(run_deadline, minimum_capture_seconds):
-                                print("The restart sequence consumed the capture budget; this attempt is deferred.")
-                                x11.send_key(win_id, proc.pid, "F11")
-                                proc.wait(timeout=max(1.0, get_stress_exit_timeout(run_deadline) / 1000.0))
-                                break
-                        else:
-                            x11.send_key(win_id, proc.pid, "F9")
-                            waiter.wait_for_marker(proc, f"QR_RELOAD_{run_id}", run_deadline, stderr_path)
-                            time.sleep(0.3)
-
-                        time.sleep(args.warmup)
-                        x11.send_key(win_id, proc.pid, "F7")
-                        waiter.wait_for_marker(proc, f"QR_EFFECTIVE_{run_id}", run_deadline, stderr_path)
-                        if not x11.force_focus(win_id, proc.pid, retries=10, sleep_s=0.3):
-                            raise RuntimeError("Runtime lacks foreground focus; refusing a contaminated measurement.")
-
-                        _check_foreign_activity(proc.pid, ancestors, check_gpu=True)
-                        x11.send_key(win_id, proc.pid, "F4")
-                        waiter.wait_for_marker(proc, f"QR_START_{run_id}", run_deadline, stderr_path)
-
-                        if args.move_during_capture:
-                            x11.set_key_state(win_id, proc.pid, "d", True, require_focus=True)
-                            move_key_held = True
-
-                        if not test_stress_budget(run_deadline, args.seconds + shutdown_reserve):
-                            print("Start marker consumed the capture budget; this attempt is deferred.")
-                            if move_key_held:
-                                x11.set_key_state(win_id, proc.pid, "d", False, require_focus=False)
-                                move_key_held = False
-                            x11.send_key(win_id, proc.pid, "F5")
-                            x11.send_key(win_id, proc.pid, "F11")
-                            proc.wait(timeout=max(1.0, get_stress_exit_timeout(run_deadline) / 1000.0))
-                            break
-
-                        cap_deadline = get_stress_deadline(run_deadline - shutdown_reserve, args.seconds)
-                        next_owner_check = time.monotonic()
-                        focus_lost_since: float | None = None
-                        while time.monotonic() < cap_deadline:
-                            if test_stop_requested():
-                                break
-                            if not x11.owns_focus(proc.pid):
-                                if focus_lost_since is None:
-                                    focus_lost_since = time.monotonic()
-                                    focus_losses += 1
-                                x11.force_focus(win_id, proc.pid, retries=2, sleep_s=0.1)
-                                if (time.monotonic() - focus_lost_since) > 3.0:
-                                    raise RuntimeError("Focus was lost during capture.")
-                            else:
-                                focus_lost_since = None
-
-                            if time.monotonic() >= next_owner_check:
-                                _check_foreign_activity(proc.pid, ancestors, check_gpu=False)
-                                next_owner_check = time.monotonic() + 1.0
-                            time.sleep(0.1)
-
-                        _check_foreign_activity(proc.pid, ancestors, check_gpu=True)
-                        if focus_losses != 0:
-                            raise RuntimeError(f"Capture lost runtime focus {focus_losses} time(s); refusing a contaminated measurement.")
-
-                        if move_key_held:
-                            x11.set_key_state(win_id, proc.pid, "d", False, require_focus=False)
-                            move_key_held = False
-
-                        x11.send_key(win_id, proc.pid, "F5")
-                        if not test_stop_requested():
-                            waiter.wait_for_marker(proc, f"QR_STOP_{run_id}", run_deadline, stderr_path)
-                        if args.screenshot and test_stress_budget(run_deadline, 10):
-                            x11.send_key(win_id, proc.pid, "F6")
-                            time.sleep(2.0)
-                        x11.send_key(win_id, proc.pid, "F11")
-                        exit_timeout_ms = get_stress_exit_timeout(run_deadline)
-                        proc.wait(timeout=max(1.0, exit_timeout_ms / 1000.0))
-                        if proc.returncode != 0:
-                            raise RuntimeError(f"Runtime exit code {proc.returncode}")
-
-                    if test_stop_requested():
-                        raise RuntimeError("CANCELLED: owned runtime stopped; capture remains unaccepted.")
-
-                    window_checks: dict[str, Any] | None = None
-                    if args.stats_level > 0:
-                        new_dumps = sorted(
-                            (p for p in game_dir.glob("stats-*.dump") if p not in old_dumps),
-                            key=lambda p: p.stat().st_mtime,
-                        )
-                        if not new_dumps:
-                            raise RuntimeError("No stats dump was generated")
-                        dump_src = new_dumps[-1]
-                        shutil.copy2(dump_src, output / f"{label}.dump")
-                        if args.stats_level == 3:
-                            window_checks = validate_profiler_windows(dump_src)
-
-                    if not bench_path.is_file():
-                        raise RuntimeError(f"Missing benchmark log: {bench_path}")
-                    all_bench_lines = bench_path.read_text(encoding="utf-8", errors="replace").splitlines()
-                    new_block = all_bench_lines[old_bench_lines:]
-                    (output / f"{label}.bench.log").write_text("\n".join(new_block) + "\n", encoding="utf-8")
-
-                    settings_lines = [line for line in new_block if line.startswith("settings ")]
-                    settings_line = settings_lines[-1] if settings_lines else ""
-                    validate_settings_line(
-                        settings_line=settings_line,
-                        fsr=fsr,
-                        rt_profile=args.rt_profile,
-                        expected_vsync=args.expected_vsync,
-                        expected_max_frame_latency=args.expected_max_frame_latency,
-                        expected_restir=args.expected_restir,
-                        allow_profile_overrides=args.allow_profile_overrides,
-                    )
-
-                    console_text = console_path.read_text(encoding="utf-8", errors="replace") if console_path.is_file() else ""
-                    if map_mode:
-                        expected_marker = f'"mapname" is "{expected_map}"'
-                        if expected_marker not in console_text:
-                            raise RuntimeError(f"Unexpected map in benchmark capture (expected {expected_marker})")
-                    elif f"demo=maps/{expected_map}.bsp" not in "\n".join(new_block):
-                        raise RuntimeError(f"Unexpected map in benchmark capture (expected maps/{expected_map}.bsp)")
-
-                    sample_records = [line for line in new_block if line.startswith("frame_samples file=")]
-                    if not sample_records:
-                        raise RuntimeError("Per-frame benchmark samples are missing.")
-                    match = re.fullmatch(r"frame_samples file=(\S+) samples=(\d+) dropped=0", sample_records[-1].strip())
-                    if not match:
-                        raise RuntimeError(
-                            f"Per-frame benchmark samples are missing or truncated: {sample_records[-1]!r}"
-                        )
-                    sample_src = game_dir / match.group(1)
-                    frame_path = output / f"{label}.frames.csv"
-                    shutil.copy2(sample_src, frame_path)
-
-                    if args.screenshot:
-                        for image in sorted(game_dir.glob("screenshot*.png")):
-                            if image not in old_screenshots:
-                                shutil.copy2(image, output / f"{label}-{image.name}")
-
-                    if console_path.is_file():
-                        shutil.copy2(console_path, output / f"{label}.console.log")
-
-                    manifest.setdefault("CaptureChecks", {})[label] = {
-                        "FocusVerified": (not args.scheduled and focus_losses == 0),
-                        "FocusLosses": focus_losses,
-                        "ScheduledCommands": bool(args.scheduled),
-                        "ScheduledWarmupFrames": scheduled_warmup_frames,
-                        "ScheduledCaptureFrames": scheduled_capture_frames,
-                        "Completed": True,
-                        "StatsLevel": args.stats_level,
-                    }
-                    if window_checks is not None:
-                        manifest["CaptureChecks"][label]["ProfilerWindows"] = window_checks
-                    _write_manifest(manifest_path, manifest)
-
-                    results.append(
-                        {
-                            "Save": save,
-                            "Preset": args.preset,
-                            "Repeat": str(repeat),
-                            "Output": str(output),
-                            "Frames": str(frame_path),
-                            "Summary": str(output / f"{label}.summary.json"),
-                        }
-                    )
-                    print(f"Saved {label}; runtime closed before analysis.")
-                finally:
-                    if move_key_held and win_id is not None and proc is not None:
-                        try:
-                            x11.set_key_state(win_id, proc.pid, "d", False, require_focus=False)
-                        except Exception:
-                            pass
-                    kill_process_gracefully(proc)
-                    if console_path.is_file():
-                        shutil.copy2(console_path, output / f"{label}.console.log")
-                    if saved_config is not None:
-                        config_path.write_bytes(saved_config)
-                    elif config_path.is_file():
-                        config_path.unlink()
-                    if fixture.is_file():
-                        fixture.unlink()
+    with MachineGuard(), X11Controller() as x11:
+        for repeat in range(1, args.repeats + 1):
+            item, run_deadline, stop_early = _run_single_repeat(ctx, args, x11, repeat, run_deadline)
+            if item is not None:
+                results.append(item)
+            if stop_early:
+                break
 
     analyzer = PERF_DIR / "analyze_stress.py"
     for capture in results:
-        proc = subprocess.run(
-            [sys.executable, str(analyzer), capture["Frames"], "--json", capture["Summary"]],
-            check=False,
-        )
+        proc = subprocess.run([sys.executable, str(analyzer), capture["Frames"], "--json", capture["Summary"]], check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"Capture validation failed for {capture['Frames']}; see the frame samples.")
 

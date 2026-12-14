@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+from dataclasses import dataclass
 from datetime import datetime
 import json
 from pathlib import Path
@@ -119,18 +120,23 @@ def _unfilter_scanline(
     return row
 
 
-def decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
-    """Decode an 8-bit non-interlaced RGB/RGBA PNG into packed RGB bytes."""
-    data = path.read_bytes()
+def _parse_ihdr_chunk(payload: bytes, path: Path) -> tuple[int, int, int]:
+    width, height, bit_depth, color_type, comp, flt, interlace = struct.unpack(">IIBBBBB", payload)
+    if bit_depth != 8 or comp != 0 or flt != 0 or interlace != 0:
+        raise ValueError(f"Unsupported PNG encoding in {path}")
+    if color_type not in (2, 6):
+        raise ValueError(f"Unsupported PNG color_type {color_type} in {path}")
+    return width, height, color_type
+
+
+def _parse_png_chunks(data: bytes, path: Path) -> tuple[int, int, int, bytearray]:
     if len(data) < 8 or data[:8] != PNG_SIGNATURE:
         raise ValueError(f"Not a PNG file: {path}")
-
     pos = 8
     width = 0
     height = 0
     color_type = -1
     idat = bytearray()
-
     while pos + 8 <= len(data):
         chunk_len = struct.unpack(">I", data[pos : pos + 4])[0]
         chunk_type = data[pos + 4 : pos + 8]
@@ -138,28 +144,18 @@ def decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
         chunk_end = chunk_start + chunk_len
         pos = chunk_end + 4
         if chunk_type == b"IHDR":
-            width, height, bit_depth, color_type, comp, flt, interlace = struct.unpack(
-                ">IIBBBBB", data[chunk_start:chunk_end]
-            )
-            if bit_depth != 8 or comp != 0 or flt != 0 or interlace != 0:
-                raise ValueError(f"Unsupported PNG encoding in {path}")
-            if color_type not in (2, 6):
-                raise ValueError(f"Unsupported PNG color_type {color_type} in {path}")
+            width, height, color_type = _parse_ihdr_chunk(data[chunk_start:chunk_end], path)
         elif chunk_type == b"IDAT":
             idat.extend(data[chunk_start:chunk_end])
         elif chunk_type == b"IEND":
             break
-
     if width <= 0 or height <= 0:
         raise ValueError(f"Missing IHDR in {path}")
+    return width, height, color_type, idat
 
-    bpp = 3 if color_type == 2 else 4
+
+def _decode_scanlines_rgb(raw: memoryview, width: int, height: int, bpp: int) -> bytes:
     stride = width * bpp
-    raw = memoryview(zlib.decompress(bytes(idat)))
-    expected = height * (1 + stride)
-    if len(raw) != expected:
-        raise ValueError(f"Unexpected decompressed PNG size in {path}: {len(raw)} != {expected}")
-
     rgb = bytearray(width * height * 3)
     prev = bytearray(stride)
     out_off = 0
@@ -175,7 +171,18 @@ def decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
                 s = x * 4
                 rgb[out_off : out_off + 3] = row[s : s + 3]
                 out_off += 3
-    return width, height, bytes(rgb)
+    return bytes(rgb)
+
+
+def decode_png_rgb(path: Path) -> tuple[int, int, bytes]:
+    """Decode an 8-bit non-interlaced RGB/RGBA PNG into packed RGB bytes."""
+    width, height, color_type, idat = _parse_png_chunks(path.read_bytes(), path)
+    bpp = 3 if color_type == 2 else 4
+    raw = memoryview(zlib.decompress(bytes(idat)))
+    expected = height * (1 + width * bpp)
+    if len(raw) != expected:
+        raise ValueError(f"Unexpected decompressed PNG size in {path}: {len(raw)} != {expected}")
+    return width, height, _decode_scanlines_rgb(raw, width, height, bpp)
 
 
 def compare_png_images(path_a: Path, path_b: Path) -> dict[str, float]:
@@ -276,28 +283,76 @@ def _wait_process_with_marker(
     raise RuntimeError(f"Timed out waiting for completion marker {marker!r}")
 
 
+@dataclass(frozen=True)
+class ScriptRunOptions:
+    game: str
+    cfg_text: str
+    tag: str
+    timeout_s: float = 120.0
+    workers: int = 0
+    no_sound: bool = True
+
+
+def _build_quakeray_cmd(exe: Path, game: str, cfg_name: str, workers: int, no_sound: bool) -> list[str]:
+    cmd = [
+        str(exe),
+        "-basedir",
+        ".",
+        "-game",
+        game,
+        "-window",
+        "-width",
+        "1280",
+        "-height",
+        "720",
+        "-condebug",
+        "+exec",
+        cfg_name,
+    ]
+    if workers > 0:
+        cmd.extend(["-workers", str(workers)])
+    if no_sound:
+        cmd.append("-nosound")
+    return cmd
+
+
+def _collect_new_files(src_dir: Path, pattern: str, old_files: set[Path], out_dir: Path, prefix: str, sort_mtime: bool) -> list[Path]:
+    fresh = [p for p in src_dir.glob(pattern) if p not in old_files]
+    fresh.sort(key=(lambda p: p.stat().st_mtime) if sort_mtime else (lambda p: p.name))
+    suffix = ".dump" if pattern.endswith(".dump") else ".png"
+    collected: list[Path] = []
+    for idx, src in enumerate(fresh):
+        dst = out_dir / f"{prefix}-{idx:02d}{suffix}"
+        shutil.copy2(src, dst)
+        src.unlink()
+        collected.append(dst)
+    return collected
+
+
+def _restore_transient_files(config_path: Path, cfg_path: Path, saved_config: bytes | None) -> None:
+    if saved_config is not None:
+        config_path.write_bytes(saved_config)
+    elif config_path.is_file():
+        config_path.unlink()
+    if cfg_path.is_file():
+        cfg_path.unlink()
+
+
 def _exec_quakeray_script(
     exe: Path,
     basedir: Path,
-    game: str,
-    cfg_text: str,
     out_dir: Path,
-    *,
-    tag: str,
-    timeout_s: float = 120.0,
-    workers: int = 0,
-    no_sound: bool = True,
+    options: ScriptRunOptions,
 ) -> dict[str, Any]:
     """Run quakeray with a transient script config, scan logs, and collect outputs cleanly."""
-    game_dir = basedir / game
+    game_dir = basedir / options.game
     game_dir.mkdir(parents=True, exist_ok=True)
-    run_id = uuid.uuid4().hex[:8]
-    cfg_name = f"mt_{run_id}.cfg"
+    cfg_name = f"mt_{uuid.uuid4().hex[:8]}.cfg"
     cfg_path = game_dir / cfg_name
     config_path = game_dir / "config.cfg"
     console_path = basedir / "qconsole.log"
-    stderr_path = out_dir / f"{tag}.stderr.log"
-    stdout_path = out_dir / f"{tag}.stdout.log"
+    stderr_path = out_dir / f"{options.tag}.stderr.log"
+    stdout_path = out_dir / f"{options.tag}.stdout.log"
 
     saved_config = config_path.read_bytes() if config_path.is_file() else None
     old_dumps = set(game_dir.glob("stats-*.dump"))
@@ -305,65 +360,27 @@ def _exec_quakeray_script(
     if console_path.is_file():
         console_path.unlink()
 
-    cfg_path.write_text(cfg_text, encoding="ascii")
+    cfg_path.write_text(options.cfg_text, encoding="ascii")
     proc: subprocess.Popen[bytes] | None = None
-    collected_dumps: list[Path] = []
-    collected_shots: list[Path] = []
-
     try:
-        cmd = [
-            str(exe),
-            "-basedir",
-            ".",
-            "-game",
-            game,
-            "-window",
-            "-width",
-            "1280",
-            "-height",
-            "720",
-            "-condebug",
-            "+exec",
-            cfg_name,
-        ]
-        if workers > 0:
-            cmd.extend(["-workers", str(workers)])
-        if no_sound:
-            cmd.append("-nosound")
-
+        cmd = _build_quakeray_cmd(exe, options.game, cfg_name, options.workers, options.no_sound)
         env = display_env({"SDL_VIDEODRIVER": "x11"})
         with stdout_path.open("wb") as out_f, stderr_path.open("wb") as err_f:
             proc = subprocess.Popen(cmd, cwd=str(basedir), env=env, stdout=out_f, stderr=err_f)
-        _wait_process_with_marker(proc, console_path, "QR_MT_DONE", timeout_s, stderr_path)
+        _wait_process_with_marker(proc, console_path, "QR_MT_DONE", options.timeout_s, stderr_path)
     finally:
         kill_process_gracefully(proc)
         console_text = console_path.read_text(encoding="utf-8", errors="replace") if console_path.is_file() else ""
         stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace") if stderr_path.is_file() else ""
-        (out_dir / f"{tag}.console.log").write_text(console_text, encoding="utf-8")
-
-        for idx, src in enumerate(sorted((p for p in game_dir.glob("stats-*.dump") if p not in old_dumps), key=lambda p: p.stat().st_mtime)):
-            dst = out_dir / f"{tag}-{idx:02d}.dump"
-            shutil.copy2(src, dst)
-            src.unlink()
-            collected_dumps.append(dst)
-
-        for idx, src in enumerate(sorted((p for p in game_dir.glob("screenshot*.png") if p not in old_shots), key=lambda p: p.name)):
-            dst = out_dir / f"{tag}-{idx:02d}.png"
-            shutil.copy2(src, dst)
-            src.unlink()
-            collected_shots.append(dst)
-
-        if saved_config is not None:
-            config_path.write_bytes(saved_config)
-        elif config_path.is_file():
-            config_path.unlink()
-        if cfg_path.is_file():
-            cfg_path.unlink()
+        (out_dir / f"{options.tag}.console.log").write_text(console_text, encoding="utf-8")
+        collected_dumps = _collect_new_files(game_dir, "stats-*.dump", old_dumps, out_dir, options.tag, True)
+        collected_shots = _collect_new_files(game_dir, "screenshot*.png", old_shots, out_dir, options.tag, False)
+        _restore_transient_files(config_path, cfg_path, saved_config)
 
     errors = scan_logs_for_errors(console_text, stderr_text)
     if errors:
-        raise RuntimeError(f"Fatal errors in {tag}: " + "; ".join(errors[:5]))
-    return {"tag": tag, "dumps": collected_dumps, "screenshots": collected_shots}
+        raise RuntimeError(f"Fatal errors in {options.tag}: " + "; ".join(errors[:5]))
+    return {"tag": options.tag, "dumps": collected_dumps, "screenshots": collected_shots}
 
 
 def _build_worker_matrix_cfg(run_token: str) -> str:
@@ -517,7 +534,7 @@ def _check_visual_equivalence(res_a: dict[str, Any], res_b: dict[str, Any]) -> d
         )
 
     image_metrics: dict[str, dict[str, float]] = {}
-    for label, shot_a, shot_b in zip(labels, res_a["screenshots"], res_b["screenshots"]):
+    for label, shot_a, shot_b in zip(labels, res_a["screenshots"], res_b["screenshots"], strict=True):
         metrics = compare_png_images(shot_a, shot_b)
         image_metrics[label] = metrics
         if metrics["mae_rgb"] > EQUIV_MAX_MAE_RGB:
@@ -567,6 +584,100 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def _run_worker_matrix(exe: Path, basedir: Path, out_dir: Path, args: argparse.Namespace) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    workers = [int(x.strip()) for x in args.workers_list.split(",") if x.strip()]
+    for w in workers:
+        opts = ScriptRunOptions(
+            game="id1",
+            cfg_text=_build_worker_matrix_cfg("QR_MT_DONE"),
+            tag=f"workers-{w}",
+            timeout_s=90.0,
+            workers=w,
+            no_sound=args.no_sound,
+        )
+        _exec_quakeray_script(exe, basedir, out_dir, opts)
+        results.append({"workers": w, "status": "PASS"})
+        print(f"[M5] worker_matrix -workers {w}: PASS")
+    return results
+
+
+def _run_transition_storms(
+    exe: Path, basedir: Path, out_dir: Path, args: argparse.Namespace, has_ad: bool
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    _exec_quakeray_script(
+        exe,
+        basedir,
+        out_dir,
+        ScriptRunOptions(
+            game="id1",
+            cfg_text=_build_transition_cfg(args.transition_cycles, False, "QR_MT_DONE"),
+            tag="transitions-id1-32w",
+            timeout_s=180.0,
+            workers=32,
+            no_sound=args.no_sound,
+        ),
+    )
+    results.append({"game": "id1", "cycles": args.transition_cycles, "workers": 32, "status": "PASS"})
+    print(f"[M5] transition_storm id1 ({args.transition_cycles} cycles, 32w): PASS")
+
+    if has_ad:
+        _exec_quakeray_script(
+            exe,
+            basedir,
+            out_dir,
+            ScriptRunOptions(
+                game="ad",
+                cfg_text=_build_transition_cfg(args.transition_cycles, True, "QR_MT_DONE"),
+                tag="transitions-ad-32w",
+                timeout_s=240.0,
+                workers=32,
+                no_sound=args.no_sound,
+            ),
+        )
+        results.append({"game": "ad", "cycles": args.transition_cycles, "workers": 32, "status": "PASS"})
+        print(f"[M5] transition_storm ad ({args.transition_cycles} cycles, 32w): PASS")
+
+    delay_cycles = min(4, args.transition_cycles)
+    delay_cfg = "rt_end_task_delay_ms 15\n" + _build_transition_cfg(delay_cycles, False, "QR_MT_DONE") + "rt_end_task_delay_ms 0\n"
+    _exec_quakeray_script(
+        exe,
+        basedir,
+        out_dir,
+        ScriptRunOptions(
+            game="id1",
+            cfg_text=delay_cfg,
+            tag="transitions-id1-2w-delay",
+            timeout_s=120.0,
+            workers=2,
+            no_sound=args.no_sound,
+        ),
+    )
+    results.append({"game": "id1", "cycles": delay_cycles, "workers": 2, "delay_ms": 15, "status": "PASS"})
+    print("[M5] transition_storm id1 (4 cycles, 2w + delay): PASS")
+    return results
+
+
+def _run_visual_equiv_suite(
+    exe: Path, basedir: Path, out_dir: Path, args: argparse.Namespace, has_ad: bool
+) -> dict[str, Any]:
+    game = "ad" if has_ad else "id1"
+    map_cmd = "load qr_fuma_start" if has_ad else "map e1m1"
+    cfg = _build_visual_equiv_cfg(map_cmd, "QR_MT_DONE")
+    res_1 = _exec_quakeray_script(
+        exe, basedir, out_dir,
+        ScriptRunOptions(game=game, cfg_text=cfg, tag="equiv-1w", timeout_s=150.0, workers=1, no_sound=args.no_sound),
+    )
+    res_32 = _exec_quakeray_script(
+        exe, basedir, out_dir,
+        ScriptRunOptions(game=game, cfg_text=cfg, tag="equiv-32w", timeout_s=150.0, workers=32, no_sound=args.no_sound),
+    )
+    metrics = _check_visual_equivalence(res_1, res_32)
+    print("[M5] visual_equivalence (1w vs 32w, textured + gray, static + motion): PASS")
+    return metrics
+
+
 def run_multithreading_stress(args: argparse.Namespace) -> Path:
     basedir = Path(args.basedir).resolve() if args.basedir else default_basedir().resolve()
     exe = basedir / "quakeray"
@@ -582,51 +693,11 @@ def run_multithreading_stress(args: argparse.Namespace) -> Path:
 
     with MachineGuard():
         if not args.skip_worker_matrix:
-            workers = [int(x.strip()) for x in args.workers_list.split(",") if x.strip()]
-            for w in workers:
-                cfg_text = _build_worker_matrix_cfg("QR_MT_DONE")
-                _exec_quakeray_script(
-                    exe, basedir, "id1", cfg_text, out_dir, tag=f"workers-{w}", timeout_s=90.0, workers=w, no_sound=args.no_sound
-                )
-                summary["worker_matrix"].append({"workers": w, "status": "PASS"})
-                print(f"[M5] worker_matrix -workers {w}: PASS")
-
+            summary["worker_matrix"] = _run_worker_matrix(exe, basedir, out_dir, args)
         if args.transition_cycles > 0:
-            _exec_quakeray_script(
-                exe, basedir, "id1", _build_transition_cfg(args.transition_cycles, False, "QR_MT_DONE"),
-                out_dir, tag="transitions-id1-32w", timeout_s=180.0, workers=32, no_sound=args.no_sound,
-            )
-            summary["transitions"].append({"game": "id1", "cycles": args.transition_cycles, "workers": 32, "status": "PASS"})
-            print(f"[M5] transition_storm id1 ({args.transition_cycles} cycles, 32w): PASS")
-
-            if has_ad:
-                _exec_quakeray_script(
-                    exe, basedir, "ad", _build_transition_cfg(args.transition_cycles, True, "QR_MT_DONE"),
-                    out_dir, tag="transitions-ad-32w", timeout_s=240.0, workers=32, no_sound=args.no_sound,
-                )
-                summary["transitions"].append({"game": "ad", "cycles": args.transition_cycles, "workers": 32, "status": "PASS"})
-                print(f"[M5] transition_storm ad ({args.transition_cycles} cycles, 32w): PASS")
-
-            delay_cfg = "rt_end_task_delay_ms 15\n" + _build_transition_cfg(min(4, args.transition_cycles), False, "QR_MT_DONE") + "rt_end_task_delay_ms 0\n"
-            _exec_quakeray_script(
-                exe, basedir, "id1", delay_cfg, out_dir, tag="transitions-id1-2w-delay", timeout_s=120.0, workers=2, no_sound=args.no_sound
-            )
-            summary["transitions"].append({"game": "id1", "cycles": min(4, args.transition_cycles), "workers": 2, "delay_ms": 15, "status": "PASS"})
-            print("[M5] transition_storm id1 (4 cycles, 2w + delay): PASS")
-
+            summary["transitions"] = _run_transition_storms(exe, basedir, out_dir, args, has_ad)
         if args.visual_equiv:
-            game = "ad" if has_ad else "id1"
-            map_cmd = "load qr_fuma_start" if has_ad else "map e1m1"
-            res_1 = _exec_quakeray_script(
-                exe, basedir, game, _build_visual_equiv_cfg(map_cmd, "QR_MT_DONE"),
-                out_dir, tag="equiv-1w", timeout_s=150.0, workers=1, no_sound=args.no_sound,
-            )
-            res_32 = _exec_quakeray_script(
-                exe, basedir, game, _build_visual_equiv_cfg(map_cmd, "QR_MT_DONE"),
-                out_dir, tag="equiv-32w", timeout_s=150.0, workers=32, no_sound=args.no_sound,
-            )
-            summary["visual_equivalence"] = _check_visual_equivalence(res_1, res_32)
-            print("[M5] visual_equivalence (1w vs 32w, textured + gray, static + motion): PASS")
+            summary["visual_equivalence"] = _run_visual_equiv_suite(exe, basedir, out_dir, args, has_ad)
 
     summary_path = out_dir / "summary.json"
     summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
