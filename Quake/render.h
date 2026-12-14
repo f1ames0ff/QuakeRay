@@ -124,6 +124,9 @@ typedef struct entity_s
 	int          rt_static_brush_entry;    // 1-based index into static brush table, 0 if none
 	byte         rt_static_alias_emissive; // 1 when static alias emits dynamic/DTAL light per frame
 	byte         rt_static_brush_emissive; // 1 when static brush emits dynamic/DTAL light per frame
+	int          water_contents;
+	qboolean     water_contents_valid;
+	double       last_water_splash_time;
 } entity_t;
 
 // !!! if this is changed, it must be changed in asm_draw.h too !!!

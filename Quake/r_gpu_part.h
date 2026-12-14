@@ -53,6 +53,7 @@ void R_GpuParticles_LightningImpact (const float org[3], const float surfNormalH
 void R_GpuParticles_Explosion (const float org[3]);
 void R_GpuParticles_TarExplosion (const float org[3]);
 void R_GpuParticles_ColorExplosion (const float org[3], int colorStart, int colorLength);
+void R_GpuParticles_WaterSplash (const float org[3], const float vel[3], int contents);
 
 #ifdef __cplusplus
 }
