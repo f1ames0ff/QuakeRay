@@ -26,7 +26,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "qr_editor.h"
 #include "photocam.h"
 #include "observer.h"
+#include "r_gpu_part.h"
 #include "r_pinned_nails.h"
+#include "r_water_splash_math.h"
+
+extern int SV_HullPointContents (hull_t *hull, int num, vec3_t p);
 
 // we need to declare some mouse variables here, because the menu system
 // references them.
@@ -786,6 +790,91 @@ static void CL_RelinkModelTrail (vec3_t oldorg, entity_t *ent)
 	}
 }
 
+static void CL_ResolveWaterSurfacePoint (const vec3_t outside, const vec3_t inside, vec3_t outSurface)
+{
+	vec3_t lo, hi, mid;
+
+	VectorCopy (outside, lo);
+	VectorCopy (inside, hi);
+	for (int step = 0; step < 6; step++)
+	{
+		VectorAdd (lo, hi, mid);
+		VectorScale (mid, 0.5f, mid);
+		if (R_WaterSplash_IsLiquidContents (SV_HullPointContents (&cl.worldmodel->hulls[0], 0, mid)))
+			VectorCopy (mid, hi);
+		else
+			VectorCopy (mid, lo);
+	}
+	VectorCopy (hi, outSurface);
+}
+
+static void CL_ResolveEntitySplashVelocity (int entnum, const entity_t *ent, const vec3_t oldorg, float frametime, vec3_t outVel)
+{
+	VectorCopy (vec3_origin, outVel);
+	if (entnum == cl.viewentity && !cls.demoplayback)
+	{
+		VectorCopy (cl.velocity, outVel);
+		return;
+	}
+
+	if (cl.mtime[0] > cl.mtime[1])
+	{
+		const float dt = (float)(cl.mtime[0] - cl.mtime[1]);
+		if (dt > 1e-4f)
+		{
+			VectorSubtract (ent->msg_origins[0], ent->msg_origins[1], outVel);
+			VectorScale (outVel, 1.0f / dt, outVel);
+			if (VectorLength (outVel) >= 1.0f)
+				return;
+		}
+	}
+
+	if (frametime > 1e-4f)
+	{
+		VectorSubtract (ent->origin, oldorg, outVel);
+		VectorScale (outVel, 1.0f / frametime, outVel);
+	}
+}
+
+static void CL_CheckEntityWaterSplash (int entnum, entity_t *ent, const vec3_t oldorg, float frametime)
+{
+	if (cl.worldmodel == NULL || cl.paused)
+		return;
+
+	vec3_t probe;
+	VectorCopy (ent->origin, probe);
+	const int currContents = SV_HullPointContents (&cl.worldmodel->hulls[0], 0, probe);
+
+	if (ent->forcelink || (ent->lerpflags & LERP_RESETMOVE) || !ent->water_contents_valid)
+	{
+		ent->water_contents = currContents;
+		ent->water_contents_valid = true;
+		return;
+	}
+
+	if (ent->water_contents == CONTENTS_EMPTY && R_WaterSplash_IsLiquidContents (currContents))
+	{
+		vec3_t vel, surfacePos;
+		CL_ResolveEntitySplashVelocity (entnum, ent, oldorg, frametime, vel);
+
+		const float speed = R_WaterSplash_ComputeSpeed (vel);
+		const float volume = R_WaterSplash_ComputeSoundVolume (speed);
+		if (volume > 0.0f && (cl.time - ent->last_water_splash_time >= R_WATER_SPLASH_COOLDOWN_SEC))
+		{
+			ent->last_water_splash_time = cl.time;
+			CL_ResolveWaterSurfacePoint (oldorg, ent->origin, surfacePos);
+
+			sfx_t *splashSfx = S_PrecacheSound ("misc/h2ohit1.wav");
+			if (splashSfx != NULL)
+				S_StartSound (entnum, 0, splashSfx, surfacePos, volume, R_WATER_SPLASH_SOUND_ATTENUATION);
+
+			R_GpuParticles_WaterSplash (surfacePos, vel, currContents);
+		}
+	}
+
+	ent->water_contents = currContents;
+}
+
 /*
 ===============
 CL_RelinkEntities
@@ -862,6 +951,7 @@ void CL_RelinkEntities (void)
 		{
 			ent->model = NULL;
 			ent->lerpflags |= LERP_RESETMOVE | LERP_RESETANIM; // johnfitz -- next time this entity slot is reused, the lerp will need to be reset
+			ent->water_contents_valid = false;
 			InvalidateTraceLineCache ();
 			continue;
 		}
@@ -1004,6 +1094,8 @@ void CL_RelinkEntities (void)
 		else
 #endif
 			CL_RelinkModelTrail (oldorg, ent);
+
+		CL_CheckEntityWaterSplash (i, ent, oldorg, frametime);
 
 		ent->forcelink = false;
 

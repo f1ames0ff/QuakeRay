@@ -120,6 +120,9 @@ typedef struct entity_s
 	lightcache_t lightcache; // alias light trace cache
 	int          rt_static_index;     // 1-based index in cl.static_entities, 0 if none
 	uint32_t     rt_static_alias_gen; // matches rt_static_alias_generation when uploaded statically
+	int          water_contents;
+	qboolean     water_contents_valid;
+	double       last_water_splash_time;
 } entity_t;
 
 // !!! if this is changed, it must be changed in asm_draw.h too !!!

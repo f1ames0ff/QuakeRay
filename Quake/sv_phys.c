@@ -1060,19 +1060,11 @@ void SV_CheckWaterTransition (edict_t *ent)
 
 	if (cont <= CONTENTS_WATER)
 	{
-		if (ent->v.watertype == CONTENTS_EMPTY)
-		{ // just crossed into water
-			SV_StartSound (ent, NULL, 0, "misc/h2ohit1.wav", 255, 1);
-		}
 		ent->v.watertype = cont;
 		ent->v.waterlevel = 1;
 	}
 	else
 	{
-		if (ent->v.watertype != CONTENTS_EMPTY)
-		{ // just crossed into water
-			SV_StartSound (ent, NULL, 0, "misc/h2ohit1.wav", 255, 1);
-		}
 		ent->v.watertype = CONTENTS_EMPTY;
 		ent->v.waterlevel = cont;
 	}
@@ -1111,9 +1103,10 @@ void SV_Physics_Toss (edict_t *ent)
 	// move origin
 	VectorScale (ent->v.velocity, host_frametime, move);
 	trace = SV_PushEntity (ent, move);
-	if (trace.fraction == 1)
-		return;
 	if (ent->free)
+		return;
+	SV_CheckWaterTransition (ent);
+	if (trace.fraction == 1)
 		return;
 
 	if (ent->v.movetype == MOVETYPE_BOUNCE)
@@ -1134,9 +1127,6 @@ void SV_Physics_Toss (edict_t *ent)
 			VectorCopy (vec3_origin, ent->v.avelocity);
 		}
 	}
-
-	// check for in water
-	SV_CheckWaterTransition (ent);
 }
 
 /*

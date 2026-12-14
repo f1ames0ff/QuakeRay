@@ -19,6 +19,7 @@
 #include "r_gpu_part.h"
 #include "r_pinned_nails.h"
 #include "r_pinned_nails_math.h"
+#include "r_water_splash_math.h"
 
 #include <math.h>
 
@@ -1922,4 +1923,127 @@ void R_GpuParticles_ColorExplosion (const float org[3], int colorStart, int colo
 	EmitExplosionLayers (safeOrg, dir, cone, &c0, &c1, &cFlash0, &cFlash1);
 	EmitExplosionCinders (safeOrg, dir, cone, &c0, &cCinderEnd);
 	SpawnExplosionDecals (org);
+}
+
+typedef struct
+{
+	float              crownStart[4];
+	float              crownEnd[4];
+	float              sprayStart[4];
+	float              sprayEnd[4];
+	float              emission;
+	QrGpuParticleFlags extraFlags;
+	int                classicColor;
+} liquid_splash_style_t;
+
+static const liquid_splash_style_t *ResolveLiquidSplashStyle (int contents)
+{
+	static const liquid_splash_style_t kWater = {
+		{0.42f, 0.64f, 0.82f, 0.92f}, {0.72f, 0.86f, 0.96f, 0.0f},
+		{0.76f, 0.88f, 0.96f, 0.78f}, {0.90f, 0.95f, 1.00f, 0.0f},
+		0.0f, 0u, 40,
+	};
+	static const liquid_splash_style_t kSlime = {
+		{0.20f, 0.48f, 0.07f, 0.92f}, {0.36f, 0.65f, 0.12f, 0.0f},
+		{0.38f, 0.68f, 0.15f, 0.78f}, {0.52f, 0.78f, 0.24f, 0.0f},
+		0.0f, 0u, 57,
+	};
+	static const liquid_splash_style_t kLava = {
+		{1.00f, 0.36f, 0.04f, 0.96f}, {0.55f, 0.08f, 0.01f, 0.0f},
+		{1.00f, 0.62f, 0.14f, 0.85f}, {0.70f, 0.14f, 0.02f, 0.0f},
+		6.0f, QR_GPU_PARTICLE_FLAG_SELF_LIT_BIT, 73,
+	};
+
+	if (contents == CONTENTS_LAVA)
+		return &kLava;
+	if (contents == CONTENTS_SLIME)
+		return &kSlime;
+	return &kWater;
+}
+
+void R_GpuParticles_WaterSplash (const float org[3], const float vel[3], int contents)
+{
+	static const float           kUp[3] = {0.0f, 0.0f, 1.0f};
+	const float                  speed = R_WaterSplash_ComputeSpeed (vel);
+	const float                  intensity = R_WaterSplash_ComputeIntensity (speed);
+	const liquid_splash_style_t *style;
+
+	if (org == NULL || intensity <= 0.0f)
+		return;
+
+	style = ResolveLiquidSplashStyle (contents);
+
+	if (!CVAR_TO_BOOL (new_particles))
+	{
+		vec3_t posCopy, dirUp = {0.0f, 0.0f, 1.0f};
+		const int count = CLAMP (16, (int)(18.0f + 46.0f * intensity), 64);
+		CopyVec3 (org, posCopy);
+		posCopy[2] += 2.0f;
+		R_RunParticleEffect (posCopy, dirUp, style->classicColor, count);
+		return;
+	}
+
+	if (!R_GpuParticles_Enabled ())
+		return;
+
+	vec3_t spawnOrg, sprayDir;
+	CopyVec3 (org, spawnOrg);
+	spawnOrg[2] += 2.0f;
+
+	if (vel != NULL)
+	{
+		sprayDir[0] = -vel[0] * 0.0005f;
+		sprayDir[1] = -vel[1] * 0.0005f;
+		sprayDir[2] = 1.0f;
+		SafeNormalize3 (sprayDir, sprayDir, kUp);
+	}
+	else
+	{
+		CopyVec3 (kUp, sprayDir);
+	}
+
+	const uint32_t           cluster = ResolveBurstCluster (spawnOrg);
+	const QrGpuParticleFlags flags = QR_GPU_PARTICLE_FLAG_COLLIDE_WORLD_BIT | style->extraFlags;
+
+	QrParticleBurstInfo crown = MakeBaseBurst (spawnOrg, sprayDir, cluster, QR_GPU_PARTICLE_RENDER_LIQUID, flags);
+	crown.coneHalfAngleRadians = 0.55f;
+	crown.count = (uint32_t)CLAMP (20, (int)(24.0f + 72.0f * intensity), 96);
+	crown.originJitterRadius = 3.5f + 4.5f * intensity;
+	crown.speedMin = 65.0f + 95.0f * intensity;
+	crown.speedMax = 145.0f + 195.0f * intensity;
+	crown.sizeStartMin = 0.85f + 0.35f * intensity;
+	crown.sizeStartMax = 1.45f + 0.65f * intensity;
+	crown.sizeEndScale = 0.35f;
+	crown.velocityStretch = 0.014f;
+	crown.lifetimeMin = 0.45f + 0.25f * intensity;
+	crown.lifetimeMax = 0.85f + 0.55f * intensity;
+	crown.gravityScale = 1.35f;
+	crown.drag = 0.75f;
+	crown.restitution = 0.15f;
+	crown.friction = 0.60f;
+	crown.emission = style->emission;
+	SetFloat4 (&crown.colorStart, style->crownStart[0], style->crownStart[1], style->crownStart[2], style->crownStart[3]);
+	SetFloat4 (&crown.colorEnd, style->crownEnd[0], style->crownEnd[1], style->crownEnd[2], style->crownEnd[3]);
+	EmitBurstSafe (&crown);
+
+	QrParticleBurstInfo spray = MakeBaseBurst (spawnOrg, kUp, cluster, QR_GPU_PARTICLE_RENDER_LIQUID, flags);
+	spray.coneHalfAngleRadians = 1.15f;
+	spray.count = (uint32_t)CLAMP (14, (int)(16.0f + 48.0f * intensity), 64);
+	spray.originJitterRadius = 4.0f + 5.0f * intensity;
+	spray.speedMin = 80.0f + 110.0f * intensity;
+	spray.speedMax = 170.0f + 220.0f * intensity;
+	spray.sizeStartMin = 0.55f + 0.20f * intensity;
+	spray.sizeStartMax = 1.05f + 0.45f * intensity;
+	spray.sizeEndScale = 0.25f;
+	spray.velocityStretch = 0.016f;
+	spray.lifetimeMin = 0.35f + 0.20f * intensity;
+	spray.lifetimeMax = 0.70f + 0.40f * intensity;
+	spray.gravityScale = 1.20f;
+	spray.drag = 1.15f;
+	spray.restitution = 0.10f;
+	spray.friction = 0.50f;
+	spray.emission = style->emission;
+	SetFloat4 (&spray.colorStart, style->sprayStart[0], style->sprayStart[1], style->sprayStart[2], style->sprayStart[3]);
+	SetFloat4 (&spray.colorEnd, style->sprayEnd[0], style->sprayEnd[1], style->sprayEnd[2], style->sprayEnd[3]);
+	EmitBurstSafe (&spray);
 }

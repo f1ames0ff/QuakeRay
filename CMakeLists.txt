@@ -756,6 +756,16 @@ if(BUILD_TESTING)
     target_compile_definitions(pinned_nails_tests PRIVATE QR_STATIC)
     add_test(NAME pinned_nails_tests COMMAND pinned_nails_tests)
     set_tests_properties(pinned_nails_tests PROPERTIES TIMEOUT 30)
+
+    add_executable(water_splash_tests
+        tests/water_splash_tests.cpp
+    )
+    target_compile_features(water_splash_tests PRIVATE cxx_std_20)
+    target_include_directories(water_splash_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/Quake
+    )
+    add_test(NAME water_splash_tests COMMAND water_splash_tests)
+    set_tests_properties(water_splash_tests PROPERTIES TIMEOUT 30)
 endif()
 
 # ============================================================================
