@@ -2350,86 +2350,90 @@ static void M_StepSmokeMode (int dir)
 	Cvar_SetValueQuick (&r_smoke, (float)next);
 }
 
-static void M_GameplayOptions_AdjustSliders (int dir, qboolean mouse)
+static void M_GameplayOptions_ToggleCvar (cvar_t *var)
 {
-	if (scrollbar_grab)
-		return;
+	Cvar_SetValueQuick (var, CVAR_TO_BOOL (*var) ? 0.0f : 1.0f);
+}
 
-	const qboolean is_slider = M_GameplayOptions_IsSlider (gameplay_options_cursor);
-	float          f, clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
+static void M_GameplayOptions_SyncParticles (qboolean enabled)
+{
+	const int next_p = MenuOpt_ParticlesModeForDependentEnable (CVAR_TO_INT32 (r_particles), enabled ? 1 : 0);
 
-	if (fabsf (clamped_mouse - (float)m_mouse_x) > 12.0f)
-		mouse = false;
+	if (next_p != CVAR_TO_INT32 (r_particles))
+		Cvar_SetValueQuick (&r_particles, (float)next_p);
+}
 
-	if (mouse && is_slider)
-		slider_grab = true;
+static void M_StepClassicParticlesMode (int dir)
+{
+	int value = (int)r_particles.value;
+
+	if (dir > 0)
+		value = (value == 0) ? 2 : ((value == 2) ? 1 : 0);
 	else
-		mouse = false;
+		value = (value == 0) ? 1 : ((value == 2) ? 0 : 2);
+	Cvar_SetValueQuick (&r_particles, (float)value);
+}
 
-	if (!is_slider && !dir)
-		return;
-
-	if (dir)
-		S_LocalSound ("misc/menu3.wav");
-
-	switch (gameplay_options_cursor)
+static qboolean M_GameplayOptions_AdjustCombatOption (int opt, int dir)
+{
+	switch (opt)
 	{
 	case GAMEPLAY_OPT_RAGDOLL:
-		Cvar_SetValueQuick (&rt_ragdoll, CVAR_TO_BOOL (rt_ragdoll) ? 0.0f : 1.0f);
+		M_GameplayOptions_ToggleCvar (&rt_ragdoll);
 		M_ClearPreview ();
-		break;
+		return true;
 	case GAMEPLAY_OPT_DISMEMBER:
-		Cvar_SetValueQuick (&rt_dismember, CVAR_TO_BOOL (rt_dismember) ? 0.0f : 1.0f);
+		M_GameplayOptions_ToggleCvar (&rt_dismember);
 		M_ClearPreview ();
-		break;
+		return true;
 	case GAMEPLAY_OPT_GIBS:
-		Cvar_SetValueQuick (&gibs_damage_vector, CVAR_TO_BOOL (gibs_damage_vector) ? 0.0f : 1.0f);
+		M_GameplayOptions_ToggleCvar (&gibs_damage_vector);
 		M_ClearPreview ();
-		break;
+		return true;
 	case GAMEPLAY_OPT_BLOOD:
 	{
 		const int cur = CLAMP (0, CVAR_TO_INT32 (new_blood), 2);
 		const int next = (cur + dir + 3) % 3;
-		const int next_p = MenuOpt_ParticlesModeForDependentEnable (CVAR_TO_INT32 (r_particles), next != 0);
-		if (next_p != CVAR_TO_INT32 (r_particles))
-			Cvar_SetValueQuick (&r_particles, (float)next_p);
+		M_GameplayOptions_SyncParticles (next != 0);
 		Cvar_SetValueQuick (&new_blood, (float)next);
 		M_ClearPreview ();
-		break;
+		return true;
 	}
 	case GAMEPLAY_OPT_NEW_PARTICLES:
 	{
 		const int next = CVAR_TO_BOOL (new_particles) ? 0 : 1;
-		const int next_p = MenuOpt_ParticlesModeForDependentEnable (CVAR_TO_INT32 (r_particles), next);
-		if (next_p != CVAR_TO_INT32 (r_particles))
-			Cvar_SetValueQuick (&r_particles, (float)next_p);
+		M_GameplayOptions_SyncParticles (next);
 		Cvar_SetValueQuick (&new_particles, (float)next);
 		M_ClearPreview ();
-		break;
+		return true;
 	}
 	case GAMEPLAY_OPT_PARTICLES:
-	{
-		int value = (int)r_particles.value;
-		if (dir > 0)
-			value = (value == 0) ? 2 : ((value == 2) ? 1 : 0);
-		else
-			value = (value == 0) ? 1 : ((value == 2) ? 0 : 2);
-		Cvar_SetValueQuick (&r_particles, (float)value);
+		M_StepClassicParticlesMode (dir);
 		M_BeginWorldPreview (GAMEPLAY_OPT_PARTICLES);
-		break;
-	}
+		return true;
 	case GAMEPLAY_OPT_MOD_PARTICLES:
-		Cvar_SetValueQuick (&r_fteparticles, CVAR_TO_BOOL (r_fteparticles) ? 0.0f : 1.0f);
+		M_GameplayOptions_ToggleCvar (&r_fteparticles);
 		M_ClearPreview ();
-		break;
+		return true;
 	case GAMEPLAY_OPT_SMOKE:
 		M_StepSmokeMode (dir);
 		M_BeginWorldPreview (GAMEPLAY_OPT_SMOKE);
-		break;
+		return true;
 	case GAMEPLAY_OPT_WEAPON_HEAT:
-		Cvar_SetValueQuick (&rt_weapon_heat, CVAR_TO_BOOL (rt_weapon_heat) ? 0.0f : 1.0f);
+		M_GameplayOptions_ToggleCvar (&rt_weapon_heat);
 		M_BeginWorldPreview (GAMEPLAY_OPT_WEAPON_HEAT);
-		break;
+		return true;
+	default:
+		return false;
+	}
+}
+
+static void M_GameplayOptions_AdjustViewOption (int opt, int dir, qboolean mouse, float clamped_mouse)
+{
+	float f;
+
+	switch (opt)
+	{
 	case GAMEPLAY_OPT_SHOWGUN:
 		Cvar_SetValue ("r_drawviewmodel", ((int)r_drawviewmodel.value + 2 + dir) % 2);
 		M_BeginWorldPreview (GAMEPLAY_OPT_SHOWGUN);
@@ -2463,7 +2467,35 @@ static void M_GameplayOptions_AdjustSliders (int dir, qboolean mouse)
 		Cvar_SetValue ("m_pitch", -m_pitch.value);
 		M_ClearPreview ();
 		break;
+	default:
+		break;
 	}
+}
+
+static void M_GameplayOptions_AdjustSliders (int dir, qboolean mouse)
+{
+	if (scrollbar_grab)
+		return;
+
+	const qboolean is_slider = M_GameplayOptions_IsSlider (gameplay_options_cursor);
+	const float    clamped_mouse = CLAMP (MENU_SLIDER_START, (float)m_mouse_x, MENU_SLIDER_END);
+
+	if (fabsf (clamped_mouse - (float)m_mouse_x) > 12.0f)
+		mouse = false;
+
+	if (mouse && is_slider)
+		slider_grab = true;
+	else
+		mouse = false;
+
+	if (!is_slider && !dir)
+		return;
+
+	if (dir)
+		S_LocalSound ("misc/menu3.wav");
+
+	if (!M_GameplayOptions_AdjustCombatOption (gameplay_options_cursor, dir))
+		M_GameplayOptions_AdjustViewOption (gameplay_options_cursor, dir, mouse, clamped_mouse);
 }
 
 static void M_GameplayOptions_Key (int k)
@@ -2497,56 +2529,78 @@ static void M_GameplayOptions_Key (int k)
 	}
 }
 
-static void M_GameplayOptions_DrawRow (cb_context_t *cbx, int opt, int y)
+static const char *M_GetClassicParticlesName (void)
 {
-	float r;
+	if ((int)r_particles.value == 0)
+		return "none";
+	return ((int)r_particles.value == 2) ? "classic" : "circle";
+}
 
+static const char *M_GetGunKickName (void)
+{
+	if (v_gunkick.value == 2)
+		return "smooth";
+	return (v_gunkick.value == 1) ? "classic" : "off";
+}
+
+static qboolean M_GameplayOptions_DrawCombatRow (cb_context_t *cbx, int opt, int y)
+{
 	switch (opt)
 	{
 	case GAMEPLAY_OPT_RAGDOLL:
 		M_Print (cbx, MENU_LABEL_X, y, "Ragdoll");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_ragdoll));
-		break;
+		return true;
 	case GAMEPLAY_OPT_DISMEMBER:
 		M_Print (cbx, MENU_LABEL_X, y, "New gibs system");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_dismember));
-		break;
+		return true;
 	case GAMEPLAY_OPT_GIBS:
 		M_Print (cbx, MENU_LABEL_X, y, "Physical gibs");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (gibs_damage_vector));
-		break;
+		return true;
 	case GAMEPLAY_OPT_BLOOD:
 		M_Print (cbx, MENU_LABEL_X, y, "New blood");
 		M_Print (cbx, MENU_VALUE_X, y, M_GetBloodModeName ());
-		break;
+		return true;
 	case GAMEPLAY_OPT_NEW_PARTICLES:
 		M_Print (cbx, MENU_LABEL_X, y, "New particles");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (new_particles));
-		break;
+		return true;
 	case GAMEPLAY_OPT_PARTICLES:
 		M_Print (cbx, MENU_LABEL_X, y, "Classic particles");
-		M_Print (cbx, MENU_VALUE_X, y,
-			((int)r_particles.value == 0) ? "none" : (((int)r_particles.value == 2) ? "classic" : "circle"));
-		break;
+		M_Print (cbx, MENU_VALUE_X, y, M_GetClassicParticlesName ());
+		return true;
 	case GAMEPLAY_OPT_MOD_PARTICLES:
 		M_Print (cbx, MENU_LABEL_X, y, "Mod particles");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (r_fteparticles));
-		break;
+		return true;
 	case GAMEPLAY_OPT_SMOKE:
 		M_Print (cbx, MENU_LABEL_X, y, "Smoke type");
 		M_Print (cbx, MENU_VALUE_X, y, M_GetSmokeTypeName ());
-		break;
+		return true;
 	case GAMEPLAY_OPT_WEAPON_HEAT:
 		M_Print (cbx, MENU_LABEL_X, y, "Weapon heat");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (rt_weapon_heat));
-		break;
+		return true;
+	default:
+		return false;
+	}
+}
+
+static void M_GameplayOptions_DrawViewRow (cb_context_t *cbx, int opt, int y)
+{
+	float r;
+
+	switch (opt)
+	{
 	case GAMEPLAY_OPT_SHOWGUN:
 		M_Print (cbx, MENU_LABEL_X, y, "Show Gun");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, r_drawviewmodel.value);
 		break;
 	case GAMEPLAY_OPT_GUNKICK:
 		M_Print (cbx, MENU_LABEL_X, y, "Gun Kick");
-		M_Print (cbx, MENU_VALUE_X, y, (v_gunkick.value == 2) ? "smooth" : ((v_gunkick.value == 1) ? "classic" : "off"));
+		M_Print (cbx, MENU_VALUE_X, y, M_GetGunKickName ());
 		break;
 	case GAMEPLAY_OPT_VIEWBOB:
 		M_Print (cbx, MENU_LABEL_X, y, "View Bob");
@@ -2571,7 +2625,15 @@ static void M_GameplayOptions_DrawRow (cb_context_t *cbx, int opt, int y)
 		M_Print (cbx, MENU_LABEL_X, y, "Invert Mouse");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, m_pitch.value < 0);
 		break;
+	default:
+		break;
 	}
+}
+
+static void M_GameplayOptions_DrawRow (cb_context_t *cbx, int opt, int y)
+{
+	if (!M_GameplayOptions_DrawCombatRow (cbx, opt, y))
+		M_GameplayOptions_DrawViewRow (cbx, opt, y);
 }
 
 static void M_GameplayOptions_Draw (cb_context_t *cbx)

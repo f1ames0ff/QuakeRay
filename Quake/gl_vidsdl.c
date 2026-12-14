@@ -7222,6 +7222,82 @@ static const char *VID_Menu_GetVsyncLabel (void)
 	return VID_VsyncModeName ((int)vid_vsync.value);
 }
 
+static void VID_MenuDrawResolutionRow (cb_context_t *cbx, int y)
+{
+	M_Print (cbx, MENU_LABEL_X, y, "Resolution");
+	if (VID_Menu_GetFullscreenMode () == 1)
+	{
+		SDL_DisplayMode mode;
+		if (VID_Menu_GetDesktopDisplayMode (&mode))
+			M_Print (cbx, MENU_VALUE_X, y, va ("desktop (%dx%d)", mode.w, mode.h));
+		else
+			M_Print (cbx, MENU_VALUE_X, y, "desktop");
+	}
+	else if ((int)vid_width.value <= 0 || (int)vid_height.value <= 0)
+		M_Print (cbx, MENU_VALUE_X, y, "desktop");
+	else
+		M_Print (cbx, MENU_VALUE_X, y, va ("%ix%i", (int)vid_width.value, (int)vid_height.value));
+}
+
+static void VID_MenuDrawRefreshRateRow (cb_context_t *cbx, int y)
+{
+	M_Print (cbx, MENU_LABEL_X, y, "Refresh rate");
+	if (VID_Menu_GetFullscreenMode () == 1)
+	{
+		SDL_DisplayMode mode;
+		if (VID_Menu_GetDesktopDisplayMode (&mode))
+			M_Print (cbx, MENU_VALUE_X, y, va ("%i Hz", mode.refresh_rate));
+		else
+			M_Print (cbx, MENU_VALUE_X, y, "desktop");
+	}
+	else
+		M_Print (cbx, MENU_VALUE_X, y, va ("%i Hz", (int)vid_refreshrate.value));
+}
+
+static void VID_MenuDrawRow (cb_context_t *cbx, int opt, int y)
+{
+	static const char *const names[4] = {"windowed", "borderless", "fullscreen", "exclusive"};
+
+	switch (opt)
+	{
+	case VID_OPT_MODE:
+		VID_MenuDrawResolutionRow (cbx, y);
+		break;
+	case VID_OPT_REFRESHRATE:
+		VID_MenuDrawRefreshRateRow (cbx, y);
+		break;
+	case VID_OPT_FULLSCREEN:
+		M_Print (cbx, MENU_LABEL_X, y, "Display mode");
+		M_Print (cbx, MENU_VALUE_X, y, names[VID_Menu_GetFullscreenMode ()]);
+		break;
+	case VID_OPT_APPLY:
+		M_Print (cbx, MENU_LABEL_X, y, vid_changed ? "Apply *" : "Apply");
+		break;
+	case VID_OPT_VSYNC:
+		M_Print (cbx, MENU_LABEL_X, y, "Vertical sync");
+		M_Print (cbx, MENU_VALUE_X, y, VID_Menu_GetVsyncLabel ());
+		break;
+	case VID_OPT_MAX_FPS:
+		M_Print (cbx, MENU_LABEL_X, y, "Max FPS");
+		if (menu_settings.host_maxfps <= 0)
+			M_Print (cbx, MENU_VALUE_X, y, "no limit");
+		else
+			M_Print (cbx, MENU_VALUE_X, y, va ("%d", menu_settings.host_maxfps));
+		break;
+	case VID_OPT_FOV:
+		M_Print (cbx, MENU_LABEL_X, y, "Field of view");
+		M_Print (cbx, MENU_VALUE_X, y, va ("%d", (int)scr_fov.value));
+		break;
+	case VID_OPT_FOV_ADAPT:
+		M_Print (cbx, MENU_LABEL_X, y, "Adaptive FOV");
+		M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (scr_fov_adapt));
+		break;
+	default:
+		VID_MenuDrawUpscalerSection (cbx, opt, y);
+		break;
+	}
+}
+
 /*
 ================
 VID_MenuDraw
@@ -7243,72 +7319,7 @@ static void VID_MenuDraw (cb_context_t *cbx)
 			y += CHARACTER_SIZE;
 
 		M_PreviewRow (cbx, i, y);
-
-		switch (i)
-		{
-		case VID_OPT_MODE:
-			M_Print (cbx, MENU_LABEL_X, y, "Resolution");
-			if (VID_Menu_GetFullscreenMode () == 1)
-			{
-				SDL_DisplayMode mode;
-				if (VID_Menu_GetDesktopDisplayMode (&mode))
-					M_Print (cbx, MENU_VALUE_X, y, va ("desktop (%dx%d)", mode.w, mode.h));
-				else
-					M_Print (cbx, MENU_VALUE_X, y, "desktop");
-			}
-			else if ((int)vid_width.value <= 0 || (int)vid_height.value <= 0)
-				M_Print (cbx, MENU_VALUE_X, y, "desktop");
-			else
-				M_Print (cbx, MENU_VALUE_X, y, va ("%ix%i", (int)vid_width.value, (int)vid_height.value));
-			break;
-		case VID_OPT_REFRESHRATE:
-			M_Print (cbx, MENU_LABEL_X, y, "Refresh rate");
-			if (VID_Menu_GetFullscreenMode () == 1)
-			{
-				SDL_DisplayMode mode;
-				if (VID_Menu_GetDesktopDisplayMode (&mode))
-					M_Print (cbx, MENU_VALUE_X, y, va ("%i Hz", mode.refresh_rate));
-				else
-					M_Print (cbx, MENU_VALUE_X, y, "desktop");
-			}
-			else
-				M_Print (cbx, MENU_VALUE_X, y, va ("%i Hz", (int)vid_refreshrate.value));
-			break;
-		case VID_OPT_FULLSCREEN:
-			M_Print (cbx, MENU_LABEL_X, y, "Display mode");
-			{
-				static const char *names[4] = {"windowed", "borderless", "fullscreen", "exclusive"};
-				M_Print (cbx, MENU_VALUE_X, y, names[VID_Menu_GetFullscreenMode ()]);
-			}
-			break;
-		case VID_OPT_APPLY:
-			M_Print (cbx, MENU_LABEL_X, y, vid_changed ? "Apply *" : "Apply");
-			break;
-
-		case VID_OPT_VSYNC:
-			M_Print (cbx, MENU_LABEL_X, y, "Vertical sync");
-			M_Print (cbx, MENU_VALUE_X, y, VID_Menu_GetVsyncLabel ());
-			break;
-		case VID_OPT_MAX_FPS:
-			M_Print (cbx, MENU_LABEL_X, y, "Max FPS");
-			if (menu_settings.host_maxfps <= 0)
-				M_Print (cbx, MENU_VALUE_X, y, "no limit");
-			else
-				M_Print (cbx, MENU_VALUE_X, y, va ("%d", menu_settings.host_maxfps));
-			break;
-
-		case VID_OPT_FOV:
-			M_Print (cbx, MENU_LABEL_X, y, "Field of view");
-			M_Print (cbx, MENU_VALUE_X, y, va ("%d", (int)scr_fov.value));
-			break;
-		case VID_OPT_FOV_ADAPT:
-			M_Print (cbx, MENU_LABEL_X, y, "Adaptive FOV");
-			M_DrawCheckbox (cbx, MENU_VALUE_X, y, CVAR_TO_BOOL (scr_fov_adapt));
-			break;
-		default:
-			VID_MenuDrawUpscalerSection (cbx, i, y);
-			break;
-		}
+		VID_MenuDrawRow (cbx, i, y);
 
 		row_y[i] = y;
 
