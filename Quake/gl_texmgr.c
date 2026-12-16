@@ -132,6 +132,100 @@ static QrSamplerFilter TexMgr_GetFilterMode (gltexture_t *glt)
 
 static SDL_mutex *rtspecial_mutex;
 
+#define TEXMGR_DEFERRED_MAT_CAP 4096u
+#define TEXMGR_DEFER_FRAMES     3u
+
+typedef struct
+{
+	QrMaterial mat;
+	uint32_t   enqueue_frame;
+} texmgr_deferred_mat_t;
+
+static texmgr_deferred_mat_t texmgr_deferred_mats[TEXMGR_DEFERRED_MAT_CAP];
+static uint32_t              texmgr_deferred_head = 0u;
+static uint32_t              texmgr_deferred_tail = 0u;
+static uint32_t              texmgr_deferred_len = 0u;
+static atomic_uint32_t       texmgr_deferred_pending = 0u;
+static atomic_uint32_t       texmgr_any_frame_started = 0u;
+static atomic_uint32_t       texmgr_rt_frame_serial = 0u;
+
+/* Caller must hold rtspecial_mutex (and never vice versa for texmgr_mutex).
+   Deferring qrDestroyMaterial by 3 RT frames keeps bindless descriptor slots
+   untouched until all in-flight GPU command buffers referencing them retire. */
+static void TexMgr_DestroyMaterialLocked (QrMaterial mat)
+{
+	if (mat == QR_NO_MATERIAL || vulkan_globals.instance == QR_NULL_HANDLE)
+		return;
+
+	if (Atomic_LoadUInt32 (&texmgr_any_frame_started) == 0u)
+	{
+		QR_CHECK (qrDestroyMaterial (vulkan_globals.instance, mat));
+		return;
+	}
+
+	if (texmgr_deferred_len >= TEXMGR_DEFERRED_MAT_CAP)
+	{
+		const QrMaterial oldest = texmgr_deferred_mats[texmgr_deferred_head].mat;
+		texmgr_deferred_head = (texmgr_deferred_head + 1u) % TEXMGR_DEFERRED_MAT_CAP;
+		texmgr_deferred_len--;
+		QR_CHECK (qrDestroyMaterial (vulkan_globals.instance, oldest));
+	}
+
+	texmgr_deferred_mats[texmgr_deferred_tail].mat = mat;
+	texmgr_deferred_mats[texmgr_deferred_tail].enqueue_frame = Atomic_LoadUInt32 (&texmgr_rt_frame_serial);
+	texmgr_deferred_tail = (texmgr_deferred_tail + 1u) % TEXMGR_DEFERRED_MAT_CAP;
+	texmgr_deferred_len++;
+	Atomic_StoreUInt32 (&texmgr_deferred_pending, texmgr_deferred_len);
+}
+
+void TexMgr_NotifyFrameStarted (void)
+{
+	Atomic_AddUInt32 (&texmgr_rt_frame_serial, 1u);
+	Atomic_StoreUInt32 (&texmgr_any_frame_started, 1u);
+}
+
+void TexMgr_DrainDeferredMaterials (qboolean flush_all)
+{
+	if (vulkan_globals.instance == QR_NULL_HANDLE)
+	{
+		if (flush_all && rtspecial_mutex != NULL)
+		{
+			SDL_LockMutex (rtspecial_mutex);
+			texmgr_deferred_head = 0u;
+			texmgr_deferred_tail = 0u;
+			texmgr_deferred_len = 0u;
+			Atomic_StoreUInt32 (&texmgr_deferred_pending, 0u);
+			Atomic_StoreUInt32 (&texmgr_any_frame_started, 0u);
+			SDL_UnlockMutex (rtspecial_mutex);
+		}
+		return;
+	}
+
+	if (!flush_all && Atomic_LoadUInt32 (&texmgr_deferred_pending) == 0u)
+		return;
+
+	if (rtspecial_mutex == NULL)
+		return;
+
+	SDL_LockMutex (rtspecial_mutex);
+	const uint32_t cur_frame = Atomic_LoadUInt32 (&texmgr_rt_frame_serial);
+	while (texmgr_deferred_len > 0u)
+	{
+		const texmgr_deferred_mat_t *front = &texmgr_deferred_mats[texmgr_deferred_head];
+		if (!flush_all && (uint32_t)(cur_frame - front->enqueue_frame) < TEXMGR_DEFER_FRAMES)
+			break;
+
+		const QrMaterial mat = front->mat;
+		texmgr_deferred_head = (texmgr_deferred_head + 1u) % TEXMGR_DEFERRED_MAT_CAP;
+		texmgr_deferred_len--;
+		QR_CHECK (qrDestroyMaterial (vulkan_globals.instance, mat));
+	}
+	Atomic_StoreUInt32 (&texmgr_deferred_pending, texmgr_deferred_len);
+	if (flush_all)
+		Atomic_StoreUInt32 (&texmgr_any_frame_started, 0u);
+	SDL_UnlockMutex (rtspecial_mutex);
+}
+
 static THREAD_LOCAL qboolean     rtspecial_started;
 static THREAD_LOCAL qboolean     rtspecial_foundfullbright = false;
 static THREAD_LOCAL gltexture_t *rtspecial_target = NULL;
@@ -1299,7 +1393,7 @@ static void TexMgr_SetAuxMaterial (gltexture_t *glt, QrMaterial *target, const b
 	{
 		if (old != QR_NO_MATERIAL)
 		{
-			QR_CHECK (qrDestroyMaterial (vulkan_globals.instance, old));
+			TexMgr_DestroyMaterialLocked (old);
 			*target = QR_NO_MATERIAL;
 		}
 	}
@@ -1317,7 +1411,7 @@ static void TexMgr_SetAuxMaterial (gltexture_t *glt, QrMaterial *target, const b
 		QrMaterial material = QR_NO_MATERIAL;
 		QR_CHECK (qrCreateMaterial (vulkan_globals.instance, &info, &material));
 		if (old != QR_NO_MATERIAL)
-			QR_CHECK (qrDestroyMaterial (vulkan_globals.instance, old));
+			TexMgr_DestroyMaterialLocked (old);
 		*target = material;
 	}
 	SDL_UnlockMutex (rtspecial_mutex);
@@ -1329,8 +1423,7 @@ static void TexMgr_ApplyLightMaterial (gltexture_t *glt, const QrMaterialCreateI
 
 	if (glt->rtlightmaterial != QR_NULL_HANDLE)
 	{
-		QrResult dr = qrDestroyMaterial (vulkan_globals.instance, glt->rtlightmaterial);
-		QR_CHECK (dr);
+		TexMgr_DestroyMaterialLocked (glt->rtlightmaterial);
 		glt->rtlightmaterial = QR_NULL_HANDLE;
 	}
 
@@ -2473,7 +2566,7 @@ static qboolean TexMgr_ApplyMaterialFromMatInternal (gltexture_t *glt, unsigned 
 	SDL_LockMutex (rtspecial_mutex);
 	QrResult r = qrCreateMaterial (vulkan_globals.instance, &info, &newMaterial);
 	if (oldMaterial)
-		qrDestroyMaterial (vulkan_globals.instance, oldMaterial);
+		TexMgr_DestroyMaterialLocked (oldMaterial);
 	SDL_UnlockMutex (rtspecial_mutex);
 	QR_CHECK (r);
 
@@ -3217,9 +3310,8 @@ static void GL_DeleteTexture (gltexture_t *texture)
 	if (texture->rtmaterial != QR_NO_MATERIAL)
 	{
 		SDL_LockMutex (rtspecial_mutex);
-		QrResult r = qrDestroyMaterial (vulkan_globals.instance, texture->rtmaterial);
+		TexMgr_DestroyMaterialLocked (texture->rtmaterial);
 		SDL_UnlockMutex (rtspecial_mutex);
-		QR_CHECK (r);
 
 		texture->rtmaterial = QR_NO_MATERIAL;
 	}
@@ -3229,9 +3321,8 @@ static void GL_DeleteTexture (gltexture_t *texture)
 	if (texture->rtlightmaterial != QR_NO_MATERIAL)
 	{
 		SDL_LockMutex (rtspecial_mutex);
-		QrResult r = qrDestroyMaterial (vulkan_globals.instance, texture->rtlightmaterial);
+		TexMgr_DestroyMaterialLocked (texture->rtlightmaterial);
 		SDL_UnlockMutex (rtspecial_mutex);
-		QR_CHECK (r);
 
 		texture->rtlightmaterial = QR_NO_MATERIAL;
 	}

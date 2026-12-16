@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "arch_def.h"
 #include "photocam.h"
 #include "observer.h"
+#include "rt_wpn_calib.h"
 
 /* key up events are sent even if in console mode */
 
@@ -1154,6 +1155,9 @@ Key_TextEntry
 */
 qboolean Key_TextEntry (void)
 {
+	if (RT_WpnCalib_CursorActive ())
+		return true;
+
 	if (key_inputgrab.active)
 		return true;
 

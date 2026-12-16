@@ -166,6 +166,8 @@ void         TexMgr_NewGame (void);
 void         TexMgr_Init (void);
 void         TexMgr_DeleteTextureObjects (void);
 void         TexMgr_LoadPalette (void);
+void         TexMgr_NotifyFrameStarted (void);
+void         TexMgr_DrainDeferredMaterials (qboolean flush_all);
 
 // IMAGE LOADING
 gltexture_t *TexMgr_LoadImage (

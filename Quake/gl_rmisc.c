@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "observer.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_weapons.h"
 #include "rt_light_volume_local.h"
 #include "rt_distortions.h"
 #include "rt_weapon_fx.h"
@@ -423,6 +424,7 @@ void R_NewMap (void)
 			TexMgr_ReloadAllImages ();
 		}
 		RT_LIGHT_Reload ();
+		RT_WEAPONS_Reload ();
 		RT_CustomLights_ChangeMap (cl.mapname);
 	}
 

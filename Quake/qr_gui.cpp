@@ -105,6 +105,12 @@ int          g_fb_x = 0, g_fb_y = 0, g_fb_w = 0, g_fb_h = 0, g_drawable_h = 0;
 
 float  g_canvas_x = 0.0f;
 float  g_canvas_y = 0.0f;
+int    g_disabled_depth = 0;
+char   g_combo_filter[128] = "";
+
+constexpr float kLabelWidth      = 174.0f;
+constexpr float kResetButtonSize = 24.0f;
+constexpr float kPi              = 3.14159265358979323846f;
 
 void ResetOverlayState (void);
 
@@ -215,6 +221,59 @@ float ClampF (float v, float mn, float mx)
 ImU32 PackedColorToU32 (uint32_t argb)
 {
 	return IM_COL32 ((argb >> 0) & 0xFF, (argb >> 8) & 0xFF, (argb >> 16) & 0xFF, (argb >> 24) & 0xFF);
+}
+
+void ItemTooltip (const char *text)
+{
+	if (text && *text)
+		ImGui::SetItemTooltip ("%s", text);
+}
+
+float RowWidth (float extra)
+{
+	const ImGuiStyle &style = ImGui::GetStyle ();
+	const float       width = ImGui::GetContentRegionAvail ().x - kResetButtonSize - style.ItemSpacing.x - extra;
+
+	return width > 24.0f ? width : 24.0f;
+}
+
+void LabelColumn (const char *label, const char *tooltip)
+{
+	ImGui::AlignTextToFramePadding ();
+	ImGui::TextUnformatted (label);
+	ItemTooltip (tooltip);
+	ImGui::SameLine (kLabelWidth);
+}
+
+void WidgetId (char *out, size_t outsize, const char *label)
+{
+	std::snprintf (out, outsize, "##%s", label);
+}
+
+bool QRGuiTextHas (const char *haystack, const char *needle)
+{
+	if (!needle || !needle[0])
+		return true;
+	if (!haystack)
+		return false;
+
+	for (; *haystack; haystack++)
+	{
+		const char *h = haystack;
+		const char *n = needle;
+
+		while (*h && *n &&
+		       ((*h >= 'A' && *h <= 'Z') ? *h + 32 : *h) == ((*n >= 'A' && *n <= 'Z') ? *n + 32 : *n))
+		{
+			h++;
+			n++;
+		}
+
+		if (!*n)
+			return true;
+	}
+
+	return false;
 }
 
 void ApplyStyle (void)
@@ -608,6 +667,8 @@ void QR_GUI_Shutdown (void)
 	g_fb_x = g_fb_y = g_fb_w = g_fb_h = g_drawable_h = 0;
 	g_canvas_x = 0.0f;
 	g_canvas_y = 0.0f;
+	g_disabled_depth = 0;
+	g_combo_filter[0] = '\0';
 
 	g_verts.clear ();
 	g_indices.clear ();
@@ -791,12 +852,36 @@ void QR_GUI_ClearInputState (void)
 	ClearInputStateNow ();
 }
 
+int QR_GUI_WantsKeyboard (void)
+{
+	if (!g_ready)
+		return 0;
+	return ImGui::GetIO ().WantTextInput ? 1 : 0;
+}
+
 void QR_GUI_SetMouseCursor (int enable)
 {
 	if (!g_ready)
 		return;
 	g_custom_cursor = enable != 0;
 	ImGui::GetIO ().MouseDrawCursor = false;
+}
+
+void QR_GUI_BeginPanel (const char *id, int x, int y, int width, int height)
+{
+	ImGui::SetNextWindowPos (ImVec2 ((float)x, (float)y));
+	ImGui::SetNextWindowSize (ImVec2 ((float)width, (float)height));
+
+	ImGuiWindowFlags flags = ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+	                         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoBringToFrontOnFocus |
+	                         ImGuiWindowFlags_NoSavedSettings;
+
+	ImGui::Begin (id, nullptr, flags);
+}
+
+void QR_GUI_EndPanel (void)
+{
+	ImGui::End ();
 }
 
 void QR_GUI_Backdrop (float alpha)
@@ -881,6 +966,17 @@ void QR_GUI_CanvasText (float x, float y, uint32_t argb, const char *text)
 	ImGui::GetWindowDrawList ()->AddText (ImVec2 (g_canvas_x + x, g_canvas_y + y), PackedColorToU32 (argb), text ? text : "");
 }
 
+void QR_GUI_BeginScroll (void)
+{
+	ImGui::BeginChild ("##qr_scroll", ImVec2 (0.0f, 0.0f), ImGuiChildFlags_None,
+	                   ImGuiWindowFlags_NoSavedSettings);
+}
+
+void QR_GUI_EndScroll (void)
+{
+	ImGui::EndChild ();
+}
+
 void QR_GUI_LabelDim (const char *text)
 {
 	ImGui::TextDisabled ("%s", text);
@@ -899,6 +995,35 @@ void QR_GUI_LabelRight (const char *text)
 	ImGui::TextDisabled ("%s", label);
 }
 
+void QR_GUI_Separator (void)
+{
+	ImGui::Separator ();
+}
+
+void QR_GUI_SectionHeader (const char *label)
+{
+	QR_GUI_Separator ();
+	QR_GUI_SectionTitle (label);
+}
+
+void QR_GUI_SectionTitle (const char *label)
+{
+	const ImVec2 pos = ImGui::GetCursorScreenPos ();
+	const float  avail = ImGui::GetContentRegionAvail ().x;
+	const ImVec2 size = ImGui::CalcTextSize (label);
+	const float  x = (avail - size.x) * 0.5f;
+	const ImU32  col = ImGui::GetColorU32 (ImGuiCol_Text);
+	ImDrawList  *dl = ImGui::GetWindowDrawList ();
+
+	ImGui::Dummy (ImVec2 (avail, size.y));
+
+	dl->AddText (ImVec2 (pos.x + x - 0.6f, pos.y), col, label);
+	dl->AddText (ImVec2 (pos.x + x + 0.6f, pos.y), col, label);
+	dl->AddText (ImVec2 (pos.x + x, pos.y - 0.6f), col, label);
+	dl->AddText (ImVec2 (pos.x + x, pos.y + 0.6f), col, label);
+	dl->AddText (ImVec2 (pos.x + x, pos.y), col, label);
+}
+
 void QR_GUI_Spacing (void)
 {
 	ImGui::Spacing ();
@@ -907,6 +1032,11 @@ void QR_GUI_Spacing (void)
 void QR_GUI_SameLine (void)
 {
 	ImGui::SameLine ();
+}
+
+void QR_GUI_Tooltip (const char *text)
+{
+	ImGui::SetItemTooltip ("%s", text);
 }
 
 void QR_GUI_PushWindowPadding (float x, float y)
@@ -934,6 +1064,190 @@ int QR_GUI_CtrlDown (void)
 int QR_GUI_Button (const char *label)
 {
 	return ImGui::Button (label) ? 1 : 0;
+}
+
+int QR_GUI_Checkbox (const char *label, int *value, const char *tooltip)
+{
+	bool v = *value != 0;
+	bool changed;
+
+	changed = ImGui::Checkbox (label, &v);
+	ItemTooltip (tooltip);
+	if (changed)
+		*value = v ? 1 : 0;
+	return changed ? 1 : 0;
+}
+
+int QR_GUI_SliderFloatFmt (const char *label, float *value, float min, float max, const char *format, const char *tooltip)
+{
+	char id[192];
+	WidgetId (id, sizeof (id), label);
+
+	LabelColumn (label, tooltip);
+	ImGui::SetNextItemWidth (RowWidth (0.0f));
+	bool changed = ImGui::SliderFloat (id, value, min, max, format, ImGuiSliderFlags_AlwaysClamp);
+	if (tooltip && *tooltip)
+		ImGui::SetItemTooltip ("%s\nCtrl+click to type a value", tooltip);
+	else
+		ImGui::SetItemTooltip ("Ctrl+click to type a value");
+	return changed ? 1 : 0;
+}
+
+int QR_GUI_Combo (const char *label, int *value, const char *const *items, int count, const char *tooltip)
+{
+	char id[192];
+	WidgetId (id, sizeof (id), label);
+
+	LabelColumn (label, tooltip);
+	ImGui::SetNextItemWidth (RowWidth (0.0f));
+	int changed = ImGui::Combo (id, value, items, count) ? 1 : 0;
+	ItemTooltip (tooltip);
+	return changed;
+}
+
+int QR_GUI_ComboFiltered (const char *label, int *value, const char *const *items, int count, const char *tooltip)
+{
+	char id[192];
+	int  changed = 0;
+
+	if (count <= 0)
+	{
+		LabelColumn (label, tooltip);
+		ImGui::TextDisabled ("-");
+		return 0;
+	}
+
+	WidgetId (id, sizeof (id), label);
+	LabelColumn (label, tooltip);
+	ImGui::SetNextItemWidth (RowWidth (0.0f));
+
+	if (ImGui::BeginCombo (id, (*value >= 0 && *value < count) ? items[*value] : ""))
+	{
+		if (ImGui::IsWindowAppearing ())
+		{
+			g_combo_filter[0] = '\0';
+			ImGui::SetKeyboardFocusHere ();
+		}
+
+		ImGui::SetNextItemWidth (ImGui::GetContentRegionAvail ().x);
+		const bool enter = ImGui::InputTextWithHint ("##filter", "search...", g_combo_filter, sizeof (g_combo_filter),
+		                                             ImGuiInputTextFlags_EnterReturnsTrue);
+
+		int shown = 0;
+		int single = -1;
+
+		for (int i = 0; i < count; i++)
+		{
+			if (!QRGuiTextHas (items[i], g_combo_filter))
+				continue;
+
+			ImGui::PushID (i);
+
+			if (ImGui::Selectable (items[i], i == *value))
+			{
+				*value = i;
+				changed = 1;
+			}
+
+			ImGui::PopID ();
+			shown++;
+			single = i;
+		}
+
+		if (enter && shown == 1)
+		{
+			*value = single;
+			changed = 1;
+			ImGui::CloseCurrentPopup ();
+		}
+
+		if (shown == 0)
+			ImGui::TextDisabled ("no match");
+
+		ImGui::EndCombo ();
+	}
+
+	ItemTooltip (tooltip);
+
+	return changed;
+}
+
+int QR_GUI_ResetButton (const char *label, int enabled)
+{
+	char id[192];
+	std::snprintf (id, sizeof (id), "##reset_%s", label);
+
+	const ImVec2 prev_max = ImGui::GetItemRectMax ();
+	const float  after    = (prev_max.x - ImGui::GetWindowPos ().x) + ImGui::GetStyle ().ItemSpacing.x;
+	const float  right    = ImGui::GetWindowContentRegionMax ().x - kResetButtonSize;
+	const float  x        = right > after ? right : after;
+
+	ImGui::SameLine (x);
+	ImGui::SetCursorPosY (ImGui::GetCursorPosY () +
+	                      (ImGui::GetFrameHeight () - kResetButtonSize) * 0.5f);
+
+	if (!enabled)
+		ImGui::BeginDisabled ();
+
+	ImGui::PushStyleColor (ImGuiCol_Button, ImVec4 (0.16f, 0.17f, 0.21f, 0.85f));
+	const bool pressed = ImGui::Button (id, ImVec2 (kResetButtonSize, kResetButtonSize));
+	ImGui::PopStyleColor ();
+
+	const ImVec2 mn  = ImGui::GetItemRectMin ();
+	const ImVec2 mx  = ImGui::GetItemRectMax ();
+	const ImU32  col = ImGui::GetColorU32 (ImGuiCol_Text, enabled ? 1.0f : 0.45f);
+	ImDrawList  *dl  = ImGui::GetWindowDrawList ();
+
+	const ImVec2 c ((mn.x + mx.x) * 0.5f, (mn.y + mx.y) * 0.5f);
+	const float  r  = kResetButtonSize * 0.27f;
+	const float  a0 = kPi * 0.35f;
+	const float  a1 = kPi * 1.85f;
+
+	dl->PathArcTo (c, r, a0, a1, 24);
+	dl->PathStroke (col, 0, 1.5f);
+
+	const ImVec2 p (c.x + r * cosf (a1), c.y + r * sinf (a1));
+	const ImVec2 dir (cosf (a1), sinf (a1));
+	const ImVec2 tang (-dir.y, dir.x);
+	const float  head = 3.4f;
+
+	dl->AddTriangleFilled (ImVec2 (p.x + tang.x * head * 1.4f, p.y + tang.y * head * 1.4f),
+	                       ImVec2 (p.x + dir.x * head, p.y + dir.y * head),
+	                       ImVec2 (p.x - dir.x * head, p.y - dir.y * head), col);
+
+	ImGui::SetItemTooltip ("Reset to the original value");
+
+	if (!enabled)
+		ImGui::EndDisabled ();
+
+	return pressed ? 1 : 0;
+}
+
+void QR_GUI_PushDisabled (int disabled)
+{
+	if (!disabled)
+		return;
+
+	ImGui::BeginDisabled ();
+	++g_disabled_depth;
+}
+
+void QR_GUI_PopDisabled (void)
+{
+	if (g_disabled_depth <= 0)
+		return;
+
+	ImGui::EndDisabled ();
+	--g_disabled_depth;
+}
+
+int QR_GUI_Section (const char *label, int default_open)
+{
+	ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_Framed;
+	if (default_open)
+		flags |= ImGuiTreeNodeFlags_DefaultOpen;
+
+	return ImGui::CollapsingHeader (label, flags) ? 1 : 0;
 }
 
 

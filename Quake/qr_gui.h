@@ -68,10 +68,15 @@ int  QR_GUI_ProcessEvent (const void *sdl_event);
 // across UI mode transitions. Safe no-op when the bridge is not ready.
 void QR_GUI_ClearInputState (void);
 
+// Returns 1 while a GUI text field has keyboard focus.
+int  QR_GUI_WantsKeyboard (void);
 // Tells ImGui to draw the mouse cursor itself.
 void QR_GUI_SetMouseCursor (int enable);
 
-// ----- dialogs & canvas widgets -----
+// ----- panels, dialogs & canvas widgets -----
+
+void QR_GUI_BeginPanel (const char *id, int x, int y, int width, int height);
+void QR_GUI_EndPanel (void);
 
 void QR_GUI_Backdrop (float alpha);
 int  QR_GUI_BeginDialog (const char *title, float width);
@@ -82,11 +87,17 @@ void QR_GUI_CanvasLine (float x0, float y0, float x1, float y1, uint32_t argb, f
 void QR_GUI_CanvasRect (float x0, float y0, float x1, float y1, uint32_t argb);
 void QR_GUI_CanvasCircle (float cx, float cy, float radius, uint32_t argb, float thickness, int filled);
 void QR_GUI_CanvasText (float x, float y, uint32_t argb, const char *text);
+void QR_GUI_BeginScroll (void);
+void QR_GUI_EndScroll (void);
 
 void QR_GUI_LabelDim (const char *text);
 void QR_GUI_LabelRight (const char *text);
+void QR_GUI_Separator (void);
+void QR_GUI_SectionHeader (const char *label);
+void QR_GUI_SectionTitle (const char *label);
 void QR_GUI_Spacing (void);
 void QR_GUI_SameLine (void);
+void QR_GUI_Tooltip (const char *text);
 // Widens the padding of the dialog opened between these two calls.
 void QR_GUI_PushWindowPadding (float x, float y);
 void QR_GUI_PopWindowPadding (void);
@@ -96,6 +107,14 @@ float QR_GUI_TextWidth (const char *text);
 int  QR_GUI_CtrlDown (void);
 
 int  QR_GUI_Button (const char *label);
+int  QR_GUI_Checkbox (const char *label, int *value, const char *tooltip);
+int  QR_GUI_SliderFloatFmt (const char *label, float *value, float min, float max, const char *format, const char *tooltip);
+int  QR_GUI_Combo (const char *label, int *value, const char *const *items, int count, const char *tooltip);
+int  QR_GUI_ComboFiltered (const char *label, int *value, const char *const *items, int count, const char *tooltip);
+int  QR_GUI_ResetButton (const char *label, int enabled);
+void QR_GUI_PushDisabled (int disabled);
+void QR_GUI_PopDisabled (void);
+int  QR_GUI_Section (const char *label, int default_open);
 
 // ----- the rt_stats readout -----
 

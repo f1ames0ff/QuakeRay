@@ -99,17 +99,19 @@ static const rt_wfx_glow_style_t *RT_WeaponFX_GetGlowStyle (int kind)
 
 typedef struct
 {
-	const qmodel_t *model;
-	float           min_x;
-	float           max_x;
-	float           tip_min_y;
-	float           tip_max_y;
-	float           tip_min_z;
-	float           tip_max_z;
-	float           muzzle_local[RT_WFX_MAX_MUZZLES][3];
-	float           haze_local[3];
-	int             muzzle_count;
-	qboolean        valid;
+	const qmodel_t   *model;
+	const aliashdr_t *hdr;
+	const QrVertex   *rtvertices;
+	float             min_x;
+	float             max_x;
+	float             tip_min_y;
+	float             tip_max_y;
+	float             tip_min_z;
+	float             tip_max_z;
+	float             muzzle_local[RT_WFX_MAX_MUZZLES][3];
+	float             haze_local[3];
+	int               muzzle_count;
+	qboolean          valid;
 } rt_wfx_geom_cache_t;
 
 static float               rt_wfx_heat[RT_WFX_COUNT];
@@ -124,6 +126,7 @@ static double              rt_wfx_next_smoke_time;
 static rt_wfx_geom_cache_t rt_wfx_geom_cache;
 static const qmodel_t     *rt_wfx_muzzle_model;
 static vec3_t              rt_wfx_muzzle_world[RT_WFX_MAX_MUZZLES];
+static vec3_t              rt_wfx_muzzle_cam_fru;
 static vec3_t              rt_wfx_haze_world;
 static int                 rt_wfx_muzzle_count;
 static int                 rt_wfx_muzzle_cursor;
@@ -424,11 +427,14 @@ static void RT_WeaponFX_PopulateMuzzles (const QrVertex           *pose0,
 
 static const rt_wfx_geom_cache_t *RT_WeaponFX_EnsureGeomCache (const qmodel_t *model, const aliashdr_t *hdr)
 {
-	if (rt_wfx_geom_cache.model == model && rt_wfx_geom_cache.valid)
+	if (rt_wfx_geom_cache.valid && rt_wfx_geom_cache.model == model &&
+	    rt_wfx_geom_cache.hdr == hdr && model && rt_wfx_geom_cache.rtvertices == model->rtvertices)
 		return &rt_wfx_geom_cache;
 
 	rt_wfx_geom_cache = (rt_wfx_geom_cache_t){0};
 	rt_wfx_geom_cache.model = model;
+	rt_wfx_geom_cache.hdr = hdr;
+	rt_wfx_geom_cache.rtvertices = model ? model->rtvertices : NULL;
 
 	if (!model || !model->rtvertices || !hdr || hdr->numverts_vbo <= 0)
 		return &rt_wfx_geom_cache;
@@ -482,6 +488,14 @@ void RT_WeaponFX_Init (void)
 	Cmd_AddCommand ("rt_test_weapon_heat", RT_WeaponFX_TestHeat_f);
 }
 
+void RT_WeaponFX_InvalidateGeomCache (void)
+{
+	rt_wfx_geom_cache = (rt_wfx_geom_cache_t){0};
+	rt_wfx_muzzle_model = NULL;
+	rt_wfx_muzzle_count = 0;
+	rt_wfx_muzzle_valid = false;
+}
+
 void RT_WeaponFX_Clear (void)
 {
 	RT_WeaponFX_ResetHeatArray ();
@@ -489,7 +503,7 @@ void RT_WeaponFX_Clear (void)
 	{
 		rt_wfx_last_fire_time[i] = 0.0;
 	}
-	rt_wfx_geom_cache = (rt_wfx_geom_cache_t){0};
+	RT_WeaponFX_InvalidateGeomCache ();
 
 	rt_wfx_clock = 0.0;
 	rt_wfx_prev_realtime = realtime;
@@ -498,7 +512,6 @@ void RT_WeaponFX_Clear (void)
 	rt_wfx_prev_ammo = 0;
 	rt_wfx_prev_frame = 0;
 	rt_wfx_next_smoke_time = 0.0;
-	rt_wfx_muzzle_model = NULL;
 	for (int m = 0; m < RT_WFX_MAX_MUZZLES; m++)
 	{
 		rt_wfx_muzzle_world[m][0] = 0.0f;
@@ -508,9 +521,7 @@ void RT_WeaponFX_Clear (void)
 	rt_wfx_haze_world[0] = 0.0f;
 	rt_wfx_haze_world[1] = 0.0f;
 	rt_wfx_haze_world[2] = 0.0f;
-	rt_wfx_muzzle_count = 0;
 	rt_wfx_muzzle_cursor = 0;
-	rt_wfx_muzzle_valid = false;
 }
 
 static void RT_WeaponFX_ResetRuntimeState (void)
@@ -738,7 +749,34 @@ void RT_WeaponFX_CaptureViewmodelMuzzle (const qmodel_t *model, const aliashdr_t
 	RT_WeaponFX_TransformPoint (transform, cache->haze_local, rt_wfx_haze_world);
 	rt_wfx_muzzle_count = cache->muzzle_count;
 	rt_wfx_muzzle_model = model;
+	{
+		double sx = 0.0, sy = 0.0, sz = 0.0;
+		for (int m = 0; m < cache->muzzle_count; m++)
+		{
+			sx += (double)rt_wfx_muzzle_world[m][0];
+			sy += (double)rt_wfx_muzzle_world[m][1];
+			sz += (double)rt_wfx_muzzle_world[m][2];
+		}
+		const float inv = 1.0f / (float)cache->muzzle_count;
+		const vec3_t delta = {
+			(float)(sx * inv) - r_refdef.vieworg[0],
+			(float)(sy * inv) - r_refdef.vieworg[1],
+			(float)(sz * inv) - r_refdef.vieworg[2],
+		};
+		rt_wfx_muzzle_cam_fru[0] = DotProduct (delta, vpn);
+		rt_wfx_muzzle_cam_fru[1] = DotProduct (delta, vright);
+		rt_wfx_muzzle_cam_fru[2] = DotProduct (delta, vup);
+	}
 	rt_wfx_muzzle_valid = true;
+}
+
+qboolean RT_WeaponFX_GetActiveMuzzleLocal (vec3_t out_cam_fru)
+{
+	if (!rt_wfx_muzzle_valid || rt_wfx_muzzle_count <= 0 || rt_wfx_muzzle_model != cl.viewent.model)
+		return false;
+
+	VectorCopy (rt_wfx_muzzle_cam_fru, out_cam_fru);
+	return true;
 }
 
 static float RT_WeaponFX_ComputeGlow (int kind)

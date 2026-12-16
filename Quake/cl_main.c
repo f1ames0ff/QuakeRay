@@ -30,9 +30,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_pinned_nails.h"
 #include "r_fluid_fx.h"
 #include "r_water_splash_math.h"
+#include "rt_weapon_fx.h"
+#include "rt_weapons.h"
 #include "qr_physics.h"
 #include "tasks.h"
 #include "../shared/rt_frame_policy.h"
+#include "../shared/rt_viewmodel_math.h"
 
 extern int SV_HullPointContents (hull_t *hull, int num, vec3_t p);
 
@@ -75,6 +78,7 @@ entity_t **cl_visedicts;
 extern cvar_t r_lerpmodels, r_lerpmove; // johnfitz
 extern float  host_netinterval;         // Spike
 extern cvar_t rt_muzzleoffs_x, rt_muzzleoffs_y, rt_muzzleoffs_z;
+extern cvar_t rt_viewm_pos, rt_viewm_scale;
 extern qboolean rt_lavaeffects;
 extern float    rt_viewmodel_depth_near;
 extern float    rt_viewmodel_depth_far;
@@ -942,6 +946,122 @@ static void CL_RelinkEntitiesSlice (int slice_index, void *raw)
 		CL_RelinkEntitiesRange (start, end, ctx);
 }
 
+#define RT_PROJ_VIS_MAX_ENTITIES 2048
+
+typedef struct
+{
+	const qmodel_t *model;
+	double          spawn_time;
+	vec3_t          offset;
+} rt_proj_vis_entry_t;
+
+static rt_proj_vis_entry_t rt_proj_vis_entries[RT_PROJ_VIS_MAX_ENTITIES];
+static double              rt_local_fire_time = -1.0;
+static int                 rt_local_prev_ammo = -1;
+static int                 rt_local_prev_weapon = -1;
+static int                 rt_local_prev_vframe = 0;
+
+static void RT_UpdateLocalFireTime (void)
+{
+	if (cls.signon < SIGNONS || cl.entities == NULL || cl.time < rt_local_fire_time)
+	{
+		rt_local_fire_time = -1.0;
+		rt_local_prev_ammo = cl.stats[STAT_AMMO];
+		rt_local_prev_weapon = cl.stats[STAT_ACTIVEWEAPON];
+		rt_local_prev_vframe = cl.viewent.frame;
+		return;
+	}
+
+	const entity_t *player = &cl.entities[cl.viewentity];
+	const int       cur_ammo = cl.stats[STAT_AMMO];
+	const int       cur_weapon = cl.stats[STAT_ACTIVEWEAPON];
+	const int       cur_vframe = cl.viewent.frame;
+
+	if ((player->effects & EF_MUZZLEFLASH) ||
+	    (cur_weapon == rt_local_prev_weapon && cur_ammo < rt_local_prev_ammo) ||
+	    (cur_vframe > 0 && rt_local_prev_vframe == 0))
+	{
+		rt_local_fire_time = cl.time;
+	}
+
+	rt_local_prev_ammo = cur_ammo;
+	rt_local_prev_weapon = cur_weapon;
+	rt_local_prev_vframe = cur_vframe;
+}
+
+static void RT_ApplyRightHandProjectileOffset (int ent_idx, entity_t *ent, int modelflags, vec3_t oldorg)
+{
+	if (ent_idx <= 0 || ent_idx >= RT_PROJ_VIS_MAX_ENTITIES)
+		return;
+
+	rt_proj_vis_entry_t *entry = &rt_proj_vis_entries[ent_idx];
+	if (CVAR_TO_INT32 (rt_viewm_pos) != 1 || chase_active.value != 0.0f || ent->model == NULL ||
+	    ent->model->type == mod_brush || (modelflags & EF_ROTATE) || ent_idx == cl.viewentity || ent_idx <= cl.maxclients)
+	{
+		entry->model = NULL;
+		return;
+	}
+
+	const qboolean newly_spawned = ent->forcelink || (ent->lerpflags & LERP_RESETMOVE);
+	if (newly_spawned && entry->model != ent->model)
+	{
+		vec3_t eye, fwd, right, up, delta, cam_fru, muzzle_world;
+		VectorCopy (cl.entities[cl.viewentity].origin, eye);
+		eye[2] += cl.stats[STAT_VIEWHEIGHT];
+		AngleVectors (cl.viewangles, fwd, right, up);
+		VectorSubtract (ent->origin, eye, delta);
+
+		const double since_fire = (rt_local_fire_time >= 0.0) ? (cl.time - rt_local_fire_time) : -1.0;
+		if (RT_WeaponProjectileSpawnMatch (delta, fwd, since_fire))
+		{
+			const float            vm_scale = CVAR_TO_FLOAT (rt_viewm_scale) > 0.0f ? CVAR_TO_FLOAT (rt_viewm_scale) : 1.0f;
+			const int              variant = RT_WEAPONS_ModelVariant (cl.viewent.model);
+			const rt_weapon_pose_t pose = RT_WEAPONS_GetPose (cl.viewent.model ? cl.viewent.model->name : NULL, 1, variant);
+
+			VectorCopy (eye, muzzle_world);
+			if (RT_WeaponFX_GetActiveMuzzleLocal (cam_fru))
+			{
+				VectorMA (muzzle_world, cam_fru[0] / vm_scale, fwd, muzzle_world);
+				VectorMA (muzzle_world, cam_fru[1] / vm_scale, right, muzzle_world);
+				VectorMA (muzzle_world, cam_fru[2] / vm_scale, up, muzzle_world);
+			}
+			else
+			{
+				VectorMA (muzzle_world, 16.0f, fwd, muzzle_world);
+				VectorMA (muzzle_world, pose.offset[1], right, muzzle_world);
+				VectorMA (muzzle_world, pose.offset[2], up, muzzle_world);
+			}
+
+			VectorMA (muzzle_world, pose.muzzle_offset[0], fwd, muzzle_world);
+			VectorMA (muzzle_world, pose.muzzle_offset[1], right, muzzle_world);
+			VectorMA (muzzle_world, pose.muzzle_offset[2], up, muzzle_world);
+
+			VectorSubtract (muzzle_world, ent->origin, entry->offset);
+			entry->spawn_time = cl.time;
+			entry->model = ent->model;
+		}
+	}
+
+	if (entry->model == ent->model && cl.time >= entry->spawn_time)
+	{
+		const float frac_rem = RT_WeaponProjectileBlendFactor (cl.time - entry->spawn_time, RT_WEAPON_PROJ_BLEND_SEC);
+		if (frac_rem > 0.0f)
+		{
+			VectorMA (ent->origin, frac_rem, entry->offset, ent->origin);
+			if (newly_spawned)
+				VectorCopy (ent->origin, oldorg);
+		}
+		else
+		{
+			entry->model = NULL;
+		}
+	}
+	else if (entry->model != NULL && (entry->model != ent->model || cl.time < entry->spawn_time))
+	{
+		entry->model = NULL;
+	}
+}
+
 static void CL_RelinkOffsetLight (const entity_t *ent, dlight_t *dl)
 {
 	if (ent == &cl.entities[cl.viewentity])
@@ -964,9 +1084,16 @@ static void CL_CommitEntityDlights (int i, entity_t *ent)
 #if RT_RENDERER
 		if (ent == &cl.entities[cl.viewentity])
 		{
+			float right_offs = 0.0f;
+			if (CVAR_TO_INT32 (rt_viewm_pos) == 1 && !chase_active.value)
+			{
+				const int              variant = RT_WEAPONS_ModelVariant (cl.viewent.model);
+				const rt_weapon_pose_t pose = RT_WEAPONS_GetPose (cl.viewent.model ? cl.viewent.model->name : NULL, 1, variant);
+				right_offs = pose.offset[1] + pose.muzzle_offset[1];
+			}
 			RT_OffsetFromCamera (
 				dl->origin,
-				CVAR_TO_FLOAT (rt_muzzleoffs_x),
+				CVAR_TO_FLOAT (rt_muzzleoffs_x) + right_offs,
 				CVAR_TO_FLOAT (rt_muzzleoffs_y),
 				CVAR_TO_FLOAT (rt_muzzleoffs_z));
 		}
@@ -1092,7 +1219,10 @@ static qboolean CL_CommitEntityTrailsAndEmit (int i, entity_t *ent, const float 
 
 static void CL_RelinkCommitEntity (int i, entity_t *ent, const cl_relink_result_t *res, const cl_relink_ctx_t *ctx)
 {
+	vec3_t   oldorg;
 	uint32_t modelflags = res->modelflags;
+
+	VectorCopy (res->oldorg, oldorg);
 
 	if (res->state == CL_RELINK_ATTACH)
 	{
@@ -1103,10 +1233,12 @@ static void CL_RelinkCommitEntity (int i, entity_t *ent, const cl_relink_result_
 			ent->angles[1] = ctx->bobjrotate;
 	}
 
+	RT_ApplyRightHandProjectileOffset (i, ent, (int)modelflags, oldorg);
+
 	CL_TrackFlyingSpike (i, ent);
 	R_FluidFX_TrackEntity (i, ent);
 	CL_CheckEntityScreenLiquids (ent, modelflags);
-	CL_CheckEntityWaterSplash (i, ent, res->oldorg, ctx->frametime);
+	CL_CheckEntityWaterSplash (i, ent, oldorg, ctx->frametime);
 
 	if (ent->forcelink || ent->lerpflags & LERP_RESETMOVE)
 		CL_ResetTrail (ent);
@@ -1116,7 +1248,7 @@ static void CL_RelinkCommitEntity (int i, entity_t *ent, const cl_relink_result_
 
 	CL_CommitEntityDlights (i, ent);
 
-	if (!CL_CommitEntityTrailsAndEmit (i, ent, res->oldorg, ctx->frametime))
+	if (!CL_CommitEntityTrailsAndEmit (i, ent, oldorg, ctx->frametime))
 		return;
 
 	// RT: don't ignore viewer
@@ -1141,7 +1273,8 @@ static void CL_RelinkCommit (const cl_relink_ctx_t *ctx)
 		if (cl_relink_results[i].state == CL_RELINK_REMOVED)
 		{
 			any_removed = true;
-			break;
+			if (i < RT_PROJ_VIS_MAX_ENTITIES)
+				rt_proj_vis_entries[i].model = NULL;
 		}
 	}
 
@@ -1203,6 +1336,8 @@ void CL_RelinkEntities (void)
 	}
 
 	bobjrotate = anglemod (100 * cl.time);
+
+	RT_UpdateLocalFireTime ();
 
 	R_FluidFX_BeginFrame ();
 

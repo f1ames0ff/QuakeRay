@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "photocam.h"
 #include "observer.h"
+#include "rt_wpn_calib.h"
 
 static qboolean textmode;
 
@@ -946,6 +947,9 @@ void IN_SendKeyEvents (void)
 
 	while (SDL_PollEvent (&event))
 	{
+		if (RT_WpnCalib_GuiProcessEvent (&event))
+			continue;
+
 		switch (event.type)
 		{
 		case SDL_WINDOWEVENT:

@@ -32,6 +32,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cursor.h"
 #include "rt_material.h"
 #include "rt_lights.h"
+#include "rt_weapons.h"
+#include "rt_wpn_calib.h"
 #include "rt_light_volume_local.h"
 #include "rt_idtech8_policy.h"
 #include "rt_distortions.h"
@@ -481,6 +483,7 @@ CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	CVAR_DEF_T (rt_viewm_wide, "1.05") \
 	CVAR_DEF_T (rt_viewm_scale, "0.32") \
 	CVAR_DEF_T (rt_viewm_normalize, "1") \
+	CVAR_DEF_T (rt_viewm_pos, "0") \
 	\
 	CVAR_DEF_T (rt_hud_minimal, "1") \
 	CVAR_DEF_T (rt_hud_padding, "8") \
@@ -4302,6 +4305,7 @@ static void GL_InitInstance (void)
 
 	RT_MAT_Init ();
 	RT_LIGHT_Init ();
+	RT_WEAPONS_Init ();
 
 	PhotoCam_Init ();
 	if (COM_CheckParm ("-developer"))
@@ -4413,6 +4417,7 @@ void GL_BeginRenderingTask (void *data)
 	QrResult r = VID_StartFrameWithFallback (&info);
 	RT_Prof_End (RT_PROF_BEGIN, prof_begin);
 	QR_CHECK (r);
+	TexMgr_NotifyFrameStarted ();
 
 	request_shaders_reload = false;
 
@@ -5878,6 +5883,8 @@ void VID_Shutdown (void)
 		    QR_GUI_Shutdown ();
 		    RT_MAT_Shutdown ();
 		    RT_LIGHT_Shutdown ();
+		    RT_WEAPONS_Shutdown ();
+		    TexMgr_DrainDeferredMaterials (true);
 		    QrResult r = qrDestroyInstance (vulkan_globals.instance);
 			QR_CHECK (r);
 			VID_CleanupReadbackBuffer ();
@@ -6438,6 +6445,13 @@ void VID_Init (void)
 
 static void VID_UpdateMouseGrab (void)
 {
+	if (RT_WpnCalib_CursorActive () && key_dest == key_game)
+	{
+		IN_FreeCursorForGui ();
+		SDL_ShowCursor (SDL_DISABLE);
+		return;
+	}
+
 	if (key_dest == key_console || key_dest == key_menu)
 	{
 		if (modestate == MS_WINDOWED)

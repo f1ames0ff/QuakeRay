@@ -24,8 +24,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 void     RT_WeaponFX_Init (void);
 void     RT_WeaponFX_Clear (void);
+void     RT_WeaponFX_InvalidateGeomCache (void);
 void     RT_WeaponFX_Update (void);
 void     RT_WeaponFX_CaptureViewmodelMuzzle (const qmodel_t *model, const aliashdr_t *hdr, const QrTransform *transform);
+qboolean RT_WeaponFX_GetActiveMuzzleLocal (vec3_t out_cam_fru);
 qboolean RT_WeaponFX_BuildHeatedVertices (const qmodel_t *model, const aliashdr_t *hdr, const QrVertex *poseVerts,
                                           int numVerts, int firstVert, const QrVertex **outVerts);
 qboolean RT_WeaponFX_GetHeatHaze (vec3_t outOrigin, float *outRadius, float *outHeight, float *outStrength);

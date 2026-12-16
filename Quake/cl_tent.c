@@ -23,8 +23,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "rt_distortions.h"
+#include "rt_weapon_fx.h"
+#include "rt_weapons.h"
 #include "r_fluid_fx.h"
 #include "qr_physics.h"
+
+extern cvar_t rt_viewm_pos;
 
 int      num_temp_entities;
 entity_t cl_temp_entities[MAX_TEMP_ENTITIES];
@@ -456,6 +460,30 @@ void CL_UpdateTEnts (void)
 		if (b->entity == cl.viewentity && cl.entities)
 		{
 			VectorCopy (cl.entities[cl.viewentity].origin, b->start);
+			if (CVAR_TO_INT32 (rt_viewm_pos) == 1 && !chase_active.value)
+			{
+				vec3_t                 fwd, right, up, cam_fru;
+				const int              variant = RT_WEAPONS_ModelVariant (cl.viewent.model);
+				const rt_weapon_pose_t pose = RT_WEAPONS_GetPose (cl.viewent.model ? cl.viewent.model->name : NULL, 1, variant);
+
+				AngleVectors (cl.viewangles, fwd, right, up);
+				b->start[2] += cl.stats[STAT_VIEWHEIGHT];
+				if (RT_WeaponFX_GetActiveMuzzleLocal (cam_fru))
+				{
+					VectorMA (b->start, cam_fru[0], fwd, b->start);
+					VectorMA (b->start, cam_fru[1], right, b->start);
+					VectorMA (b->start, cam_fru[2], up, b->start);
+				}
+				else
+				{
+					VectorMA (b->start, 12.0f, fwd, b->start);
+					VectorMA (b->start, pose.offset[1], right, b->start);
+					VectorMA (b->start, pose.offset[2], up, b->start);
+				}
+				VectorMA (b->start, pose.muzzle_offset[0], fwd, b->start);
+				VectorMA (b->start, pose.muzzle_offset[1], right, b->start);
+				VectorMA (b->start, pose.muzzle_offset[2], up, b->start);
+			}
 		}
 
 		// calculate pitch and yaw
