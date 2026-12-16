@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "photocam.h"
 #include "observer.h"
+#include "rt_wpn_calib.h"
 
 static qboolean textmode;
 
@@ -938,13 +939,24 @@ static void IN_DebugKeyEvent (SDL_Event *event)
 		Sys_DoubleTime ());
 }
 
+static qboolean IN_PollSdlEventForEngine (SDL_Event *event)
+{
+	while (SDL_PollEvent (event))
+	{
+		if (RT_WpnCalib_GuiProcessEvent (event))
+			continue;
+		return true;
+	}
+	return false;
+}
+
 void IN_SendKeyEvents (void)
 {
 	SDL_Event event;
 	int       key;
 	qboolean  down;
 
-	while (SDL_PollEvent (&event))
+	while (IN_PollSdlEventForEngine (&event))
 	{
 		switch (event.type)
 		{

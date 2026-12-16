@@ -25,7 +25,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 // on the same machine.
 
 #include "quakedef.h"
+#include "r_gpu_part.h"
 #include "rt_material.h"
+#include "rt_weapon_fx.h"
 #include <qray/rig.h>
 #include "qr_monster_rules.h"
 #include "qr_physics.h"
@@ -358,8 +360,13 @@ static void Mod_EnhancedModels_f (cvar_t *var)
 	int       i;
 	qmodel_t *mod;
 
+	(void)var;
+
 	GL_SynchronizeEndRenderingTask ();
 	RT_StaticAliasClear ();
+	RT_WeaponFX_InvalidateGeomCache ();
+	if (!isDedicated)
+		R_GpuParticles_Clear ();
 	QR_Physics_PreReloadModels ();
 
 	extern gltexture_t *playertextures[MAX_SCOREBOARD];
@@ -388,6 +395,14 @@ static void Mod_EnhancedModels_f (cvar_t *var)
 			cl.entities[i].lerpflags |= LERP_RESETANIM | LERP_RESETANIM2;
 		for (i = 0; i < cl.maxclients; i++)
 			R_TranslateNewPlayerSkin (i);
+	}
+	if (cl.static_entities)
+	{
+		for (i = 0; i < cl.num_statics; i++)
+		{
+			if (cl.static_entities[i])
+				cl.static_entities[i]->lerpflags |= LERP_RESETANIM | LERP_RESETANIM2;
+		}
 	}
 	cl.viewent.lerpflags |= LERP_RESETANIM | LERP_RESETANIM2;
 

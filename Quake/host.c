@@ -1106,6 +1106,7 @@ void _Host_Frame (double time)
 
 	GL_SynchronizeEndRenderingTask ();
 	assert (Atomic_LoadUInt32 (&rt_end_task_running) == 0);
+	TexMgr_DrainDeferredMaterials (false);
 	const double t_after_sync = Host_BenchMark ();
 
 	RT_Prof_Update ();

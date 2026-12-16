@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <qray/effects_policy.h>
 #include "../shared/rt_frame_policy.h"
 #include "rt_idtech8_policy.h"
+#include "rt_wpn_calib.h"
 #include "../shared/menu_options_logic.h"
 #include "../shared/vid_texfilter.h"
 #include <stdbool.h>
@@ -308,6 +309,7 @@ extern cvar_t host_maxfps;
 extern cvar_t cl_bob;
 extern cvar_t cl_rollangle;
 extern cvar_t v_gunkick;
+extern cvar_t rt_viewm_pos;
 extern cvar_t crosshair;
 extern cvar_t crosshair_def;
 extern cvar_t crosshair_size;
@@ -2296,6 +2298,7 @@ enum
 	GAMEPLAY_OPT_SMOKE,
 	GAMEPLAY_OPT_WEAPON_HEAT,
 	GAMEPLAY_OPT_SHOWGUN,
+	GAMEPLAY_OPT_WEAPON_POS,
 	GAMEPLAY_OPT_GUNKICK,
 	GAMEPLAY_OPT_VIEWBOB,
 	GAMEPLAY_OPT_VIEWROLL,
@@ -2443,6 +2446,11 @@ static void M_GameplayOptions_AdjustViewOption (int opt, int dir, qboolean mouse
 	case GAMEPLAY_OPT_SHOWGUN:
 		Cvar_SetValue ("r_drawviewmodel", ((int)r_drawviewmodel.value + 2 + dir) % 2);
 		M_BeginWorldPreview (GAMEPLAY_OPT_SHOWGUN);
+		break;
+	case GAMEPLAY_OPT_WEAPON_POS:
+		if (dir != 0)
+			Cvar_SetValueQuick (&rt_viewm_pos, CVAR_TO_INT32 (rt_viewm_pos) == 1 ? 0.0f : 1.0f);
+		M_BeginWorldPreview (GAMEPLAY_OPT_WEAPON_POS);
 		break;
 	case GAMEPLAY_OPT_GUNKICK:
 		Cvar_SetValue ("v_gunkick", ((int)v_gunkick.value + 3 + dir) % 3);
@@ -2603,6 +2611,10 @@ static void M_GameplayOptions_DrawViewRow (cb_context_t *cbx, int opt, int y)
 	case GAMEPLAY_OPT_SHOWGUN:
 		M_Print (cbx, MENU_LABEL_X, y, "Show Gun");
 		M_DrawCheckbox (cbx, MENU_VALUE_X, y, r_drawviewmodel.value);
+		break;
+	case GAMEPLAY_OPT_WEAPON_POS:
+		M_Print (cbx, MENU_LABEL_X, y, "Weapon Position");
+		M_Print (cbx, MENU_VALUE_X, y, CVAR_TO_INT32 (rt_viewm_pos) == 1 ? "modern" : "classic");
 		break;
 	case GAMEPLAY_OPT_GUNKICK:
 		M_Print (cbx, MENU_LABEL_X, y, "Gun Kick");
@@ -6216,6 +6228,14 @@ static void M_Menu_Credits_f (void) {}
 //=============================================================================
 /* Menu Subsystem */
 
+static void M_DevmodeChanged_f (cvar_t *var)
+{
+	if (CVAR_TO_BOOL (*var))
+		RT_WpnCalib_Register ();
+	else
+		RT_WpnCalib_Unregister ();
+}
+
 void M_Init (void)
 {
 	Cmd_AddCommand ("togglemenu", M_ToggleMenu_f);
@@ -6242,6 +6262,9 @@ void M_Init (void)
 	Cvar_RegisterVariable (&ui_mouse);
 	Cvar_RegisterVariable (&ui_live_preview);
 	Cvar_RegisterVariable (&qr_devmode);
+	Cvar_SetCallback (&qr_devmode, M_DevmodeChanged_f);
+	if (COM_CheckParm ("-devmode") || COM_CheckParm ("-developer"))
+		Cvar_SetValueQuick (&qr_devmode, 1.0f);
 }
 
 void M_NewGame (void)

@@ -26,15 +26,17 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "rt_lights.h"
 #include "rt_weapon_fx.h"
+#include "rt_weapons.h"
 #include "qr_physics.h"
 #include "rt_alias_instancing.h"
 #include "rt_render_ownership.h"
+#include "../shared/rt_viewmodel_math.h"
 
 extern cvar_t r_lerpmodels, r_lerpmove; // johnfitz
 extern cvar_t scr_fov;
 
 extern cvar_t rt_model_rough, rt_model_metal, rt_enable_pvs, rt_alias_persistent, rt_alias_instancing;
-extern cvar_t rt_viewm_fovscale, rt_viewm_wide, rt_viewm_scale, rt_viewm_normalize;
+extern cvar_t rt_viewm_fovscale, rt_viewm_wide, rt_viewm_scale, rt_viewm_normalize, rt_viewm_pos;
 extern cvar_t rt_upload_trace;
 
 static uint32_t RT_AliasClusterOverride (int cluster)
@@ -200,102 +202,22 @@ GetPoseVertices(const qmodel_t* m, const aliashdr_t* hdr, int pose1, int pose2, 
     return tempstorage;
 }
 
-typedef struct
+static void RT_FillViewmBounds (const aliashdr_t *paliashdr, const qmodel_t *model, float mins[3], float maxs[3])
 {
-    const char *model;
-    float       factor;
-} rt_viewm_norm_manual_t;
-
-static const rt_viewm_norm_manual_t rt_viewm_norm_manual[] = {
-    {"v_axe", 0.90f},
-    {"v_shot", 1.15f},
-    {"v_shot2", 1.20f},
-    {"v_nail", 1.20f},
-    {"v_nail2", 1.29f},
-    {"v_rock", 1.1f},
-    {"v_rock2", 1.05f},
-    {"v_light", 0.95f},
-};
-
-static float RT_ViewmodelNormalizeManual (const char *modelname)
-{
-    float  factor = 0.0f;
-    size_t match = 0;
-
-    if (modelname == NULL)
-        return 0.0f;
-
-    for (size_t i = 0; i < sizeof (rt_viewm_norm_manual) / sizeof (rt_viewm_norm_manual[0]); i++)
+    for (int axis = 0; axis < 3; axis++)
     {
-        const char *found = strstr (modelname, rt_viewm_norm_manual[i].model);
+        mins[axis] = paliashdr->frames[0].bboxmin.v[axis];
+        maxs[axis] = paliashdr->frames[0].bboxmax.v[axis];
+    }
 
-        if (found == NULL || rt_viewm_norm_manual[i].factor <= 0.0f)
-            continue;
-
-        const size_t length = strlen (rt_viewm_norm_manual[i].model);
-        const char   boundary = found[length];
-
-        if (boundary != '\0' && boundary != '.' && boundary != '_')
-            continue;
-
-        if (length > match)
+    if (!(maxs[0] > mins[0] && maxs[1] > mins[1] && maxs[2] > mins[2]) && model != NULL)
+    {
+        for (int axis = 0; axis < 3; axis++)
         {
-            match = length;
-            factor = rt_viewm_norm_manual[i].factor;
+            mins[axis] = model->mins[axis];
+            maxs[axis] = model->maxs[axis];
         }
     }
-
-    return factor;
-}
-
-#define RT_VIEWM_NORMALIZE_SPAN 0.64f
-
-static float RT_ViewmodelProjectedSpan (const float mins[3], const float maxs[3], const float origin[3],
-                                        const float scale[3], const float fov[2])
-{
-    float umin = 1e30f, umax = -1e30f, vmin = 1e30f, vmax = -1e30f;
-
-    for (int corner = 0; corner < 8; corner++)
-    {
-        const float cx = (corner & 1) ? maxs[0] : mins[0];
-        const float cy = (corner & 2) ? maxs[1] : mins[1];
-        const float cz = (corner & 4) ? maxs[2] : mins[2];
-
-        const float depth = origin[0] + scale[0] * cx;
-        if (depth <= 0.5f)
-            continue;
-
-        const float u = (origin[1] + scale[1] * cy) * fov[0] / depth;
-        const float v = (origin[2] + scale[2] * cz) * fov[1] / depth;
-
-        if (u < umin) umin = u;
-        if (u > umax) umax = u;
-        if (v < vmin) vmin = v;
-        if (v > vmax) vmax = v;
-    }
-
-    if (umin > umax)
-        return 0.0f;
-
-    const float du = umax - umin;
-    const float dv = vmax - vmin;
-
-    return sqrtf (du * du + dv * dv);
-}
-
-static float RT_ViewmodelNormalizeScale (const aliashdr_t *hdr, const float mins[3], const float maxs[3],
-                                         const float fovscalex, const float fovscaley)
-{
-    if (!(maxs[0] > mins[0] && maxs[1] > mins[1] && maxs[2] > mins[2]))
-        return 1.0f;
-
-    const float fov[2] = {fovscalex, fovscaley};
-    const float span = RT_ViewmodelProjectedSpan (mins, maxs, hdr->scale_origin, hdr->scale, fov);
-
-    if (!(span > 1e-4f))
-        return 1.0f;
-
-    return CLAMP (0.2f, RT_VIEWM_NORMALIZE_SPAN / span, 5.0f);
 }
 
 static QrTransform RT_GetAliasModelTransform(const aliashdr_t* paliashdr, lerpdata_t* lerpdata, qboolean isfirstperson,
@@ -307,11 +229,6 @@ static QrTransform RT_GetAliasModelTransform(const aliashdr_t* paliashdr, lerpda
 
     float fovscalex = 1.0f;
     float fovscaley = 1.0f;
-    if (isfirstperson && CVAR_TO_FLOAT(rt_viewm_fovscale) > 0)
-    {
-        fovscalex = CVAR_TO_FLOAT(rt_viewm_fovscale) * CVAR_TO_FLOAT(rt_viewm_wide);
-        fovscaley = CVAR_TO_FLOAT(rt_viewm_fovscale);
-    }
 
     // The model is scaled about its own zero here and the zero itself is moved
     // towards the eye by V_CalcRefdef, so the whole weapon is scaled about the eye.
@@ -321,78 +238,76 @@ static QrTransform RT_GetAliasModelTransform(const aliashdr_t* paliashdr, lerpda
         viewmscale = CVAR_TO_FLOAT(rt_viewm_scale);
     }
 
-    float sizescale = 1.0f;
-    float center[3] = {0.0f, 0.0f, 0.0f};
+    rt_weapon_pose_t pose = RT_WeaponPoseDefault (0);
+    float            uniform_scale = 1.0f;
+    float            center[3] = {0.0f, 0.0f, 0.0f};
+    float            mins[3] = {0.0f, 0.0f, 0.0f};
+    float            maxs[3] = {0.0f, 0.0f, 0.0f};
     if (isfirstperson)
     {
-        float mins[3], maxs[3];
-        for (int axis = 0; axis < 3; axis++)
-        {
-            mins[axis] = paliashdr->frames[0].bboxmin.v[axis];
-            maxs[axis] = paliashdr->frames[0].bboxmax.v[axis];
-        }
-
-        if (!(maxs[0] > mins[0] && maxs[1] > mins[1] && maxs[2] > mins[2]))
-        {
-            for (int axis = 0; axis < 3; axis++)
-            {
-                mins[axis] = model->mins[axis];
-                maxs[axis] = model->maxs[axis];
-            }
-        }
-
+        RT_FillViewmBounds (paliashdr, model, mins, maxs);
         for (int axis = 0; axis < 3; axis++)
             center[axis] = 0.5f * (mins[axis] + maxs[axis]);
 
-        if (maxs[0] > mins[0] && maxs[1] > mins[1] && maxs[2] > mins[2])
-        {
-            const float normalize = CLAMP(0.0f, CVAR_TO_FLOAT(rt_viewm_normalize), 1.0f);
-            if (normalize > 0.0f)
-            {
-                const float manual = RT_ViewmodelNormalizeManual (model->name);
-                const float factor = manual > 0.0f ? manual
-                                                   : RT_ViewmodelNormalizeScale(paliashdr, mins, maxs, fovscalex, fovscaley);
+        const int   pos_mode = RT_WeaponNormalizeMode (CVAR_TO_INT32 (rt_viewm_pos));
+        const int   variant = (paliashdr && paliashdr->poseverttype != PV_QUAKE1)
+                                  ? RT_WEAPON_VARIANT_ENHANCED
+                                  : RT_WEAPON_VARIANT_CLASSIC;
+        const float normalize = CLAMP (0.0f, CVAR_TO_FLOAT (rt_viewm_normalize), 1.0f);
+        pose = RT_WEAPONS_GetPose (model != NULL ? model->name : NULL, pos_mode, variant);
+        uniform_scale = 1.0f + normalize * (pose.scale - 1.0f);
 
-                sizescale = 1.0f + normalize * (factor - 1.0f);
-            }
+        const float eff_fovscale = RT_WeaponEffectiveFovScale (pose.fov_scale, CVAR_TO_FLOAT (rt_viewm_fovscale));
+        const float eff_wide = RT_WeaponEffectiveWide (pose.wide, CVAR_TO_FLOAT (rt_viewm_wide));
+        if (eff_fovscale > 0.0f)
+        {
+            fovscalex = eff_fovscale * (eff_wide > 0.0f ? eff_wide : 1.0f);
+            fovscaley = eff_fovscale;
         }
     }
 
-    const float centerPull = 1.0f - sizescale;
+    const float cx_world = viewmscale * (paliashdr->scale_origin[0] + paliashdr->scale[0] * center[0] + pose.offset[0]);
+    const float cy_world = viewmscale * (fovscalex * (paliashdr->scale_origin[1] + paliashdr->scale[1] * center[1]) - pose.offset[1]);
+    const float cz_world = viewmscale * (fovscaley * (paliashdr->scale_origin[2] + paliashdr->scale[2] * center[2]) + pose.offset[2]);
 
     float translation_matrix[16];
-    TranslationMatrix(translation_matrix,
-                      viewmscale * (paliashdr->scale_origin[0] + centerPull * paliashdr->scale[0] * center[0]),
-                      viewmscale * fovscalex * (paliashdr->scale_origin[1] + centerPull * paliashdr->scale[1] * center[1]),
-                      viewmscale * fovscaley * (paliashdr->scale_origin[2] + centerPull * paliashdr->scale[2] * center[2]));
+    TranslationMatrix(translation_matrix, cx_world, cy_world, cz_world);
     MatrixMultiply(model_matrix, translation_matrix);
 
+    if (pose.angles[1] != 0.0f)
+    {
+        float rotation_matrix[16];
+        RotationMatrix (rotation_matrix, (float)(-pose.angles[1] * M_PI_DIV_180), 0.0f, 0.0f, 1.0f);
+        MatrixMultiply (model_matrix, rotation_matrix);
+    }
+    if (pose.angles[0] != 0.0f)
+    {
+        float rotation_matrix[16];
+        RotationMatrix (rotation_matrix, (float)(-pose.angles[0] * M_PI_DIV_180), 0.0f, 1.0f, 0.0f);
+        MatrixMultiply (model_matrix, rotation_matrix);
+    }
+    if (pose.angles[2] != 0.0f)
+    {
+        float rotation_matrix[16];
+        RotationMatrix (rotation_matrix, (float)(pose.angles[2] * M_PI_DIV_180), 1.0f, 0.0f, 0.0f);
+        MatrixMultiply (model_matrix, rotation_matrix);
+    }
+
     float scale_matrix[16];
-    ScaleMatrix(scale_matrix, paliashdr->scale[0] * viewmscale * sizescale,
-                paliashdr->scale[1] * fovscalex * viewmscale * sizescale,
-                paliashdr->scale[2] * fovscaley * viewmscale * sizescale);
+    ScaleMatrix(scale_matrix, paliashdr->scale[0] * viewmscale * uniform_scale,
+                paliashdr->scale[1] * fovscalex * viewmscale * uniform_scale,
+                paliashdr->scale[2] * fovscaley * viewmscale * uniform_scale);
     MatrixMultiply(model_matrix, scale_matrix);
+
+    if (center[0] != 0.0f || center[1] != 0.0f || center[2] != 0.0f)
+    {
+        float recenter_matrix[16];
+        TranslationMatrix (recenter_matrix, -center[0], -center[1], -center[2]);
+        MatrixMultiply (model_matrix, recenter_matrix);
+    }
 
     if (isfirstperson)
     {
-        float mins[3];
-        float maxs[3];
-
-        for (int axis = 0; axis < 3; axis++)
-        {
-            mins[axis] = paliashdr->frames[0].bboxmin.v[axis];
-            maxs[axis] = paliashdr->frames[0].bboxmax.v[axis];
-        }
-
-        if (!(maxs[0] > mins[0] && maxs[1] > mins[1] && maxs[2] > mins[2]))
-        {
-            for (int axis = 0; axis < 3; axis++)
-            {
-                mins[axis] = model->mins[axis];
-                maxs[axis] = model->maxs[axis];
-            }
-        }
-
         float minDepth = 1e30f;
         float maxDepth = -1e30f;
 

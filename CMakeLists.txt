@@ -481,6 +481,8 @@ set(CORE_SOURCES
     Quake/rt_effects.c
     Quake/rt_effects_bridge.cpp
     Quake/rt_weapon_fx.c
+    Quake/rt_weapons.c
+    Quake/rt_wpn_calib.c
     Quake/rt_pkz.c
     Quake/rt_stats_gui.c
     Quake/qr_gpu_context.cpp
@@ -905,6 +907,21 @@ if(BUILD_TESTING)
     endif()
 
     add_test(NAME rt_phase12_fastpath_tests COMMAND rt_phase12_fastpath_tests)
+
+    add_executable(viewmodel_math_tests
+        tests/viewmodel_math_tests.c
+    )
+    target_include_directories(viewmodel_math_tests PRIVATE
+        ${CMAKE_SOURCE_DIR}/shared
+    )
+    if(MSVC)
+        target_compile_options(viewmodel_math_tests PRIVATE /W4 /WX)
+    else()
+        target_compile_options(viewmodel_math_tests PRIVATE -Wall -Wextra -Werror)
+        target_link_libraries(viewmodel_math_tests PRIVATE m)
+    endif()
+    add_test(NAME viewmodel_math_tests COMMAND viewmodel_math_tests)
+    set_tests_properties(viewmodel_math_tests PROPERTIES TIMEOUT 30)
 
     add_executable(gui_draw_tests tests/gui_draw_tests.cpp Quake/qr_gui.cpp)
     target_include_directories(gui_draw_tests PRIVATE
