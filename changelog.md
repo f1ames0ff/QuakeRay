@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.83.0
+
+### Added & Fixed
+- **Classic/Modern weapon positioning & calibrated weapon poses** — added the `Weapon Position` (`classic` / `modern`) setting to the **Gameplay** menu (`rt_viewm_pos`), baked visually calibrated per-model 3D poses for both classic (`.mdl`) and enhanced (`.md5mesh`) standard Quake weapons into `Quake/rt_weapons.c` with layered `qray.weapons.yaml` override support, aligned first-person projectiles, muzzle flashes, and lightning beams in Modern mode with a multiplayer local-fire safeguard, and added a devmode ImGui calibrator (`rt_wpn_calibrate`) plus `viewmodel_math_tests`.
+- **Safe runtime toggling of enhanced models (`r_enhancedmodels`)** — deferred bindless material destruction in `gl_texmgr.c` across 3 ray-traced frames (`TexMgr_NotifyFrameStarted` / `TexMgr_DrainDeferredMaterials`) and invalidated weapon-FX geometry caches, GPU particles, and static entity animation state in `Mod_EnhancedModels_f` to prevent GPU faults when toggling enhanced models mid-game.
+
 ## v0.82.0
 
 ### Changed & Fixed
