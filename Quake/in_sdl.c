@@ -939,17 +939,25 @@ static void IN_DebugKeyEvent (SDL_Event *event)
 		Sys_DoubleTime ());
 }
 
+static qboolean IN_PollSdlEventForEngine (SDL_Event *event)
+{
+	while (SDL_PollEvent (event))
+	{
+		if (RT_WpnCalib_GuiProcessEvent (event))
+			continue;
+		return true;
+	}
+	return false;
+}
+
 void IN_SendKeyEvents (void)
 {
 	SDL_Event event;
 	int       key;
 	qboolean  down;
 
-	while (SDL_PollEvent (&event))
+	while (IN_PollSdlEventForEngine (&event))
 	{
-		if (RT_WpnCalib_GuiProcessEvent (&event))
-			continue;
-
 		switch (event.type)
 		{
 		case SDL_WINDOWEVENT:

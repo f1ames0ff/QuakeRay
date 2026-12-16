@@ -145,9 +145,9 @@ static texmgr_deferred_mat_t texmgr_deferred_mats[TEXMGR_DEFERRED_MAT_CAP];
 static uint32_t              texmgr_deferred_head = 0u;
 static uint32_t              texmgr_deferred_tail = 0u;
 static uint32_t              texmgr_deferred_len = 0u;
-static atomic_uint32_t       texmgr_deferred_pending = 0u;
-static atomic_uint32_t       texmgr_any_frame_started = 0u;
-static atomic_uint32_t       texmgr_rt_frame_serial = 0u;
+static atomic_uint32_t       texmgr_deferred_pending;
+static atomic_uint32_t       texmgr_any_frame_started;
+static atomic_uint32_t       texmgr_rt_frame_serial;
 
 /* Caller must hold rtspecial_mutex (and never vice versa for texmgr_mutex).
    Deferring qrDestroyMaterial by 3 RT frames keeps bindless descriptor slots

@@ -435,6 +435,35 @@ entity_t *CL_NewTempEntity (void)
 CL_UpdateTEnts
 =================
 */
+static void RT_ApplyModernBeamStart (beam_t *b)
+{
+	if (CVAR_TO_INT32 (rt_viewm_pos) != 1 || chase_active.value != 0.0f)
+		return;
+
+	vec3_t                 fwd, right, up, cam_fru;
+	const int              variant = RT_WEAPONS_ModelVariant (cl.viewent.model);
+	const char            *mname = cl.viewent.model ? cl.viewent.model->name : NULL;
+	const rt_weapon_pose_t pose = RT_WEAPONS_GetPose (mname, 1, variant);
+
+	AngleVectors (cl.viewangles, fwd, right, up);
+	b->start[2] += cl.stats[STAT_VIEWHEIGHT];
+	if (RT_WeaponFX_GetActiveMuzzleLocal (cam_fru))
+	{
+		VectorMA (b->start, cam_fru[0], fwd, b->start);
+		VectorMA (b->start, cam_fru[1], right, b->start);
+		VectorMA (b->start, cam_fru[2], up, b->start);
+	}
+	else
+	{
+		VectorMA (b->start, 12.0f, fwd, b->start);
+		VectorMA (b->start, pose.offset[1], right, b->start);
+		VectorMA (b->start, pose.offset[2], up, b->start);
+	}
+	VectorMA (b->start, pose.muzzle_offset[0], fwd, b->start);
+	VectorMA (b->start, pose.muzzle_offset[1], right, b->start);
+	VectorMA (b->start, pose.muzzle_offset[2], up, b->start);
+}
+
 void CL_UpdateTEnts (void)
 {
 	int       i, j; // johnfitz -- use j instead of using i twice, so we don't corrupt memory
@@ -460,30 +489,7 @@ void CL_UpdateTEnts (void)
 		if (b->entity == cl.viewentity && cl.entities)
 		{
 			VectorCopy (cl.entities[cl.viewentity].origin, b->start);
-			if (CVAR_TO_INT32 (rt_viewm_pos) == 1 && !chase_active.value)
-			{
-				vec3_t                 fwd, right, up, cam_fru;
-				const int              variant = RT_WEAPONS_ModelVariant (cl.viewent.model);
-				const rt_weapon_pose_t pose = RT_WEAPONS_GetPose (cl.viewent.model ? cl.viewent.model->name : NULL, 1, variant);
-
-				AngleVectors (cl.viewangles, fwd, right, up);
-				b->start[2] += cl.stats[STAT_VIEWHEIGHT];
-				if (RT_WeaponFX_GetActiveMuzzleLocal (cam_fru))
-				{
-					VectorMA (b->start, cam_fru[0], fwd, b->start);
-					VectorMA (b->start, cam_fru[1], right, b->start);
-					VectorMA (b->start, cam_fru[2], up, b->start);
-				}
-				else
-				{
-					VectorMA (b->start, 12.0f, fwd, b->start);
-					VectorMA (b->start, pose.offset[1], right, b->start);
-					VectorMA (b->start, pose.offset[2], up, b->start);
-				}
-				VectorMA (b->start, pose.muzzle_offset[0], fwd, b->start);
-				VectorMA (b->start, pose.muzzle_offset[1], right, b->start);
-				VectorMA (b->start, pose.muzzle_offset[2], up, b->start);
-			}
+			RT_ApplyModernBeamStart (b);
 		}
 
 		// calculate pitch and yaw

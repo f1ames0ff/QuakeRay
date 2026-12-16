@@ -1017,6 +1017,26 @@ void SCR_TileClear (cb_context_t *cbx)
 SCR_DrawGUI
 ==================
 */
+static void SCR_DrawGuiOverlays (void)
+{
+	const qboolean stats_on = RT_StatsEnabled ();
+	const int      dtal_dbg = (int) CVAR_TO_FLOAT (rt_dtal_debug);
+	const qboolean calib_on = RT_WpnCalib_Active () && (key_dest == key_game);
+	const qboolean gui_on = calib_on || dtal_dbg == 2 || dtal_dbg == 3;
+	const qboolean record_on = RT_StatsRecording ();
+
+	if ((stats_on || gui_on || record_on) &&
+	    QR_GUI_BeginFrame (scr_gui_frame_serial, (float) host_frametime, glx, gly, glwidth, glheight, vid.height))
+	{
+		RT_StatsDrawGui ();
+		if (calib_on)
+			RT_WpnCalib_DrawGui (glwidth, glheight);
+		RT_DtalDebugDrawGui ((int) CVAR_TO_FLOAT (rt_dtal_debug), scr_gui_frame_serial, (float) host_frametime,
+		                     glx, gly, glwidth, glheight, vid.height);
+		QR_GUI_EndFrame ();
+	}
+}
+
 static void SCR_DrawGUI (void *unused)
 {
 	double        prof_gui = RT_Prof_Begin ();
@@ -1087,23 +1107,7 @@ static void SCR_DrawGUI (void *unused)
 			SCR_DrawClock (cbx);    // johnfitz
 			SCR_DrawConsole (cbx);
 			M_Draw (cbx);
-
-			const qboolean stats_on = RT_StatsEnabled ();
-			const int      dtal_dbg = (int) CVAR_TO_FLOAT (rt_dtal_debug);
-			const qboolean calib_on = RT_WpnCalib_Active () && (key_dest == key_game);
-			const qboolean gui_on = calib_on || dtal_dbg == 2 || dtal_dbg == 3;
-			const qboolean record_on = RT_StatsRecording ();
-
-			if ((stats_on || gui_on || record_on) &&
-			    QR_GUI_BeginFrame (scr_gui_frame_serial, (float) host_frametime, glx, gly, glwidth, glheight, vid.height))
-			{
-				RT_StatsDrawGui ();
-				if (calib_on)
-					RT_WpnCalib_DrawGui (glwidth, glheight);
-				RT_DtalDebugDrawGui ((int) CVAR_TO_FLOAT (rt_dtal_debug), scr_gui_frame_serial, (float) host_frametime,
-				                     glx, gly, glwidth, glheight, vid.height);
-				QR_GUI_EndFrame ();
-			}
+			SCR_DrawGuiOverlays ();
 		}
 	}
 	R_EndDebugUtilsLabel (cbx);

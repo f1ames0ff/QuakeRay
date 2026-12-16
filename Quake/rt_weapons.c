@@ -151,7 +151,7 @@ static rt_weapon_entry_t *RT_Weapons_GetOrAdd (const char *name)
 	}
 
 	rt_weapon_entry_t *entry = &rt_weapons_table[rt_weapons_count++];
-	memset (entry, 0, sizeof (*entry));
+	*entry = (rt_weapon_entry_t){0};
 	q_strlcpy (entry->name, name, sizeof (entry->name));
 	for (int v = 0; v < RT_WEAPON_VARIANT_COUNT; v++)
 	{
@@ -271,7 +271,8 @@ static void RT_Weapons_YamlScalar (const yaml_node_t *node, char *out, size_t ou
 	size_t len = node->data.scalar.length;
 	if (len >= out_size)
 		len = out_size - 1;
-	memcpy (out, node->data.scalar.value, len);
+	for (size_t i = 0; i < len; i++)
+		out[i] = (char)node->data.scalar.value[i];
 	out[len] = '\0';
 }
 
@@ -410,11 +411,40 @@ static qboolean RT_Weapons_ParseWeaponNode (yaml_document_t *doc, const char *wn
 	return true;
 }
 
+static int RT_Weapons_ParseMappingRoot (yaml_document_t *document, yaml_node_t *root)
+{
+	int loaded = 0;
+
+	if (!root || root->type != YAML_MAPPING_NODE)
+		return 0;
+
+	for (yaml_node_pair_t *rp = root->data.mapping.pairs.start; rp < root->data.mapping.pairs.top; rp++)
+	{
+		char         rkey[64];
+		yaml_node_t *rk = yaml_document_get_node (document, rp->key);
+		yaml_node_t *rv = yaml_document_get_node (document, rp->value);
+		RT_Weapons_YamlScalar (rk, rkey, sizeof (rkey));
+		if (q_strcasecmp (rkey, "qray_weapons") != 0 || !rv || rv->type != YAML_MAPPING_NODE)
+			continue;
+
+		for (yaml_node_pair_t *wp = rv->data.mapping.pairs.start; wp < rv->data.mapping.pairs.top; wp++)
+		{
+			char         wname[64];
+			yaml_node_t *wk = yaml_document_get_node (document, wp->key);
+			yaml_node_t *wv = yaml_document_get_node (document, wp->value);
+			RT_Weapons_YamlScalar (wk, wname, sizeof (wname));
+			if (wname[0] && wv && wv->type == YAML_MAPPING_NODE && RT_Weapons_ParseWeaponNode (document, wname, wv))
+				loaded++;
+		}
+	}
+
+	return loaded;
+}
+
 static int RT_Weapons_ParseText (const char *buf, int len)
 {
 	yaml_parser_t   parser;
 	yaml_document_t document;
-	int             loaded = 0;
 
 	if (!buf || len <= 0)
 		return 0;
@@ -431,32 +461,7 @@ static int RT_Weapons_ParseText (const char *buf, int len)
 		return 0;
 	}
 
-	yaml_node_t *root = yaml_document_get_root_node (&document);
-	if (root && root->type == YAML_MAPPING_NODE)
-	{
-		for (yaml_node_pair_t *rp = root->data.mapping.pairs.start; rp < root->data.mapping.pairs.top; rp++)
-		{
-			char         rkey[64];
-			yaml_node_t *rk = yaml_document_get_node (&document, rp->key);
-			yaml_node_t *rv = yaml_document_get_node (&document, rp->value);
-			RT_Weapons_YamlScalar (rk, rkey, sizeof (rkey));
-			if (q_strcasecmp (rkey, "qray_weapons") != 0 || !rv || rv->type != YAML_MAPPING_NODE)
-				continue;
-
-			for (yaml_node_pair_t *wp = rv->data.mapping.pairs.start; wp < rv->data.mapping.pairs.top; wp++)
-			{
-				char         wname[64];
-				yaml_node_t *wk = yaml_document_get_node (&document, wp->key);
-				yaml_node_t *wv = yaml_document_get_node (&document, wp->value);
-				RT_Weapons_YamlScalar (wk, wname, sizeof (wname));
-				if (!wname[0] || !wv || wv->type != YAML_MAPPING_NODE)
-					continue;
-				if (RT_Weapons_ParseWeaponNode (&document, wname, wv))
-					loaded++;
-			}
-		}
-	}
-
+	const int loaded = RT_Weapons_ParseMappingRoot (&document, yaml_document_get_root_node (&document));
 	yaml_document_delete (&document);
 	yaml_parser_delete (&parser);
 	return loaded;
@@ -511,8 +516,8 @@ static searchpath_t **RT_Weapons_BuildSearchpathOrder (int *out_count)
 	if (total <= 0)
 		return NULL;
 
-	rev = (searchpath_t **)Mem_Alloc ((size_t)total * sizeof (*rev));
-	prec = (searchpath_t **)Mem_Alloc ((size_t)total * sizeof (*prec));
+	rev = (searchpath_t **)Mem_Alloc ((size_t)total * sizeof (void *));
+	prec = (searchpath_t **)Mem_Alloc ((size_t)total * sizeof (void *));
 	for (s = com_searchpaths; s; s = s->next)
 		rev[total - 1 - idx++] = s;
 
@@ -534,7 +539,7 @@ static searchpath_t **RT_Weapons_BuildSearchpathOrder (int *out_count)
 		}
 	}
 
-	Mem_Free (rev);
+	Mem_Free ((void *)rev);
 	*out_count = out;
 	return prec;
 }
@@ -570,7 +575,7 @@ void RT_WEAPONS_Reload (void)
 		}
 	}
 	if (prec)
-		Mem_Free (prec);
+		Mem_Free ((void *)prec);
 
 	if (com_gamedir[0])
 	{
@@ -847,6 +852,82 @@ static void RT_Weapons_Fov_f (void)
 	RT_Weapons_CommitHeldPose (stem, mode, variant, entry);
 }
 
+enum
+{
+	WPN_NUDGE_NONE = 0,
+	WPN_NUDGE_SCALE,
+	WPN_NUDGE_OFF_X,
+	WPN_NUDGE_OFF_Y,
+	WPN_NUDGE_OFF_Z,
+	WPN_NUDGE_PITCH,
+	WPN_NUDGE_YAW,
+	WPN_NUDGE_ROLL,
+	WPN_NUDGE_MUZ_X,
+	WPN_NUDGE_MUZ_Y,
+	WPN_NUDGE_MUZ_Z,
+	WPN_NUDGE_FOV,
+	WPN_NUDGE_WIDE,
+};
+
+static int RT_Weapons_ResolveNudgeField (const char *axis)
+{
+	static const struct
+	{
+		const char *name;
+		int         field;
+	} kNudgeMap[] = {
+		{"scale",     WPN_NUDGE_SCALE},
+		{"x",         WPN_NUDGE_OFF_X},
+		{"fwd",       WPN_NUDGE_OFF_X},
+		{"forward",   WPN_NUDGE_OFF_X},
+		{"y",         WPN_NUDGE_OFF_Y},
+		{"right",     WPN_NUDGE_OFF_Y},
+		{"z",         WPN_NUDGE_OFF_Z},
+		{"up",        WPN_NUDGE_OFF_Z},
+		{"pitch",     WPN_NUDGE_PITCH},
+		{"yaw",       WPN_NUDGE_YAW},
+		{"roll",      WPN_NUDGE_ROLL},
+		{"mx",        WPN_NUDGE_MUZ_X},
+		{"my",        WPN_NUDGE_MUZ_Y},
+		{"mz",        WPN_NUDGE_MUZ_Z},
+		{"fov",       WPN_NUDGE_FOV},
+		{"fov_scale", WPN_NUDGE_FOV},
+		{"wide",      WPN_NUDGE_WIDE},
+	};
+
+	for (size_t i = 0; i < countof (kNudgeMap); i++)
+	{
+		if (q_strcasecmp (axis, kNudgeMap[i].name) == 0)
+			return kNudgeMap[i].field;
+	}
+	return WPN_NUDGE_NONE;
+}
+
+static qboolean RT_Weapons_ApplyNudgeField (rt_weapon_pose_t *p, int field, float delta)
+{
+	switch (field)
+	{
+	case WPN_NUDGE_SCALE: p->scale += delta; return true;
+	case WPN_NUDGE_OFF_X: p->offset[0] += delta; return true;
+	case WPN_NUDGE_OFF_Y: p->offset[1] += delta; return true;
+	case WPN_NUDGE_OFF_Z: p->offset[2] += delta; return true;
+	case WPN_NUDGE_PITCH: p->angles[0] += delta; return true;
+	case WPN_NUDGE_YAW:   p->angles[1] += delta; return true;
+	case WPN_NUDGE_ROLL:  p->angles[2] += delta; return true;
+	case WPN_NUDGE_MUZ_X: p->muzzle_offset[0] += delta; return true;
+	case WPN_NUDGE_MUZ_Y: p->muzzle_offset[1] += delta; return true;
+	case WPN_NUDGE_MUZ_Z: p->muzzle_offset[2] += delta; return true;
+	case WPN_NUDGE_FOV:
+		p->fov_scale = RT_WeaponEffectiveFovScale (p->fov_scale, CVAR_TO_FLOAT (rt_viewm_fovscale)) + delta;
+		return true;
+	case WPN_NUDGE_WIDE:
+		p->wide = RT_WeaponEffectiveWide (p->wide, CVAR_TO_FLOAT (rt_viewm_wide)) + delta;
+		return true;
+	default:
+		return false;
+	}
+}
+
 static void RT_Weapons_Nudge_f (void)
 {
 	if (Cmd_Argc () < 3)
@@ -861,35 +942,10 @@ static void RT_Weapons_Nudge_f (void)
 	if (!entry)
 		return;
 
-	const char       *axis = Cmd_Argv (1);
-	const float       delta = (float)atof (Cmd_Argv (2));
-	rt_weapon_pose_t *p = &entry->poses[variant][mode];
-
-	if (q_strcasecmp (axis, "scale") == 0)
-		p->scale += delta;
-	else if (q_strcasecmp (axis, "x") == 0 || q_strcasecmp (axis, "fwd") == 0 || q_strcasecmp (axis, "forward") == 0)
-		p->offset[0] += delta;
-	else if (q_strcasecmp (axis, "y") == 0 || q_strcasecmp (axis, "right") == 0)
-		p->offset[1] += delta;
-	else if (q_strcasecmp (axis, "z") == 0 || q_strcasecmp (axis, "up") == 0)
-		p->offset[2] += delta;
-	else if (q_strcasecmp (axis, "pitch") == 0)
-		p->angles[0] += delta;
-	else if (q_strcasecmp (axis, "yaw") == 0)
-		p->angles[1] += delta;
-	else if (q_strcasecmp (axis, "roll") == 0)
-		p->angles[2] += delta;
-	else if (q_strcasecmp (axis, "mx") == 0)
-		p->muzzle_offset[0] += delta;
-	else if (q_strcasecmp (axis, "my") == 0)
-		p->muzzle_offset[1] += delta;
-	else if (q_strcasecmp (axis, "mz") == 0)
-		p->muzzle_offset[2] += delta;
-	else if (q_strcasecmp (axis, "fov") == 0 || q_strcasecmp (axis, "fov_scale") == 0)
-		p->fov_scale = RT_WeaponEffectiveFovScale (p->fov_scale, CVAR_TO_FLOAT (rt_viewm_fovscale)) + delta;
-	else if (q_strcasecmp (axis, "wide") == 0)
-		p->wide = RT_WeaponEffectiveWide (p->wide, CVAR_TO_FLOAT (rt_viewm_wide)) + delta;
-	else
+	const char *axis = Cmd_Argv (1);
+	const float delta = (float)atof (Cmd_Argv (2));
+	const int   field = RT_Weapons_ResolveNudgeField (axis);
+	if (!RT_Weapons_ApplyNudgeField (&entry->poses[variant][mode], field, delta))
 	{
 		Con_Printf ("rt_wpn_nudge: unknown field '%s'\n", axis);
 		return;
@@ -946,19 +1002,59 @@ static void RT_Weapons_Reset_f (void)
 	RT_Weapons_PrintPose (stem, mode, variant, &entry->poses[variant][mode]);
 }
 
+static void RT_Weapons_WriteVec3Yaml (FILE *f, const char *indent, const char *key, int prec, const float v[3])
+{
+	char line[256];
+	char vals[128];
+
+	q_snprintf (vals, sizeof (vals), "%.*f, %.*f, %.*f", prec, v[0], prec, v[1], prec, v[2]);
+	q_snprintf (line, sizeof (line), "%s  %s: [%s]\n", indent, key, vals);
+	fputs (line, f);
+}
+
+static void RT_Weapons_WriteScalarYaml (FILE *f, const char *indent, const char *key, float val)
+{
+	char line[256];
+
+	q_snprintf (line, sizeof (line), "%s  %s: %.4f\n", indent, key, val);
+	fputs (line, f);
+}
+
 static void RT_Weapons_WritePoseYaml (FILE *f, const char *indent, const char *label, const rt_weapon_pose_t *p)
 {
-	fprintf (f, "%s%s:\n", indent, label);
-	fprintf (f, "%s  scale: %.4f\n", indent, p->scale);
-	fprintf (f, "%s  offset: [%.4f, %.4f, %.4f]\n", indent, p->offset[0], p->offset[1], p->offset[2]);
-	fprintf (f, "%s  angles: [%.3f, %.3f, %.3f]\n", indent, p->angles[0], p->angles[1], p->angles[2]);
+	char line[256];
+
+	q_snprintf (line, sizeof (line), "%s%s:\n", indent, label);
+	fputs (line, f);
+	RT_Weapons_WriteScalarYaml (f, indent, "scale", p->scale);
+	RT_Weapons_WriteVec3Yaml (f, indent, "offset", 4, p->offset);
+	RT_Weapons_WriteVec3Yaml (f, indent, "angles", 3, p->angles);
 	if (p->fov_scale > 0.0f)
-		fprintf (f, "%s  fov_scale: %.4f\n", indent, p->fov_scale);
+		RT_Weapons_WriteScalarYaml (f, indent, "fov_scale", p->fov_scale);
 	if (p->wide > 0.0f)
-		fprintf (f, "%s  wide: %.4f\n", indent, p->wide);
+		RT_Weapons_WriteScalarYaml (f, indent, "wide", p->wide);
 	if (p->muzzle_offset[0] != 0.0f || p->muzzle_offset[1] != 0.0f || p->muzzle_offset[2] != 0.0f)
-		fprintf (f, "%s  muzzle_offset: [%.4f, %.4f, %.4f]\n", indent,
-		         p->muzzle_offset[0], p->muzzle_offset[1], p->muzzle_offset[2]);
+		RT_Weapons_WriteVec3Yaml (f, indent, "muzzle_offset", 4, p->muzzle_offset);
+}
+
+static void RT_Weapons_WriteEntryYaml (FILE *f, const rt_weapon_entry_t *e)
+{
+	char line[128];
+
+	q_snprintf (line, sizeof (line), "  %s:\n", e->name);
+	fputs (line, f);
+	if (e->has_pose[RT_WEAPON_VARIANT_CLASSIC][0])
+		RT_Weapons_WritePoseYaml (f, "    ", "classic", &e->poses[RT_WEAPON_VARIANT_CLASSIC][0]);
+	if (e->has_pose[RT_WEAPON_VARIANT_CLASSIC][1])
+		RT_Weapons_WritePoseYaml (f, "    ", "modern", &e->poses[RT_WEAPON_VARIANT_CLASSIC][1]);
+	if (e->has_pose[RT_WEAPON_VARIANT_ENHANCED][0] || e->has_pose[RT_WEAPON_VARIANT_ENHANCED][1])
+	{
+		fputs ("    enhanced:\n", f);
+		if (e->has_pose[RT_WEAPON_VARIANT_ENHANCED][0])
+			RT_Weapons_WritePoseYaml (f, "      ", "classic", &e->poses[RT_WEAPON_VARIANT_ENHANCED][0]);
+		if (e->has_pose[RT_WEAPON_VARIANT_ENHANCED][1])
+			RT_Weapons_WritePoseYaml (f, "      ", "modern", &e->poses[RT_WEAPON_VARIANT_ENHANCED][1]);
+	}
 }
 
 qboolean RT_WEAPONS_SaveFile (char *out_path, size_t out_path_size)
@@ -981,34 +1077,19 @@ qboolean RT_WEAPONS_SaveFile (char *out_path, size_t out_path_size)
 		return false;
 	}
 
-	fprintf (f,
-	         "# QuakeRay per-weapon viewmodel calibration\n"
-	         "#   classic / modern: classic (.mdl) centered/modern poses (and fallback for enhanced if omitted)\n"
-	         "#   enhanced.classic / enhanced.modern: optional enhanced (.md5mesh/.md3) poses\n"
-	         "#   scale: uniform 3D scale\n"
-	         "#   offset: [forward, right, up] in unscaled Quake units\n"
-	         "#   angles: [pitch, yaw, roll] in degrees (+yaw turns barrel right, +pitch tilts up)\n"
-	         "#   fov_scale / wide: optional per-weapon projection overrides (omitted = inherit global cvars)\n"
-	         "#   muzzle_offset: [forward, right, up] visual projectile/lightning tweak in modern mode\n\n"
-	         "qray_weapons:\n");
+	fputs ("# QuakeRay per-weapon viewmodel calibration\n"
+	       "#   classic / modern: classic (.mdl) centered/modern poses (and fallback for enhanced if omitted)\n"
+	       "#   enhanced.classic / enhanced.modern: optional enhanced (.md5mesh/.md3) poses\n"
+	       "#   scale: uniform 3D scale\n"
+	       "#   offset: [forward, right, up] in unscaled Quake units\n"
+	       "#   angles: [pitch, yaw, roll] in degrees (+yaw turns barrel right, +pitch tilts up)\n"
+	       "#   fov_scale / wide: optional per-weapon projection overrides (omitted = inherit global cvars)\n"
+	       "#   muzzle_offset: [forward, right, up] visual projectile/lightning tweak in modern mode\n\n"
+	       "qray_weapons:\n",
+	       f);
 
 	for (int i = 0; i < rt_weapons_count; i++)
-	{
-		const rt_weapon_entry_t *e = &rt_weapons_table[i];
-		fprintf (f, "  %s:\n", e->name);
-		if (e->has_pose[RT_WEAPON_VARIANT_CLASSIC][0])
-			RT_Weapons_WritePoseYaml (f, "    ", "classic", &e->poses[RT_WEAPON_VARIANT_CLASSIC][0]);
-		if (e->has_pose[RT_WEAPON_VARIANT_CLASSIC][1])
-			RT_Weapons_WritePoseYaml (f, "    ", "modern", &e->poses[RT_WEAPON_VARIANT_CLASSIC][1]);
-		if (e->has_pose[RT_WEAPON_VARIANT_ENHANCED][0] || e->has_pose[RT_WEAPON_VARIANT_ENHANCED][1])
-		{
-			fprintf (f, "    enhanced:\n");
-			if (e->has_pose[RT_WEAPON_VARIANT_ENHANCED][0])
-				RT_Weapons_WritePoseYaml (f, "      ", "classic", &e->poses[RT_WEAPON_VARIANT_ENHANCED][0]);
-			if (e->has_pose[RT_WEAPON_VARIANT_ENHANCED][1])
-				RT_Weapons_WritePoseYaml (f, "      ", "modern", &e->poses[RT_WEAPON_VARIANT_ENHANCED][1]);
-		}
-	}
+		RT_Weapons_WriteEntryYaml (f, &rt_weapons_table[i]);
 
 	fclose (f);
 	Con_Printf ("RT: saved %d weapon entries to %s\n", rt_weapons_count, path);

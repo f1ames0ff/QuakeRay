@@ -989,14 +989,69 @@ static void RT_UpdateLocalFireTime (void)
 	rt_local_prev_vframe = cur_vframe;
 }
 
+static qboolean RT_CanOffsetModernProjectile (int ent_idx, const entity_t *ent, int modelflags)
+{
+	if (CVAR_TO_INT32 (rt_viewm_pos) != 1 || chase_active.value != 0.0f)
+		return false;
+	if (ent->model == NULL || ent->model->type == mod_brush || (modelflags & EF_ROTATE))
+		return false;
+	return ent_idx != cl.viewentity && ent_idx > cl.maxclients;
+}
+
+static void RT_ComputeModernMuzzleWorld (vec3_t eye, vec3_t fwd, vec3_t right, vec3_t up, vec3_t muzzle_world)
+{
+	const float            raw_scale = CVAR_TO_FLOAT (rt_viewm_scale);
+	const float            vm_scale = raw_scale > 0.0f ? raw_scale : 1.0f;
+	const int              variant = RT_WEAPONS_ModelVariant (cl.viewent.model);
+	const char            *mname = cl.viewent.model ? cl.viewent.model->name : NULL;
+	const rt_weapon_pose_t pose = RT_WEAPONS_GetPose (mname, 1, variant);
+	vec3_t                 cam_fru;
+
+	VectorCopy (eye, muzzle_world);
+	if (RT_WeaponFX_GetActiveMuzzleLocal (cam_fru))
+	{
+		VectorMA (muzzle_world, cam_fru[0] / vm_scale, fwd, muzzle_world);
+		VectorMA (muzzle_world, cam_fru[1] / vm_scale, right, muzzle_world);
+		VectorMA (muzzle_world, cam_fru[2] / vm_scale, up, muzzle_world);
+	}
+	else
+	{
+		VectorMA (muzzle_world, 16.0f, fwd, muzzle_world);
+		VectorMA (muzzle_world, pose.offset[1], right, muzzle_world);
+		VectorMA (muzzle_world, pose.offset[2], up, muzzle_world);
+	}
+
+	VectorMA (muzzle_world, pose.muzzle_offset[0], fwd, muzzle_world);
+	VectorMA (muzzle_world, pose.muzzle_offset[1], right, muzzle_world);
+	VectorMA (muzzle_world, pose.muzzle_offset[2], up, muzzle_world);
+}
+
+static void RT_TryRecordModernProjectile (rt_proj_vis_entry_t *entry, const entity_t *ent)
+{
+	vec3_t eye, fwd, right, up, delta, muzzle_world;
+
+	VectorCopy (cl.entities[cl.viewentity].origin, eye);
+	eye[2] += cl.stats[STAT_VIEWHEIGHT];
+	AngleVectors (cl.viewangles, fwd, right, up);
+	VectorSubtract (ent->origin, eye, delta);
+
+	const double since_fire = (rt_local_fire_time >= 0.0) ? (cl.time - rt_local_fire_time) : -1.0;
+	if (!RT_WeaponProjectileSpawnMatch (delta, fwd, since_fire))
+		return;
+
+	RT_ComputeModernMuzzleWorld (eye, fwd, right, up, muzzle_world);
+	VectorSubtract (muzzle_world, ent->origin, entry->offset);
+	entry->spawn_time = cl.time;
+	entry->model = ent->model;
+}
+
 static void RT_ApplyRightHandProjectileOffset (int ent_idx, entity_t *ent, int modelflags, vec3_t oldorg)
 {
 	if (ent_idx <= 0 || ent_idx >= RT_PROJ_VIS_MAX_ENTITIES)
 		return;
 
 	rt_proj_vis_entry_t *entry = &rt_proj_vis_entries[ent_idx];
-	if (CVAR_TO_INT32 (rt_viewm_pos) != 1 || chase_active.value != 0.0f || ent->model == NULL ||
-	    ent->model->type == mod_brush || (modelflags & EF_ROTATE) || ent_idx == cl.viewentity || ent_idx <= cl.maxclients)
+	if (!RT_CanOffsetModernProjectile (ent_idx, ent, modelflags))
 	{
 		entry->model = NULL;
 		return;
@@ -1004,62 +1059,24 @@ static void RT_ApplyRightHandProjectileOffset (int ent_idx, entity_t *ent, int m
 
 	const qboolean newly_spawned = ent->forcelink || (ent->lerpflags & LERP_RESETMOVE);
 	if (newly_spawned && entry->model != ent->model)
-	{
-		vec3_t eye, fwd, right, up, delta, cam_fru, muzzle_world;
-		VectorCopy (cl.entities[cl.viewentity].origin, eye);
-		eye[2] += cl.stats[STAT_VIEWHEIGHT];
-		AngleVectors (cl.viewangles, fwd, right, up);
-		VectorSubtract (ent->origin, eye, delta);
+		RT_TryRecordModernProjectile (entry, ent);
 
-		const double since_fire = (rt_local_fire_time >= 0.0) ? (cl.time - rt_local_fire_time) : -1.0;
-		if (RT_WeaponProjectileSpawnMatch (delta, fwd, since_fire))
-		{
-			const float            vm_scale = CVAR_TO_FLOAT (rt_viewm_scale) > 0.0f ? CVAR_TO_FLOAT (rt_viewm_scale) : 1.0f;
-			const int              variant = RT_WEAPONS_ModelVariant (cl.viewent.model);
-			const rt_weapon_pose_t pose = RT_WEAPONS_GetPose (cl.viewent.model ? cl.viewent.model->name : NULL, 1, variant);
-
-			VectorCopy (eye, muzzle_world);
-			if (RT_WeaponFX_GetActiveMuzzleLocal (cam_fru))
-			{
-				VectorMA (muzzle_world, cam_fru[0] / vm_scale, fwd, muzzle_world);
-				VectorMA (muzzle_world, cam_fru[1] / vm_scale, right, muzzle_world);
-				VectorMA (muzzle_world, cam_fru[2] / vm_scale, up, muzzle_world);
-			}
-			else
-			{
-				VectorMA (muzzle_world, 16.0f, fwd, muzzle_world);
-				VectorMA (muzzle_world, pose.offset[1], right, muzzle_world);
-				VectorMA (muzzle_world, pose.offset[2], up, muzzle_world);
-			}
-
-			VectorMA (muzzle_world, pose.muzzle_offset[0], fwd, muzzle_world);
-			VectorMA (muzzle_world, pose.muzzle_offset[1], right, muzzle_world);
-			VectorMA (muzzle_world, pose.muzzle_offset[2], up, muzzle_world);
-
-			VectorSubtract (muzzle_world, ent->origin, entry->offset);
-			entry->spawn_time = cl.time;
-			entry->model = ent->model;
-		}
-	}
-
-	if (entry->model == ent->model && cl.time >= entry->spawn_time)
-	{
-		const float frac_rem = RT_WeaponProjectileBlendFactor (cl.time - entry->spawn_time, RT_WEAPON_PROJ_BLEND_SEC);
-		if (frac_rem > 0.0f)
-		{
-			VectorMA (ent->origin, frac_rem, entry->offset, ent->origin);
-			if (newly_spawned)
-				VectorCopy (ent->origin, oldorg);
-		}
-		else
-		{
-			entry->model = NULL;
-		}
-	}
-	else if (entry->model != NULL && (entry->model != ent->model || cl.time < entry->spawn_time))
+	if (entry->model != ent->model || cl.time < entry->spawn_time)
 	{
 		entry->model = NULL;
+		return;
 	}
+
+	const float frac_rem = RT_WeaponProjectileBlendFactor (cl.time - entry->spawn_time, RT_WEAPON_PROJ_BLEND_SEC);
+	if (frac_rem <= 0.0f)
+	{
+		entry->model = NULL;
+		return;
+	}
+
+	VectorMA (ent->origin, frac_rem, entry->offset, ent->origin);
+	if (newly_spawned)
+		VectorCopy (ent->origin, oldorg);
 }
 
 static void CL_RelinkOffsetLight (const entity_t *ent, dlight_t *dl)
