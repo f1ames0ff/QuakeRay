@@ -703,18 +703,18 @@ qboolean RT_WEAPONS_CopyPose (const char *name, int dst_mode, int dst_variant, i
 	if (!name || !name[0])
 		return false;
 
-	const int              dm = RT_WeaponNormalizeMode (dst_mode);
-	const int              dv = RT_WeaponNormalizeVariant (dst_variant);
-	const int              sm = RT_WeaponNormalizeMode (src_mode);
-	const int              sv = RT_WeaponNormalizeVariant (src_variant);
-	const rt_weapon_pose_t src_pose = RT_WEAPONS_GetPose (name, sm, sv);
+	const int              dst_m = RT_WeaponNormalizeMode (dst_mode);
+	const int              dst_v = RT_WeaponNormalizeVariant (dst_variant);
+	const int              src_m = RT_WeaponNormalizeMode (src_mode);
+	const int              src_v = RT_WeaponNormalizeVariant (src_variant);
+	const rt_weapon_pose_t src_pose = RT_WEAPONS_GetPose (name, src_m, src_v);
 	rt_weapon_entry_t     *entry = RT_Weapons_EnsureNamedEntry (name, NULL, 0);
 	if (!entry)
 		return false;
 
-	entry->poses[dv][dm] = src_pose;
-	entry->has_pose[dv][dm] = true;
-	RT_WeaponPoseClamp (&entry->poses[dv][dm]);
+	entry->poses[dst_v][dst_m] = src_pose;
+	entry->has_pose[dst_v][dst_m] = true;
+	RT_WeaponPoseClamp (&entry->poses[dst_v][dst_m]);
 	return true;
 }
 
