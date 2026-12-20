@@ -27,6 +27,8 @@
 #ifndef QR_GUI_H
 #define QR_GUI_H
 
+#include <qray/profiler_overlay.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -116,15 +118,9 @@ void QR_GUI_PushDisabled (int disabled);
 void QR_GUI_PopDisabled (void);
 int  QR_GUI_Section (const char *label, int default_open);
 
-// ----- the rt_stats readout -----
+// ----- the rt_stats readout (shared SDK overlay fonts) -----
 
-void QR_GUI_OverlayBegin (const char *id, float x, float y, float alpha, const char *title, int columnCount);
-void QR_GUI_OverlayTabBar (const char *const *labels, int count, int activeIndex, const char *hint);
-void QR_GUI_OverlaySection (const char *title);
-void QR_GUI_OverlayEnd (void);
-void QR_GUI_OverlayRow (const char *label, const char *value, const float *samples, int count, uint32_t color);
-void QR_GUI_OverlayBudgetRow (const char *label, const char *value, const float *samples, int count, float warn_ms, float crit_ms);
-void QR_GUI_OverlayNote (const char *text);
+void QR_GUI_GetOverlayFonts (QrProfilerOverlayFonts *out);
 
 // The cursor position ImGui last saw.
 void QR_GUI_GetMousePos (float *x, float *y);

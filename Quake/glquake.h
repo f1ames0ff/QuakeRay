@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "atomics.h"
 #include "tasks.h"
 #include "qr_spatial_adapter.h"
+#include <qray/profiler.h>
 
 void          GL_WaitForDeviceIdle (void);
 qboolean      GL_BeginRendering (task_handle_t *begin_rendering_task, int *x, int *y, int *width, int *height);
@@ -854,9 +855,12 @@ void   RT_Prof_End (int slot, double start);
 // For slots that are measured in pieces and added up on the caller's side: the value is the
 // duration of one whole pass, not of a single call.
 void   RT_Prof_Sample (int slot, double ms);
-void   RT_Prof_FrameStart (void);
-void   RT_Prof_FrameEnd (void);
-void   RT_Prof_Update (void);
+void            RT_Prof_EnsureScopes (void);
+QrProfilerScope RT_Prof_ScopeForSlot (int slot);
+void            RT_Prof_SyncHostOverlayData (void);
+void            RT_Prof_FrameStart (void);
+void            RT_Prof_FrameEnd (void);
+void            RT_Prof_Update (void);
 
 // rt_bench: the frame profiler summed over a demo run. CL_Bench_f starts the accumulation when
 // the timedemo clock starts and RT_Bench_Report appends the averages and maxima to

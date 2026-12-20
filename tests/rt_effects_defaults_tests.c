@@ -66,7 +66,6 @@ static void Test_EffectsSliderDefaults (void)
 		{"Vignette", QR_DEFAULT_VIGNETTE, QR_SLIDER_MAX_VIGNETTE, 1.0f, 100.0f},
 		{"Film grain", QR_DEFAULT_FILMGRAIN, QR_SLIDER_MAX_FILMGRAIN, 1.0f, 50.0f},
 		{"Local exposure", QR_DEFAULT_LOCAL_EXPOSURE, QR_SLIDER_MAX_LOCAL_EXPOSURE, 1.0f, 0.0f},
-		{"Sun lens flare", QR_DEFAULT_LENS_FLARE_INTENSITY, QR_SLIDER_MAX_LENS_FLARE_INTENSITY, QR_DEFAULT_LENS_FLARE, 100.0f},
 		{"Motion blur", QR_DEFAULT_MOTIONBLUR_INTENSITY, QR_SLIDER_MAX_MOTIONBLUR_INTENSITY, QR_DEFAULT_MOTIONBLUR, 100.0f},
 		{"Chromatic ab.", QR_DEFAULT_CHROMATIC_ABERRATION, QR_SLIDER_MAX_CHROMATIC_ABERRATION, 1.0f, 100.0f},
 		{"Water drops", QR_DEFAULT_WATERDROPS_INTENSITY, QR_SLIDER_MAX_WATERDROPS_INTENSITY, QR_DEFAULT_WATERDROPS, 100.0f},
@@ -82,7 +81,7 @@ static void Test_EffectsSliderDefaults (void)
 	}
 
 	const QrEffectsDefaults sdk_defaults = qrGetDefaultEffectsSettings ();
-	CHECK (sdk_defaults.tonemapType == (int)QR_TONEMAP_MODE_SDR, "SDK default tonemap must be SDR (5)");
+	CHECK (sdk_defaults.tonemapType == (int)QR_DEFAULT_TONEMAP_MODE, "SDK default tonemap must be Q2RTX (1)");
 	CHECK (sdk_defaults.hdrDisplayMode == (int)QR_HDR_DISPLAY_MODE_OFF, "SDK default HDR mode must be Off (0)");
 	CHECK (fabsf (sdk_defaults.tonemapChroma - QR_DEFAULT_TONEMAP_CHROMA) < 1e-6f,
 	       "SDK default tonemap chroma mismatch");
@@ -119,8 +118,6 @@ static void Test_DefaultStringParity (void)
 		{"rt_vignette", QR_DEFAULT_VIGNETTE_STR, QR_DEFAULT_VIGNETTE},
 		{"rt_filmgrain", QR_DEFAULT_FILMGRAIN_STR, QR_DEFAULT_FILMGRAIN},
 		{"rt_local_exposure", QR_DEFAULT_LOCAL_EXPOSURE_STR, QR_DEFAULT_LOCAL_EXPOSURE},
-		{"rt_lens_flare", QR_DEFAULT_LENS_FLARE_STR, QR_DEFAULT_LENS_FLARE},
-		{"rt_lens_flare_intensity", QR_DEFAULT_LENS_FLARE_INTENSITY_STR, QR_DEFAULT_LENS_FLARE_INTENSITY},
 		{"rt_distortion", QR_DEFAULT_DISTORTION_STR, QR_DEFAULT_DISTORTION},
 		{"rt_motionblur", QR_DEFAULT_MOTIONBLUR_STR, QR_DEFAULT_MOTIONBLUR},
 		{"rt_motionblur_intensity", QR_DEFAULT_MOTIONBLUR_INTENSITY_STR, QR_DEFAULT_MOTIONBLUR_INTENSITY},
@@ -250,8 +247,6 @@ static void Test_ShippedDefaultCfgParity (const char *source_dir)
 		{"rt_vignette", QR_DEFAULT_VIGNETTE_STR, QR_DEFAULT_VIGNETTE},
 		{"rt_filmgrain", QR_DEFAULT_FILMGRAIN_STR, QR_DEFAULT_FILMGRAIN},
 		{"rt_local_exposure", QR_DEFAULT_LOCAL_EXPOSURE_STR, QR_DEFAULT_LOCAL_EXPOSURE},
-		{"rt_lens_flare", QR_DEFAULT_LENS_FLARE_STR, QR_DEFAULT_LENS_FLARE},
-		{"rt_lens_flare_intensity", QR_DEFAULT_LENS_FLARE_INTENSITY_STR, QR_DEFAULT_LENS_FLARE_INTENSITY},
 		{"rt_distortion", QR_DEFAULT_DISTORTION_STR, QR_DEFAULT_DISTORTION},
 		{"rt_motionblur", QR_DEFAULT_MOTIONBLUR_STR, QR_DEFAULT_MOTIONBLUR},
 		{"rt_motionblur_intensity", QR_DEFAULT_MOTIONBLUR_INTENSITY_STR, QR_DEFAULT_MOTIONBLUR_INTENSITY},
@@ -296,9 +291,9 @@ static void Test_ShippedDefaultCfgParity (const char *source_dir)
 
 static void Test_C99SdkPolicySmoke (void)
 {
-	CHECK (qrGetTonemapMenuValueAt (0) == (int)QR_TONEMAP_MODE_SDR, "C caller sees SDR first");
+	CHECK (qrGetTonemapMenuValueAt (0) == (int)QR_DEFAULT_TONEMAP_MODE, "C caller sees Q2RTX first");
 	CHECK (strcmp (qrGetTonemapMenuLabel ((int)QR_TONEMAP_MODE_SDR), "SDR") == 0, "C caller gets SDR label");
-	CHECK (qrStepTonemapMenuValue ((int)QR_TONEMAP_MODE_SDR, -1) == (int)QR_TONEMAP_MODE_OFF,
+	CHECK (qrStepTonemapMenuValue ((int)QR_DEFAULT_TONEMAP_MODE, -1) == (int)QR_TONEMAP_MODE_OFF,
 	       "C caller steps cyclic backwards to Off");
 	CHECK (strcmp (qrGetHdrDisplayMenuLabel (0, 0), "Not Available") == 0, "C caller sees Not Available");
 	CHECK (qrToggleHdrDisplayMenuMode (1, 0) == (int)QR_HDR_DISPLAY_MODE_AUTO, "C caller toggles HDR to Auto");

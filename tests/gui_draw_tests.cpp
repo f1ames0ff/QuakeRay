@@ -445,17 +445,39 @@ void TestOverlayReinitLifecycle(SDL_Window *window)
     allowUncheckedUploads = true;
     captureUploads = true;
 
-    static const char *const kTabLabels[6] = {
-        "[1] Summary", "[2] CPU Tasks", "[3] CPU RHI",
-        "[4] GPU Light", "[5] GPU Post", "[6] Rays/World"
-    };
-
     for (int cycle = 0; cycle < 2; ++cycle)
     {
         QR_GUI_Init(window, fakeInstance, nullptr, 0);
         Require(QR_GUI_Ready() != 0, "GUI bridge must initialize on overlay lifecycle cycle");
 
-        // QR_GUI_OverlayBegin uses ImGuiWindowFlags_AlwaysAutoResize, so ImGui
+        qrProfilerShutdown();
+        qrProfilerInit(nullptr);
+        QrProfilerSnapshot snap{};
+        snap.haveRenderer = QR_TRUE;
+        snap.renderer.fpsX10 = 600;
+        snap.renderer.gpuTimingValid = 1;
+        snap.renderer.gpuFrameMs = 4.0f;
+        snap.haveReport = QR_TRUE;
+        snap.report.valid = QR_TRUE;
+        snap.report.fps = 60.0f;
+        snap.report.scopeCount = qrProfilerGetScopeCount();
+        snap.report.maxMs[QR_PROFILER_SCOPE_FRAME] = 4.0f;
+        snap.report.maxMs[QR_PROFILER_SCOPE_DRAWFRAME] = 2.5f;
+        for (float s : samples)
+        {
+            snap.renderer.gpuFrameMs = s;
+            qrProfilerOverlayPushSnapshot(&snap);
+        }
+
+        QrProfilerOverlayDrawInfo drawInfo{};
+        drawInfo.tab = (cycle == 0) ? QR_PROFILER_TAB_SUMMARY : QR_PROFILER_TAB_RAYS_WORLD;
+        drawInfo.x = 12.0f;
+        drawInfo.y = 12.0f;
+        drawInfo.alpha = 0.7f;
+        drawInfo.hint = "Ctrl+Shift+Left/Right or 1..6: tab";
+        QR_GUI_GetOverlayFonts(&drawInfo.fonts);
+
+        // qrProfilerOverlayDraw uses ImGuiWindowFlags_AlwaysAutoResize, so ImGui
         // measures auto-fit bounds on frame 1 and emits draw commands on frame 2.
         for (unsigned frame = 1; frame <= 2; ++frame)
         {
@@ -463,17 +485,11 @@ void TestOverlayReinitLifecycle(SDL_Window *window)
             QR_GUI_PrepareMainThreadFrame(1.0f / 60.0f);
             Require(QR_GUI_BeginFrame(frame, 1.0f / 60.0f, 0, 0, 1920, 1080, 1080) != 0,
                     "overlay frame must begin");
-            QR_GUI_OverlayBegin("##rt_stats_test", 12.0f, 12.0f, 0.7f, "Stats", 2);
-            QR_GUI_OverlayTabBar(kTabLabels, 6, (cycle == 0) ? 0 : 5, "Ctrl+Shift+Left/Right or 1..6: tab");
-            QR_GUI_OverlaySection("Col1");
-            QR_GUI_OverlayRow("Frame", "4.0 ms", samples, 4, 0xFF80FF80u);
-            QR_GUI_OverlaySection("Col2");
-            QR_GUI_OverlayBudgetRow("Draw", "2.5 ms", samples, 4, 8.0f, 16.0f);
-            QR_GUI_OverlayNote("reinit ok");
-            QR_GUI_OverlayEnd();
+            qrProfilerOverlayDraw(&drawInfo);
             QR_GUI_EndFrame();
         }
 
+        qrProfilerShutdown();
         Require(!capturedUploads.empty(), "overlay draw must upload geometry on every init cycle");
         QR_GUI_Shutdown();
         Require(QR_GUI_Ready() == 0, "QR_GUI_Shutdown must clear ready flag between overlay cycles");
@@ -502,6 +518,31 @@ QrResult QRCONV qrDestroyMaterial(QrInstance, QrMaterial material)
     Require(material == 1, "only the font atlas material is owned by the GUI");
     ++materialDestroys;
     return QR_SUCCESS;
+}
+
+QrResult QRCONV qrGetFrameStatsEx(QrInstance, QrFrameStats *)
+{
+    return QR_FEATURE_UNAVAILABLE;
+}
+
+QrResult QRCONV qrGetIdTech8GpuTimings(QrInstance, QrIdTech8GpuTimings *)
+{
+    return QR_FEATURE_UNAVAILABLE;
+}
+
+QrResult QRCONV qrGetComposePostGpuTimings(QrInstance, QrComposePostGpuTimings *)
+{
+    return QR_FEATURE_UNAVAILABLE;
+}
+
+const char *QRCONV qrGetGpuPassName(uint32_t)
+{
+    return "gpu_pass";
+}
+
+const char *QRCONV qrGetCpuPassName(uint32_t)
+{
+    return "cpu_pass";
 }
 
 int Cursor_GetGuiCursor(int64_t *, int *, int *, int *)

@@ -42,7 +42,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "../shared/rt_cosmic_sky.h"
 #include <qray/effects_policy.h>
 #include "../shared/rt_frame_policy.h"
-#include "../shared/rt_prof_window.h"
 #include "../shared/vid_texfilter.h"
 #include "SDL.h"
 #include "SDL_syswm.h"
@@ -417,22 +416,6 @@ CVAR_DEF_T (rt_movable_blas_refit, "1") \
 	CVAR_DEF_T (rt_filmgrain_size, "1") \
 	CVAR_DEF_T (rt_chromatic_aberration, QR_DEFAULT_CHROMATIC_ABERRATION_STR) \
 	\
-	CVAR_DEF_T (rt_lens_flare, QR_DEFAULT_LENS_FLARE_STR) \
-	CVAR_DEF_T (rt_lens_flare_intensity, QR_DEFAULT_LENS_FLARE_INTENSITY_STR) \
-	CVAR_DEF_T (rt_lens_flare_threshold, "4.5") \
-	CVAR_DEF_T (rt_lens_flare_knee, "0.30") \
-	CVAR_DEF_T (rt_lens_flare_center_exclusion, "0.35") \
-	CVAR_DEF_T (rt_lens_flare_edge_fade, "0.85") \
-	CVAR_DEF_T (rt_lens_flare_ghost_count, "3") \
-	CVAR_DEF_T (rt_lens_flare_ghost_dispersal, "0.35") \
-	CVAR_DEF_T (rt_lens_flare_arc_intensity, "0.65") \
-	CVAR_DEF_T (rt_lens_flare_arc_radius, "0.78") \
-	CVAR_DEF_T (rt_lens_flare_arc_width, "0.052") \
-	CVAR_DEF_T (rt_lens_flare_veiling, "0.30") \
-	CVAR_DEF_T (rt_lens_flare_chromatic, "0.35") \
-	CVAR_DEF_T (rt_lens_flare_anamorphic, "0.0") \
-	CVAR_DEF_T (rt_lens_flare_quality, "0") \
-	\
 	CVAR_DEF_T (rt_distortion, QR_DEFAULT_DISTORTION_STR) \
 	CVAR_DEF_T (rt_distortion_heathaze, "1.0") \
 	CVAR_DEF_T (rt_distortion_shockwave, "1.0") \
@@ -576,13 +559,24 @@ static uint64_t rt_particle_cache_hits_last;
 static uint64_t rt_particle_cache_misses_last;
 static double   rt_particle_cache_total_ms_last;
 
-static double   rt_prof_frame_start;
-static rt_prof_window_t rt_prof_window;
+static qboolean rt_prof_scopes_ready;
+static QrProfilerScope rt_prof_scope_for_slot[RT_PROF_COUNT];
+static QrProfilerScope rt_prof_gauge_host[RT_HOST_SPEED_COUNT];
+static QrProfilerScope rt_prof_gauge_world;
+static QrProfilerCounter rt_prof_ctr_poly_rhi;
+static QrProfilerCounter rt_prof_ctr_clusters;
+static QrProfilerCounter rt_prof_ctr_sun_trace;
+static QrProfilerCounter rt_prof_ctr_sky_holds;
+static QrProfilerCounter rt_prof_ctr_volume;
+static QrProfilerCounter rt_prof_ctr_volume_texels;
+static QrProfilerCounter rt_prof_ctr_volume_empty;
+static QrProfilerCounter rt_prof_ctr_part_classic;
+static QrProfilerCounter rt_prof_ctr_part_fte;
+static QrProfilerCounter rt_prof_ctr_part_smoke;
+static QrProfilerCounter rt_prof_ctr_part_verts;
+static QrProfilerCounter rt_prof_ctr_part_dropped;
+static QrProfilerCounter rt_prof_ctr_poly_world;
 static qboolean rt_prof_capture_frame;
-static double   rt_prof_sum[RT_PROF_COUNT];
-static double   rt_renderer_cpu_sum[QR_CPU_PASS_COUNT];
-static float    rt_renderer_cpu_max[QR_CPU_PASS_COUNT];
-static int      rt_renderer_cpu_samples;
 static uint64_t rt_bench_dyn_blas_builds;
 static uint64_t rt_bench_dyn_blas_recreations;
 static double   rt_bench_dyn_blas_create_ms;
@@ -628,8 +622,6 @@ static qboolean rt_bench_interrupted;
 static int      rt_bench_frames;
 static double   rt_bench_start_time;
 static double   rt_bench_frame_min;
-static double   rt_bench_sum[RT_PROF_COUNT];
-static double   rt_bench_max[RT_PROF_COUNT];
 static double   rt_bench_host_sum[RT_HOST_SPEED_COUNT];
 static uint64_t rt_bench_covered_surfaces_sum;
 static uint64_t rt_bench_covered_models_sum;
@@ -637,22 +629,6 @@ static uint64_t rt_bench_covered_emissive_us_sum;
 static int      rt_bench_host_frames;
 static double   rt_bench_frame_slots[RT_PROF_COUNT];
 static atomic_uint32_t rt_prof_spin;
-
-#define RT_PROF_TLS_SLOTS 64
-
-typedef struct
-{
-	double   sum[RT_PROF_COUNT];
-	double   max[RT_PROF_COUNT];
-	double   bench_sum[RT_PROF_COUNT];
-	double   bench_max[RT_PROF_COUNT];
-	uint32_t calls[RT_PROF_COUNT];
-	qboolean used;
-} rt_prof_tls_t;
-
-static rt_prof_tls_t rt_prof_tls_pool[RT_PROF_TLS_SLOTS];
-static uint32_t     rt_prof_tls_used;
-static THREAD_LOCAL rt_prof_tls_t *rt_prof_tls;
 
 static qboolean          rt_upload_trace_on;
 static qboolean          rt_dyn_blas_sorted_on;
@@ -686,109 +662,200 @@ static void RT_Prof_Unlock (void)
 	Atomic_StoreUInt32 (&rt_prof_spin, 0);
 }
 
-static rt_prof_tls_t *RT_Prof_TLSGet (void)
+static qboolean RT_Prof_IsExcludedHotspot (int slot)
 {
-	if (rt_prof_tls != NULL)
-		return rt_prof_tls;
+	static const int excluded[] = {
+		RT_PROF_FRAME, RT_PROF_WAIT, RT_PROF_DRAWFRAME,
+		RT_PROF_ENTS_CHUNK_0, RT_PROF_ENTS_CHUNK_1, RT_PROF_ENTS_CHUNK_2,
+		RT_PROF_ENTS_CHUNK_3, RT_PROF_ENTS_CHUNK_4, RT_PROF_ENTS_CHUNK_5,
+		RT_PROF_BRUSH_CHAIN, RT_PROF_BRUSH_LIGHTS, RT_PROF_BRUSH_PACK, RT_PROF_BRUSH_UPLOAD,
+		RT_PROF_ALIAS_POSE, RT_PROF_ALIAS_LIGHTS, RT_PROF_ALIAS_UPLOAD,
+		RT_PROF_BRUSH_MATRIX, RT_PROF_BRUSH_STYLES, RT_PROF_BRUSH_CLUSTER,
+		RT_PROF_PARTICLES_SIM, RT_PROF_PARTICLES_RESOLVE, RT_PROF_PARTICLES_FILL,
+		RT_PROF_PARTICLES_UPLOAD, RT_PROF_FTE_CONVERT,
+	};
 
-	RT_Prof_Lock ();
-	if (rt_prof_tls_used < RT_PROF_TLS_SLOTS)
-	{
-		rt_prof_tls = &rt_prof_tls_pool[rt_prof_tls_used++];
-		rt_prof_tls->used = true;
-	}
-	RT_Prof_Unlock ();
-
-	return rt_prof_tls;
+	for (int i = 0; i < (int)countof (excluded); ++i)
+		if (excluded[i] == slot)
+			return true;
+	return false;
 }
 
-static void RT_Prof_TLSAccumulate (int slot, double ms)
+static QrProfilerScope RT_Prof_RegisterSlot (int slot, QrProfilerGroup group, const char *label, QrProfilerScopeFlags extra)
 {
-	rt_prof_tls_t *tls = RT_Prof_TLSGet ();
+	QrProfilerScopeInfo info;
+	info.name = RT_ProfSlotName (slot);
+	info.label = label;
+	info.group = group;
+	info.flags = extra | (RT_Prof_IsExcludedHotspot (slot) ? QR_PROFILER_SCOPE_NO_HOTSPOT_BIT : 0u);
+	return qrProfilerRegisterScope (&info);
+}
 
-	if (tls == NULL)
+static QrProfilerCounter RT_Prof_RegisterCtr (const char *name, const char *label, QrProfilerTab tab, QrProfilerCounterFlags flags)
+{
+	QrProfilerCounterInfo info;
+	info.name = name;
+	info.label = label;
+	info.tab = tab;
+	info.flags = flags;
+	return qrProfilerRegisterCounter (&info);
+}
+
+void RT_Prof_EnsureScopes (void)
+{
+	if (rt_prof_scopes_ready)
 		return;
 
-	tls->sum[slot] += ms;
-	if (ms > tls->max[slot])
-		tls->max[slot] = ms;
-	++tls->calls[slot];
+	qrProfilerInit (NULL);
+	for (int i = 0; i < RT_PROF_COUNT; ++i)
+		rt_prof_scope_for_slot[i] = QR_PROFILER_INVALID_INDEX;
 
-	if (rt_bench_active)
+	rt_prof_scope_for_slot[RT_PROF_FRAME] = QR_PROFILER_SCOPE_FRAME;
+	rt_prof_scope_for_slot[RT_PROF_WAIT] = QR_PROFILER_SCOPE_WAIT;
+	rt_prof_scope_for_slot[RT_PROF_DRAWFRAME] = QR_PROFILER_SCOPE_DRAWFRAME;
+
+	static const int sceneSlots[] = {
+		RT_PROF_SETUP, RT_PROF_BEGIN, RT_PROF_MARK, RT_PROF_EFRAGS, RT_PROF_CULL, RT_PROF_CHAIN, RT_PROF_WORLD,
+		RT_PROF_SKY, RT_PROF_TELEPORTS, RT_PROF_WMODEL_LIGHTS, RT_PROF_LIGHT_FLUSH, RT_PROF_GRID_REACH, RT_PROF_GUI,
+	};
+	for (int i = 0; i < (int)countof (sceneSlots); ++i)
 	{
-		tls->bench_sum[slot] += ms;
-		if (ms > tls->bench_max[slot])
-			tls->bench_max[slot] = ms;
+		const int slot = sceneSlots[i];
+		const char *label = (slot == RT_PROF_BEGIN) ? "begin (gpu wait)" : NULL;
+		const QrProfilerScopeFlags extra = (slot == RT_PROF_BEGIN) ? QR_PROFILER_SCOPE_NEUTRAL_BIT : 0u;
+		rt_prof_scope_for_slot[slot] = RT_Prof_RegisterSlot (slot, QR_PROFILER_GROUP_SCENE, label, extra);
 	}
-}
 
-static void RT_Prof_MergeTLS (void)
-{
-	for (uint32_t i = 0; i < rt_prof_tls_used; ++i)
+	static const int entitySlots[] = {
+		RT_PROF_ENTS, RT_PROF_ENTS_ALIAS, RT_PROF_ENTS_BRUSH, RT_PROF_ENTS_SPRITE,
+		RT_PROF_ENTS_CHUNK_0, RT_PROF_ENTS_CHUNK_1, RT_PROF_ENTS_CHUNK_2,
+		RT_PROF_ENTS_CHUNK_3, RT_PROF_ENTS_CHUNK_4, RT_PROF_ENTS_CHUNK_5,
+		RT_PROF_ALPHA, RT_PROF_VIEWMODEL, RT_PROF_VIEWMODEL_DRAW, RT_PROF_ELIGHTS,
+		RT_PROF_PARTICLES, RT_PROF_PARTICLES_SIM, RT_PROF_PARTICLES_RESOLVE,
+		RT_PROF_PARTICLES_FILL, RT_PROF_PARTICLES_UPLOAD, RT_PROF_FTE_CONVERT,
+	};
+	for (int i = 0; i < (int)countof (entitySlots); ++i)
+		rt_prof_scope_for_slot[entitySlots[i]] = RT_Prof_RegisterSlot (entitySlots[i], QR_PROFILER_GROUP_ENTITIES, NULL, 0u);
+
+	static const int uploadSlots[] = {
+		RT_PROF_ALIAS_POSE, RT_PROF_ALIAS_LIGHTS, RT_PROF_ALIAS_UPLOAD,
+		RT_PROF_BRUSH_CHAIN, RT_PROF_BRUSH_MATRIX, RT_PROF_BRUSH_STYLES,
+		RT_PROF_BRUSH_CLUSTER, RT_PROF_BRUSH_LIGHTS, RT_PROF_BRUSH_PACK, RT_PROF_BRUSH_UPLOAD,
+	};
+	for (int i = 0; i < (int)countof (uploadSlots); ++i)
+		rt_prof_scope_for_slot[uploadSlots[i]] = RT_Prof_RegisterSlot (uploadSlots[i], QR_PROFILER_GROUP_UPLOAD, NULL, 0u);
+
+	static const char *const hostNames[RT_HOST_SPEED_COUNT] = {"host_total", "host_server", "host_gfx", "host_sound"};
+	static const char *const hostLabels[RT_HOST_SPEED_COUNT] = {"TOT", "SERVER", "GFX", "SND"};
+	for (int i = 0; i < RT_HOST_SPEED_COUNT; ++i)
 	{
-		rt_prof_tls_t *tls = &rt_prof_tls_pool[i];
-
-		if (!tls->used)
-			continue;
-
-		for (int slot = 0; slot < RT_PROF_COUNT; ++slot)
-		{
-			if (tls->calls[slot] == 0)
-				continue;
-
-			rt_prof_sum[slot] += tls->sum[slot];
-			if (tls->max[slot] > rt_prof_ms[slot])
-				rt_prof_ms[slot] = tls->max[slot];
-			rt_bench_sum[slot] += tls->bench_sum[slot];
-			rt_bench_frame_slots[slot] += tls->bench_sum[slot];
-			if (tls->bench_max[slot] > rt_bench_max[slot])
-				rt_bench_max[slot] = tls->bench_max[slot];
-
-			tls->sum[slot] = 0.0;
-			tls->max[slot] = 0.0;
-			tls->bench_sum[slot] = 0.0;
-			tls->bench_max[slot] = 0.0;
-			tls->calls[slot] = 0;
-		}
+		QrProfilerScopeInfo info;
+		info.name = hostNames[i];
+		info.label = hostLabels[i];
+		info.group = QR_PROFILER_GROUP_LOOP;
+		info.flags = QR_PROFILER_SCOPE_GAUGE_BIT |
+		             ((i == RT_HOST_SPEED_TOTAL || i == RT_HOST_SPEED_GFX) ? QR_PROFILER_SCOPE_FRAME_BUDGET_BIT : 0u);
+		rt_prof_gauge_host[i] = qrProfilerRegisterScope (&info);
 	}
-}
-
-static void RT_Prof_WindowLock (void *unused)
-{
-	RT_Prof_Lock ();
-}
-
-static void RT_Prof_WindowUnlock (void *unused)
-{
-	RT_Prof_Unlock ();
-}
-
-static const rt_prof_window_sync_t rt_prof_window_sync = {NULL, RT_Prof_WindowLock, RT_Prof_WindowUnlock};
-
-static void RT_Prof_ClearWindow (void *unused)
-{
-	memset (rt_prof_ms, 0, sizeof (rt_prof_ms));
-	memset (rt_prof_sum, 0, sizeof (rt_prof_sum));
-	memset (rt_renderer_cpu_sum, 0, sizeof (rt_renderer_cpu_sum));
-	memset (rt_renderer_cpu_max, 0, sizeof (rt_renderer_cpu_max));
-	rt_renderer_cpu_samples = 0;
-
-	for (uint32_t i = 0; i < rt_prof_tls_used; ++i)
 	{
-		rt_prof_tls_t *tls = &rt_prof_tls_pool[i];
-
-		memset (tls->sum, 0, sizeof (tls->sum));
-		memset (tls->max, 0, sizeof (tls->max));
-		memset (tls->bench_sum, 0, sizeof (tls->bench_sum));
-		memset (tls->bench_max, 0, sizeof (tls->bench_max));
-		memset (tls->calls, 0, sizeof (tls->calls));
+		QrProfilerScopeInfo info = {"host_world", "WORLD", QR_PROFILER_GROUP_LOOP, QR_PROFILER_SCOPE_GAUGE_BIT};
+		rt_prof_gauge_world = qrProfilerRegisterScope (&info);
 	}
+
+	rt_prof_ctr_poly_rhi = RT_Prof_RegisterCtr ("rhi_poly_note", "poly", QR_PROFILER_TAB_CPU_RHI, QR_PROFILER_COUNTER_NOTE_BIT);
+	rt_prof_ctr_clusters = RT_Prof_RegisterCtr ("clusters", "CLUSTERS", QR_PROFILER_TAB_RAYS_WORLD, QR_PROFILER_COUNTER_WHITE_BIT);
+	rt_prof_ctr_sun_trace = RT_Prof_RegisterCtr ("sun_trace", "SUN TRACE", QR_PROFILER_TAB_RAYS_WORLD,
+	                                             QR_PROFILER_COUNTER_TEXT_BIT | QR_PROFILER_COUNTER_WHITE_BIT);
+	rt_prof_ctr_sky_holds = RT_Prof_RegisterCtr ("sky_holds", " sky holds", QR_PROFILER_TAB_RAYS_WORLD, QR_PROFILER_COUNTER_WHITE_BIT);
+	rt_prof_ctr_volume = RT_Prof_RegisterCtr ("volume", "VOLUME", QR_PROFILER_TAB_RAYS_WORLD,
+	                                          QR_PROFILER_COUNTER_TEXT_BIT | QR_PROFILER_COUNTER_WHITE_BIT);
+	rt_prof_ctr_volume_texels = RT_Prof_RegisterCtr ("volume_texels", " texels", QR_PROFILER_TAB_RAYS_WORLD, QR_PROFILER_COUNTER_WHITE_BIT);
+	rt_prof_ctr_volume_empty = RT_Prof_RegisterCtr ("volume_empty", " empty", QR_PROFILER_TAB_RAYS_WORLD, QR_PROFILER_COUNTER_WHITE_BIT);
+	rt_prof_ctr_part_classic = RT_Prof_RegisterCtr ("part_classic", "PART CLASSIC", QR_PROFILER_TAB_RAYS_WORLD, 0u);
+	rt_prof_ctr_part_fte = RT_Prof_RegisterCtr ("part_fte", "PART FTE", QR_PROFILER_TAB_RAYS_WORLD, 0u);
+	rt_prof_ctr_part_smoke = RT_Prof_RegisterCtr ("part_smoke", "PART SMOKE", QR_PROFILER_TAB_RAYS_WORLD, 0u);
+	rt_prof_ctr_part_verts = RT_Prof_RegisterCtr ("part_verts", "PART VERTS", QR_PROFILER_TAB_RAYS_WORLD, 0u);
+	rt_prof_ctr_part_dropped = RT_Prof_RegisterCtr ("part_dropped", "PART DROPPED", QR_PROFILER_TAB_RAYS_WORLD,
+	                                                QR_PROFILER_COUNTER_WARN_NONZERO_BIT);
+	rt_prof_ctr_poly_world = RT_Prof_RegisterCtr ("world_poly_note", "poly", QR_PROFILER_TAB_RAYS_WORLD, QR_PROFILER_COUNTER_NOTE_BIT);
+
+	rt_prof_scopes_ready = true;
 }
 
-static void RT_Prof_ResetWindow (void *unused)
+QrProfilerScope RT_Prof_ScopeForSlot (int slot)
 {
-	RT_Prof_ClearWindow (NULL);
-	rt_prof_report.valid = false;
+	if (!rt_prof_scopes_ready || slot < 0 || slot >= RT_PROF_COUNT)
+		return QR_PROFILER_INVALID_INDEX;
+	return rt_prof_scope_for_slot[slot];
+}
+
+static uint64_t RT_Prof_NonNeg (int v)
+{
+	return (uint64_t)(v > 0 ? v : 0);
+}
+
+static void RT_Prof_SyncWorldCounters (void)
+{
+	char st[128];
+
+	if (cl.worldmodel == NULL)
+	{
+		qrProfilerSetCounterValue (rt_prof_ctr_clusters, 0);
+		qrProfilerSetCounterText (rt_prof_ctr_sun_trace, "no map");
+		qrProfilerSetCounterValue (rt_prof_ctr_sky_holds, 0);
+		qrProfilerSetCounterText (rt_prof_ctr_volume, "0x0x0");
+		qrProfilerSetCounterValue (rt_prof_ctr_volume_texels, 0);
+		qrProfilerSetCounterValue (rt_prof_ctr_volume_empty, 0);
+		return;
+	}
+
+	rt_world_report_t w;
+	RT_WorldMapStats (&w);
+	qrProfilerSetCounterValue (rt_prof_ctr_clusters, RT_Prof_NonNeg (w.clusters));
+	q_snprintf (st, sizeof (st), "%d / %d", w.skyTracing, w.clusters);
+	qrProfilerSetCounterText (rt_prof_ctr_sun_trace, st);
+	qrProfilerSetCounterValue (rt_prof_ctr_sky_holds, RT_Prof_NonNeg (w.skyHolding));
+	q_snprintf (st, sizeof (st), "%dx%dx%d", w.volumeDims[0], w.volumeDims[1], w.volumeDims[2]);
+	qrProfilerSetCounterText (rt_prof_ctr_volume, st);
+	qrProfilerSetCounterValue (rt_prof_ctr_volume_texels, RT_Prof_NonNeg (w.volumeTexels));
+	qrProfilerSetCounterValue (rt_prof_ctr_volume_empty, RT_Prof_NonNeg (w.volumeEmpty));
+}
+
+static void RT_Prof_SyncParticleCounters (void)
+{
+	const qboolean useReport = rt_prof_report.valid;
+	const int classic = useReport ? rt_prof_report.particlesClassic : rt_particles_classic;
+	const int fte = useReport ? rt_prof_report.particlesFte : rt_particles_fte;
+	const int smoke = useReport ? rt_prof_report.particlesSmoke : rt_particles_smoke;
+	const int verts = useReport ? rt_prof_report.particlesVertices : rt_particles_vertices;
+	const int dropped = useReport ? rt_prof_report.particlesDropped : rt_particles_dropped;
+
+	qrProfilerSetCounterValue (rt_prof_ctr_part_classic, RT_Prof_NonNeg (classic));
+	qrProfilerSetCounterValue (rt_prof_ctr_part_fte, RT_Prof_NonNeg (fte));
+	qrProfilerSetCounterValue (rt_prof_ctr_part_smoke, RT_Prof_NonNeg (smoke));
+	qrProfilerSetCounterValue (rt_prof_ctr_part_verts, RT_Prof_NonNeg (verts));
+	qrProfilerSetCounterValue (rt_prof_ctr_part_dropped, RT_Prof_NonNeg (dropped));
+}
+
+void RT_Prof_SyncHostOverlayData (void)
+{
+	char st[128];
+
+	if (!rt_prof_scopes_ready)
+		return;
+
+	for (int i = 0; i < RT_HOST_SPEED_COUNT; ++i)
+		qrProfilerSetGauge (rt_prof_gauge_host[i], rt_host_speeds_ms[i]);
+	qrProfilerSetGauge (rt_prof_gauge_world, rt_world_draw_ms);
+
+	RT_Prof_SyncWorldCounters ();
+	RT_Prof_SyncParticleCounters ();
+
+	q_snprintf (st, sizeof (st), "wpoly %u/%u epoly %u/%u sky %u/%u", Atomic_LoadUInt32 (&rs_brushpolys),
+	            Atomic_LoadUInt32 (&rs_brushpasses), Atomic_LoadUInt32 (&rs_aliaspolys), Atomic_LoadUInt32 (&rs_aliaspasses),
+	            Atomic_LoadUInt32 (&rs_skypolys), Atomic_LoadUInt32 (&rs_skypasses));
+	qrProfilerSetCounterText (rt_prof_ctr_poly_rhi, st);
+	qrProfilerSetCounterText (rt_prof_ctr_poly_world, st);
 }
 
 static double   rt_bench_last_frame_end;
@@ -821,7 +888,7 @@ static uint32_t rt_bench_critpath_frames;
 static double   rt_bench_idtech8_sum[14];
 static uint32_t rt_bench_idtech8_async_frames;
 static uint32_t rt_bench_idtech8_samples;
-static double   rt_bench_compose_post_sum[7];
+static double   rt_bench_compose_post_sum[6];
 static uint32_t rt_bench_compose_post_samples;
 
 #define RT_BENCH_FRAME_CAPACITY 32768
@@ -857,6 +924,8 @@ void RT_Bench_Start (void)
 	if (!rt_bench_frame_samples)
 		rt_bench_frame_samples = Mem_Alloc (RT_BENCH_FRAME_CAPACITY * sizeof (*rt_bench_frame_samples));
 
+	RT_Prof_EnsureScopes ();
+	qrProfilerBenchBegin ();
 	rt_bench_active = true;
 	rt_bench_interrupted = false;
 	rt_bench_frames = 0;
@@ -868,8 +937,6 @@ void RT_Bench_Start (void)
 	memset (rt_bench_frame_slots, 0, sizeof (rt_bench_frame_slots));
 	memset (&rt_bench_renderer_stats, 0, sizeof (rt_bench_renderer_stats));
 	rt_bench_compose_post_stats = (QrComposePostGpuTimings){0};
-	memset (rt_bench_sum, 0, sizeof (rt_bench_sum));
-	memset (rt_bench_max, 0, sizeof (rt_bench_max));
 	memset (rt_bench_host_sum, 0, sizeof (rt_bench_host_sum));
 	for (int i = 0; i < RT_HOST_DETAIL_COUNT; ++i)
 		rt_bench_host_detail_sum[i] = 0.0;
@@ -894,7 +961,7 @@ void RT_Bench_Start (void)
 		rt_bench_idtech8_sum[i] = 0.0;
 	rt_bench_idtech8_async_frames = 0;
 	rt_bench_idtech8_samples = 0;
-	for (int i = 0; i < 7; ++i)
+	for (int i = 0; i < 6; ++i)
 		rt_bench_compose_post_sum[i] = 0.0;
 	rt_bench_compose_post_samples = 0;
 	rt_end_task_finished_serial = 0;
@@ -929,6 +996,7 @@ void RT_Bench_Start (void)
 void RT_Bench_Stop (void)
 {
 	rt_bench_active = false;
+	qrProfilerBenchEnd ();
 }
 
 void RT_Bench_Interrupt (void)
@@ -940,20 +1008,6 @@ void RT_Bench_Interrupt (void)
 qboolean RT_Bench_Interrupted (void)
 {
 	return rt_bench_interrupted;
-}
-
-static void RT_Bench_Slot (int slot, double ms)
-{
-	if (!rt_bench_active)
-		return;
-
-	rt_bench_sum[slot] += ms;
-	rt_bench_frame_slots[slot] += ms;
-	if (ms > rt_bench_max[slot])
-		rt_bench_max[slot] = ms;
-
-	if (slot == RT_PROF_FRAME && (rt_bench_frames == 0 || ms < rt_bench_frame_min))
-		rt_bench_frame_min = ms;
 }
 
 void RT_Bench_HostFrame (void)
@@ -1058,7 +1112,7 @@ void RT_CritPath_ResolveFrame (void)
 
 double RT_Prof_Begin (void)
 {
-	return (RT_StatsPanel (RT_STATS_PROFILE) || rt_bench_active) ? Sys_DoubleTime () : 0.0;
+	return qrProfilerBegin ();
 }
 
 void RT_Prof_End (int slot, double start)
@@ -1066,21 +1120,28 @@ void RT_Prof_End (int slot, double start)
 	if (start == 0.0)
 		return;
 
-	RT_Prof_TLSAccumulate (slot, (Sys_DoubleTime () - start) * 1000.0);
+	qrProfilerEnd (RT_Prof_ScopeForSlot (slot), start);
 }
 
 void RT_Prof_Sample (int slot, double ms)
 {
-	RT_Prof_TLSAccumulate (slot, ms);
+	qrProfilerSample (RT_Prof_ScopeForSlot (slot), ms);
 }
 
 void RT_Prof_FrameStart (void)
 {
+	static qboolean rt_prof_window_was_enabled;
+
 	GL_SynchronizeEndRenderingTask ();
+	RT_Prof_EnsureScopes ();
 	const qboolean enabled = RT_StatsPanel (RT_STATS_PROFILE);
-	rt_prof_capture_frame = enabled || rt_bench_active;
-	const double now = Sys_DoubleTime ();
-	RT_ProfWindowBeginFrame (&rt_prof_window, &rt_prof_window_sync, enabled, rt_prof_capture_frame, now, RT_Prof_ResetWindow, NULL);
+	if (enabled != rt_prof_window_was_enabled)
+	{
+		rt_prof_report.valid = false;
+		rt_prof_window_was_enabled = enabled;
+	}
+	qrProfilerFrameBegin (enabled ? QR_TRUE : QR_FALSE);
+	rt_prof_capture_frame = (qrProfilerFrameCaptured () != QR_FALSE);
 
 	const qboolean dyn_blas_sorted = CVAR_TO_BOOL (rt_dyn_blas_sorted);
 
@@ -1117,7 +1178,6 @@ void RT_Prof_FrameStart (void)
 	if (!rt_prof_capture_frame)
 		return;
 
-	rt_prof_frame_start = now;
 	if (rt_bench_active)
 	{
 		RT_Prof_Lock ();
@@ -1183,12 +1243,6 @@ static void RT_Prof_RecordBenchSample (double now, uint32_t end_serial)
 			}
 		}
 	}
-	for (int i = 0; i < RT_PROF_COUNT; ++i)
-	{
-		if (rt_bench_frame_slots[i] > rt_bench_max[i])
-			rt_bench_max[i] = rt_bench_frame_slots[i];
-	}
-
 	rt_bench_covered_surfaces_sum += Atomic_LoadUInt32 (&rs_covered_surfaces);
 	rt_bench_covered_models_sum += Atomic_LoadUInt32 (&rs_covered_models);
 	rt_bench_covered_emissive_us_sum += Atomic_LoadUInt32 (&rs_covered_emissive_us);
@@ -1209,24 +1263,25 @@ void RT_Prof_FrameEnd (void)
 	const uint32_t end_serial = rt_end_task_current_serial;
 	rt_end_task_current_serial = 0;
 
-	const double frame_ms = (Sys_DoubleTime () - rt_prof_frame_start) * 1000.0;
-
 	double cacheTotalMs;
 	RT_PointClusterCacheStats (NULL, NULL, &cacheTotalMs, NULL);
 	RT_Prof_Sample (RT_PROF_PARTICLES_RESOLVE, cacheTotalMs - rt_particle_cache_total_ms_last);
 	rt_particle_cache_total_ms_last = cacheTotalMs;
 
-	RT_Prof_Lock ();
-	RT_Prof_MergeTLS ();
-	RT_Bench_Slot (RT_PROF_FRAME, frame_ms);
-	rt_prof_sum[RT_PROF_FRAME] += frame_ms;
-	if (frame_ms > rt_prof_ms[RT_PROF_FRAME])
-		rt_prof_ms[RT_PROF_FRAME] = frame_ms;
-	RT_Prof_Unlock ();
+	double frame_scopes[QR_PROFILER_MAX_SCOPES];
+	qrProfilerFrameEnd (frame_scopes, QR_PROFILER_MAX_SCOPES);
 
-	RT_ProfWindowEndFrame (&rt_prof_window, &rt_prof_window_sync);
 	if (rt_bench_active)
+	{
+		const double frame_ms = frame_scopes[QR_PROFILER_SCOPE_FRAME];
+		RT_Prof_Lock ();
+		for (int i = 0; i < RT_PROF_COUNT; ++i)
+			rt_bench_frame_slots[i] = frame_scopes[rt_prof_scope_for_slot[i]];
+		if (rt_bench_frames == 0 || frame_ms < rt_bench_frame_min)
+			rt_bench_frame_min = frame_ms;
+		RT_Prof_Unlock ();
 		RT_Prof_RecordBenchSample (Sys_DoubleTime (), end_serial);
+	}
 
 	if (rt_upload_trace_on)
 	{
@@ -1387,9 +1442,8 @@ static void RT_Bench_AccumulateGpuSubpasses (const QrIdTech8GpuTimings *id8, con
 		rt_bench_compose_post_sum[1] += cp->composeAtrousMs;
 		rt_bench_compose_post_sum[2] += cp->composeOverlayMs;
 		rt_bench_compose_post_sum[3] += cp->composeOpticalMs;
-		rt_bench_compose_post_sum[4] += cp->composeFlareMs;
-		rt_bench_compose_post_sum[5] += cp->postFinishMs;
-		rt_bench_compose_post_sum[6] += cp->postCopyMs;
+		rt_bench_compose_post_sum[4] += cp->postFinishMs;
+		rt_bench_compose_post_sum[5] += cp->postCopyMs;
 		++rt_bench_compose_post_samples;
 	}
 }
@@ -1406,140 +1460,98 @@ static void RT_Prof_RecordRenderer (void)
 	const qboolean have_id8 = (qrGetIdTech8GpuTimings (vulkan_globals.instance, &id8) == QR_SUCCESS);
 	const qboolean have_cp = (qrGetComposePostGpuTimings (vulkan_globals.instance, &cp) == QR_SUCCESS);
 
-	RT_Prof_Lock ();
+	qrProfilerRecordRenderer (&stats);
+
 	if (rt_bench_active)
 	{
+		RT_Prof_Lock ();
 		rt_bench_renderer_stats = stats;
 		rt_bench_compose_post_stats = have_cp ? cp : (QrComposePostGpuTimings){0};
 		RT_Bench_AddRendererStats (&stats);
 		RT_Bench_AccumulateGpuSubpasses (have_id8 ? &id8 : NULL, have_cp ? &cp : NULL);
-	}
-
-	++rt_renderer_cpu_samples;
-	for (int i = 0; i < QR_CPU_PASS_COUNT; i++)
-	{
-		rt_renderer_cpu_sum[i] += stats.cpuPassMs[i];
-		if (stats.cpuPassMs[i] > rt_renderer_cpu_max[i])
-			rt_renderer_cpu_max[i] = stats.cpuPassMs[i];
-	}
-	RT_Prof_Unlock ();
-}
-
-typedef struct
-{
-	uint32_t                       serial;
-	double                         ms;
-	qboolean                       measured;
-	const QrFrameStats            *stats;
-	const QrIdTech8GpuTimings     *id8;
-	const QrComposePostGpuTimings *cp;
-} rt_prof_end_result_t;
-
-static void RT_Prof_RecordEndResult (void *context)
-{
-	const rt_prof_end_result_t *result = context;
-	if (!result->measured)
-		return;
-
-	const double                         ms = result->ms;
-	const uint32_t                       serial = result->serial;
-	const QrFrameStats                  *stats = result->stats;
-	const QrIdTech8GpuTimings           *id8 = result->id8;
-	const QrComposePostGpuTimings       *cp = result->cp;
-
-	rt_prof_sum[RT_PROF_DRAWFRAME] += ms;
-	if (ms > rt_prof_ms[RT_PROF_DRAWFRAME])
-		rt_prof_ms[RT_PROF_DRAWFRAME] = ms;
-
-	if (stats)
-	{
-		++rt_renderer_cpu_samples;
-		for (int i = 0; i < QR_CPU_PASS_COUNT; i++)
-		{
-			rt_renderer_cpu_sum[i] += stats->cpuPassMs[i];
-			if (stats->cpuPassMs[i] > rt_renderer_cpu_max[i])
-				rt_renderer_cpu_max[i] = stats->cpuPassMs[i];
-		}
-
-		if (rt_bench_active)
-		{
-			RT_Bench_AddRendererStats (stats);
-			RT_Bench_AccumulateGpuSubpasses (id8, cp);
-		}
-	}
-
-	if (rt_bench_active)
-	{
-		rt_bench_sum[RT_PROF_DRAWFRAME] += ms;
-		if (ms > rt_bench_max[RT_PROF_DRAWFRAME])
-			rt_bench_max[RT_PROF_DRAWFRAME] = ms;
-
-		if (RT_EndTaskResultMergesNow (rt_bench_pending_end_serial, serial))
-		{
-			rt_bench_frame_t *sample = &rt_bench_frame_samples[rt_bench_pending_end_index];
-
-			sample->slots[RT_PROF_DRAWFRAME] += ms;
-			if (stats)
-				sample->renderer = *stats;
-			if (cp)
-				sample->composePost = *cp;
-			rt_bench_pending_end_serial = 0;
-		}
-		else
-		{
-			rt_end_task_finished_serial = serial;
-			rt_end_task_finished_ms = ms;
-			if (stats)
-				rt_end_task_finished_stats = *stats;
-			else
-				memset (&rt_end_task_finished_stats, 0, sizeof (rt_end_task_finished_stats));
-			if (cp)
-				rt_end_task_finished_compose_post = *cp;
-			else
-				rt_end_task_finished_compose_post = (QrComposePostGpuTimings){0};
-		}
+		RT_Prof_Unlock ();
 	}
 }
 
 static void RT_Prof_EndTaskRecord (uint32_t serial, double start, const QrFrameStats *stats,
                                    const QrIdTech8GpuTimings *id8, const QrComposePostGpuTimings *cp)
 {
-	rt_prof_end_result_t result = {
-		.serial = serial,
-		.ms = start != 0.0 ? (Sys_DoubleTime () - start) * 1000.0 : 0.0,
-		.measured = start != 0.0,
-		.stats = stats,
-		.id8 = id8,
-		.cp = cp,
-	};
-	RT_ProfWindowRecordEnd (&rt_prof_window, &rt_prof_window_sync, RT_Prof_RecordEndResult, &result);
+	const qboolean measured = (start != 0.0);
+	const double   ms = measured ? (qrProfilerNow () - start) * 1000.0 : -1.0;
+
+	qrProfilerRecordAsync (QR_PROFILER_SCOPE_DRAWFRAME, ms, stats);
+
+	if (!measured || !rt_bench_active)
+		return;
+
+	RT_Prof_Lock ();
+	if (stats)
+	{
+		RT_Bench_AddRendererStats (stats);
+		RT_Bench_AccumulateGpuSubpasses (id8, cp);
+	}
+
+	if (RT_EndTaskResultMergesNow (rt_bench_pending_end_serial, serial))
+	{
+		rt_bench_frame_t *sample = &rt_bench_frame_samples[rt_bench_pending_end_index];
+
+		sample->slots[RT_PROF_DRAWFRAME] += ms;
+		if (stats)
+			sample->renderer = *stats;
+		if (cp)
+			sample->composePost = *cp;
+		rt_bench_pending_end_serial = 0;
+	}
+	else
+	{
+		rt_end_task_finished_serial = serial;
+		rt_end_task_finished_ms = ms;
+		if (stats)
+			rt_end_task_finished_stats = *stats;
+		else
+			rt_end_task_finished_stats = (QrFrameStats){0};
+		if (cp)
+			rt_end_task_finished_compose_post = *cp;
+		else
+			rt_end_task_finished_compose_post = (QrComposePostGpuTimings){0};
+	}
+	RT_Prof_Unlock ();
 }
 
-static void RT_Prof_PublishWindow (void *unused, unsigned frames, double elapsed, unsigned publication)
+void RT_Prof_Update (void)
 {
-	float fps = (float)(frames / elapsed);
-	if (fps < 0.1f)
-		fps = 0.1f;
+	if (!RT_StatsPanel (RT_STATS_PROFILE))
+		return;
+
+	double interval = CLAMP (QR_PROFILER_MIN_WINDOW_SEC, CVAR_TO_FLOAT (rt_stats_interval), QR_PROFILER_MAX_WINDOW_SEC);
+	if (!(interval >= QR_PROFILER_MIN_WINDOW_SEC && interval <= QR_PROFILER_MAX_WINDOW_SEC))
+		interval = QR_PROFILER_DEFAULT_WINDOW_SEC;
+	if (!qrProfilerTryPublish ((float)interval))
+		return;
+
+	QrProfilerReport rep;
+	qrProfilerGetReport (&rep);
 
 	memset (&rt_prof_report, 0, sizeof (rt_prof_report));
-	rt_prof_report.windowId = publication;
-	rt_prof_report.frames = frames;
-	rt_prof_report.fps = fps;
-	rt_prof_report.frameMs = (float)rt_prof_ms[RT_PROF_FRAME];
-	rt_prof_report.waitMs = (float)rt_prof_ms[RT_PROF_WAIT];
+	rt_prof_report.windowId = rep.windowId;
+	rt_prof_report.frames = rep.frames;
+	rt_prof_report.fps = rep.fps;
+	rt_prof_report.frameMs = rep.maxMs[QR_PROFILER_SCOPE_FRAME];
+	rt_prof_report.waitMs = rep.maxMs[QR_PROFILER_SCOPE_WAIT];
 
 	for (int i = 0; i < RT_PROF_COUNT; ++i)
 	{
-		rt_prof_report.ms[i] = (float)rt_prof_ms[i];
-		rt_prof_report.averageMs[i] = (float)(rt_prof_sum[i] / frames);
+		const QrProfilerScope scope = rt_prof_scope_for_slot[i];
+		rt_prof_ms[i] = (scope < rep.scopeCount) ? (double)rep.maxMs[scope] : 0.0;
+		rt_prof_report.ms[i] = (scope < rep.scopeCount) ? rep.maxMs[scope] : 0.0f;
+		rt_prof_report.averageMs[i] = (scope < rep.scopeCount) ? rep.averageMs[scope] : 0.0f;
 	}
 	for (int i = 0; i < QR_CPU_PASS_COUNT; ++i)
 	{
-		rt_prof_report.rendererAverageMs[i] = rt_renderer_cpu_samples > 0
-		    ? (float)(rt_renderer_cpu_sum[i] / rt_renderer_cpu_samples) : 0.0f;
-		rt_prof_report.rendererMaxMs[i] = rt_renderer_cpu_max[i];
+		rt_prof_report.rendererAverageMs[i] = rep.rendererAverageMs[i];
+		rt_prof_report.rendererMaxMs[i] = rep.rendererMaxMs[i];
 	}
-	rt_prof_report.rendererSamples = rt_renderer_cpu_samples;
+	rt_prof_report.rendererSamples = (int)rep.rendererSamples;
 
 	rt_prof_report.particlesClassic = rt_particles_classic;
 	rt_prof_report.particlesFte = rt_particles_fte;
@@ -1566,19 +1578,6 @@ static void RT_Prof_PublishWindow (void *unused, unsigned frames, double elapsed
 	rt_particle_cache_hits_last = particleCacheHits;
 	rt_particle_cache_misses_last = particleCacheMisses;
 	rt_prof_report.valid = true;
-}
-
-void RT_Prof_Update (void)
-{
-	if (!RT_StatsPanel (RT_STATS_PROFILE))
-		return;
-
-	double interval = CLAMP (0.05, CVAR_TO_FLOAT (rt_stats_interval), 0.2);
-	if (!(interval >= 0.05 && interval <= 0.2))
-		interval = 0.2;
-	if (!RT_ProfWindowTryPublish (&rt_prof_window, &rt_prof_window_sync, Sys_DoubleTime (), interval,
-		RT_Prof_PublishWindow, RT_Prof_ClearWindow, NULL))
-		return;
 
 	if (!rt_bench_active)
 	{
@@ -1626,13 +1625,13 @@ static void RT_Bench_WriteComposeSubpassCsv (FILE *f, const QrComposePostGpuTimi
 
 	if (!cp->valid)
 	{
-		fputs (",0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000", f);
+		fputs (",0.0000,0.0000,0.0000,0.0000,0.0000,0.0000", f);
 		return;
 	}
 
-	q_snprintf (line, sizeof (line), ",%.4f,%.4f,%.4f,%.4f,%.4f,%.4f,%.4f",
+	q_snprintf (line, sizeof (line), ",%.4f,%.4f,%.4f,%.4f,%.4f,%.4f",
 	            cp->composeTemporalMs, cp->composeAtrousMs, cp->composeOverlayMs,
-	            cp->composeOpticalMs, cp->composeFlareMs, cp->postFinishMs, cp->postCopyMs);
+	            cp->composeOpticalMs, cp->postFinishMs, cp->postCopyMs);
 	fputs (line, f);
 }
 
@@ -1698,7 +1697,7 @@ static void RT_Bench_WriteFrames (FILE *log, const char *demo)
 	for (int i = 0; i < QR_GPU_PASS_COUNT; ++i)
 		RT_Bench_Column (f, "gpu.", qrGetGpuPassName (i));
 	fputs (",gpu.sub.compose_temporal_ms,gpu.sub.compose_atrous_ms,gpu.sub.compose_overlay_ms,"
-	       "gpu.sub.compose_optical_ms,gpu.sub.compose_flare_ms,gpu.sub.post_finish_ms,gpu.sub.post_copy_ms", f);
+	       "gpu.sub.compose_optical_ms,gpu.sub.post_finish_ms,gpu.sub.post_copy_ms", f);
 	fputs (",calls_geometry,calls_raster,calls_lights,ui_only\n", f);
 
 	for (int i = 0; i < rt_bench_frame_sample_count; ++i)
@@ -1843,13 +1842,12 @@ static void RT_Bench_ReportGpuSubpasses (FILE *f)
 		q_snprintf (
 			line, sizeof (line),
 			"gpu.subpass samples=%u compose_temporal_ms=%.3f compose_atrous_ms=%.3f "
-			"compose_overlay_ms=%.3f compose_optical_ms=%.3f compose_flare_ms=%.3f "
+			"compose_overlay_ms=%.3f compose_optical_ms=%.3f "
 			"post_finish_ms=%.3f post_copy_ms=%.3f\n",
 			rt_bench_compose_post_samples,
 			rt_bench_compose_post_sum[0] / s, rt_bench_compose_post_sum[1] / s,
 			rt_bench_compose_post_sum[2] / s, rt_bench_compose_post_sum[3] / s,
-			rt_bench_compose_post_sum[4] / s, rt_bench_compose_post_sum[5] / s,
-			rt_bench_compose_post_sum[6] / s);
+			rt_bench_compose_post_sum[4] / s, rt_bench_compose_post_sum[5] / s);
 		fputs (line, f);
 	}
 }
@@ -1904,6 +1902,20 @@ static void RT_Bench_ReportPhase1Details (FILE *f, int frames)
 	RT_Bench_ReportChurn (f, frames);
 }
 
+static void RT_Bench_CollectSlots (double slotSum[RT_PROF_COUNT], double slotMax[RT_PROF_COUNT])
+{
+	QrProfilerBench bench;
+
+	qrProfilerBenchEnd ();
+	qrProfilerGetBench (&bench);
+	for (int i = 0; i < RT_PROF_COUNT; ++i)
+	{
+		const QrProfilerScope scope = rt_prof_scope_for_slot[i];
+		slotSum[i] = (scope < QR_PROFILER_MAX_SCOPES) ? bench.sumMs[scope] : 0.0;
+		slotMax[i] = (scope < QR_PROFILER_MAX_SCOPES) ? bench.maxMs[scope] : 0.0;
+	}
+}
+
 qboolean RT_Bench_Report (const char *demo)
 {
 	RT_Prof_Lock ();
@@ -1935,10 +1947,10 @@ qboolean RT_Bench_Report (const char *demo)
 	double hostSum[RT_HOST_SPEED_COUNT];
 	const int interrupted = rt_bench_interrupted;
 
-	memcpy (slotSum, rt_bench_sum, sizeof (slotSum));
-	memcpy (slotMax, rt_bench_max, sizeof (slotMax));
 	memcpy (hostSum, rt_bench_host_sum, sizeof (hostSum));
 	RT_Prof_Unlock ();
+
+	RT_Bench_CollectSlots (slotSum, slotMax);
 
 	const double frameAvg = slotSum[RT_PROF_FRAME] / frames;
 	const double frameMin = rt_bench_frame_min > 0.0 ? rt_bench_frame_min : frameAvg;
@@ -2310,16 +2322,20 @@ report the same frame instead of being a pass apart.
 */
 void RT_StatsCapture (rt_stats_snapshot_t *snap)
 {
+	QrProfilerSnapshot qsnap;
+
 	memset (snap, 0, sizeof (*snap));
 	snap->panels = CVAR_TO_UINT32 (rt_stats_panels);
 
 	if (vulkan_globals.instance != NULL)
 	{
-		snap->haveGpu = (qrGetFrameStatsEx (vulkan_globals.instance, &snap->gpu) == QR_SUCCESS);
-		snap->haveIdTech8Timings =
-			(qrGetIdTech8GpuTimings (vulkan_globals.instance, &snap->idTech8Timings) == QR_SUCCESS);
-		snap->haveComposePostTimings =
-			(qrGetComposePostGpuTimings (vulkan_globals.instance, &snap->composePostTimings) == QR_SUCCESS);
+		qrProfilerCaptureSnapshot (vulkan_globals.instance, &qsnap);
+		snap->haveGpu = (qsnap.haveRenderer != QR_FALSE);
+		snap->gpu = qsnap.renderer;
+		snap->haveIdTech8Timings = (qsnap.haveIdTech8 != QR_FALSE);
+		snap->idTech8Timings = qsnap.idTech8;
+		snap->haveComposePostTimings = (qsnap.haveComposePost != QR_FALSE);
+		snap->composePostTimings = qsnap.composePost;
 	}
 
 	if (rt_prof_report.valid)
@@ -2669,7 +2685,6 @@ static void RT_StatsDumpIdTech8 (FILE *f, const rt_stats_snapshot_t *snap)
 			{ "compose atrous", cp->composeAtrousMs },
 			{ "compose overlay", cp->composeOverlayMs },
 			{ "compose optical", cp->composeOpticalMs },
-			{ "compose flare", cp->composeFlareMs },
 			{ "post finish", cp->postFinishMs },
 			{ "post copy", cp->postCopyMs },
 		};
@@ -4721,7 +4736,6 @@ typedef struct gl_draw_frame_snapshot_s
 	QrPostEffectsGameplayFeedback                post_gameplay_feedback;
 	QrPostEffectsVignetteParams                  post_vignette;
 	QrPostEffectsFilmGrainParams                 post_film_grain;
-	QrPostEffectsLensFlareParams                 post_lens_flare;
 	QrPostEffectsColorGradingParams              post_color_grading;
 	QrPostEffectsDistortionParams                post_distortion;
 	QrPostEffectsMotionBlurParams                post_motion_blur;
@@ -4847,7 +4861,6 @@ static gl_draw_frame_snapshot_t *GL_CreateDrawFrameSnapshot (const QrDrawFrameIn
 	COPY_POST_EFFECT (pGameplayFeedback, post_gameplay_feedback);
 	COPY_POST_EFFECT (pVignette, post_vignette);
 	COPY_POST_EFFECT (pFilmGrain, post_film_grain);
-	COPY_POST_EFFECT (pLensFlare, post_lens_flare);
 	COPY_POST_EFFECT (pColorGrading, post_color_grading);
 	COPY_POST_EFFECT (pDistortion, post_distortion);
 	COPY_POST_EFFECT (pMotionBlur, post_motion_blur);
@@ -5170,27 +5183,6 @@ static QrPostEffectChromaticAberration GL_BuildChromaticAberrationParams (void)
 		.transitionDurationIn = 0.0f,
 		.transitionDurationOut = 0.0f,
 		.intensity = optical_ca,
-	};
-}
-
-static QrPostEffectsLensFlareParams GL_BuildLensFlareParams (void)
-{
-	return (QrPostEffectsLensFlareParams){
-		.isActive = CVAR_TO_BOOL (rt_lens_flare),
-		.intensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_intensity), 2.0f),
-		.threshold = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_threshold), 100.0f),
-		.knee = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_knee), 1.0f),
-		.centerExclusion = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_center_exclusion), 0.9f),
-		.edgeFade = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_edge_fade), 2.0f),
-		.ghostCount = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_lens_flare_ghost_count), 8),
-		.ghostDispersal = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_ghost_dispersal), 2.0f),
-		.arcIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_arc_intensity), 4.0f),
-		.arcRadius = CLAMP (0.1f, CVAR_TO_FLOAT (rt_lens_flare_arc_radius), 1.5f),
-		.arcWidth = CLAMP (0.01f, CVAR_TO_FLOAT (rt_lens_flare_arc_width), 1.0f),
-		.veilingIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_veiling), 4.0f),
-		.chromaticDispersion = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_chromatic), 8.0f),
-		.anamorphicIntensity = CLAMP (0.0f, CVAR_TO_FLOAT (rt_lens_flare_anamorphic), 4.0f),
-		.quality = (uint32_t)CLAMP (0, CVAR_TO_INT32 (rt_lens_flare_quality), 2),
 	};
 }
 
@@ -5702,7 +5694,6 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 	};
 
 	QrPostEffectChromaticAberration chromatic_aberration_effect = GL_BuildChromaticAberrationParams ();
-	QrPostEffectsLensFlareParams lens_flare_effect = GL_BuildLensFlareParams ();
 	QrPostEffectsColorGradingParams color_grading_effect = GL_BuildColorGradingParams ();
 	QrPostEffectsDistortionParams distortion_effect = GL_BuildDistortionParams ();
 	QrPostEffectsMotionBlurParams motion_blur_effect = GL_BuildMotionBlurParams ();
@@ -5758,7 +5749,6 @@ static gl_draw_frame_snapshot_t *GL_BuildEndRenderingSnapshot (void)
 				.pFilmGrain = &filmgrain_effect,
 				.localExposure = CLAMP (0.0f, CVAR_TO_FLOAT (rt_local_exposure), 1.0f),
 				.pGameplayFeedback = cl.intermission ? NULL : &feedback_effect,
-				.pLensFlare = &lens_flare_effect,
 				.pColorGrading = &color_grading_effect,
 				.pDistortion = &distortion_effect,
 				.pMotionBlur = &motion_blur_effect,
@@ -5845,7 +5835,7 @@ task_handle_t GL_EndRendering (gl_end_rendering_context_t *context)
 		rt_end_task_serial = 1;
 	rt_end_task_current_serial = rt_end_task_serial;
 
-	RT_ProfWindowSubmitEnd (&rt_prof_window, &rt_prof_window_sync);
+	qrProfilerSubmitAsync ();
 
 	end_rendering_parms_t parms = {
 		.serial = rt_end_task_current_serial,
@@ -5881,6 +5871,8 @@ void VID_Shutdown (void)
 		{
 			GL_SynchronizeEndRenderingTask ();
 		    QR_GUI_Shutdown ();
+		    qrProfilerShutdown ();
+		    rt_prof_scopes_ready = false;
 		    RT_MAT_Shutdown ();
 		    RT_LIGHT_Shutdown ();
 		    RT_WEAPONS_Shutdown ();
