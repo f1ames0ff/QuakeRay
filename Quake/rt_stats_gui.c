@@ -91,8 +91,7 @@ void RT_StatsDrawGui (void)
 	if (!enabled)
 		return;
 
-	QrProfilerOverlayDrawInfo info;
-	memset (&info, 0, sizeof (info));
+	QrProfilerOverlayDrawInfo info = {0};
 	info.tab = (QrProfilerTab)RT_StatsActiveTab ();
 	info.x = 8.0f;
 	info.y = 8.0f;

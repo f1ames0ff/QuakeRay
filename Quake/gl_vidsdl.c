@@ -789,6 +789,54 @@ QrProfilerScope RT_Prof_ScopeForSlot (int slot)
 	return rt_prof_scope_for_slot[slot];
 }
 
+static uint64_t RT_Prof_NonNeg (int v)
+{
+	return (uint64_t)(v > 0 ? v : 0);
+}
+
+static void RT_Prof_SyncWorldCounters (void)
+{
+	char st[128];
+
+	if (cl.worldmodel == NULL)
+	{
+		qrProfilerSetCounterValue (rt_prof_ctr_clusters, 0);
+		qrProfilerSetCounterText (rt_prof_ctr_sun_trace, "no map");
+		qrProfilerSetCounterValue (rt_prof_ctr_sky_holds, 0);
+		qrProfilerSetCounterText (rt_prof_ctr_volume, "0x0x0");
+		qrProfilerSetCounterValue (rt_prof_ctr_volume_texels, 0);
+		qrProfilerSetCounterValue (rt_prof_ctr_volume_empty, 0);
+		return;
+	}
+
+	rt_world_report_t w;
+	RT_WorldMapStats (&w);
+	qrProfilerSetCounterValue (rt_prof_ctr_clusters, RT_Prof_NonNeg (w.clusters));
+	q_snprintf (st, sizeof (st), "%d / %d", w.skyTracing, w.clusters);
+	qrProfilerSetCounterText (rt_prof_ctr_sun_trace, st);
+	qrProfilerSetCounterValue (rt_prof_ctr_sky_holds, RT_Prof_NonNeg (w.skyHolding));
+	q_snprintf (st, sizeof (st), "%dx%dx%d", w.volumeDims[0], w.volumeDims[1], w.volumeDims[2]);
+	qrProfilerSetCounterText (rt_prof_ctr_volume, st);
+	qrProfilerSetCounterValue (rt_prof_ctr_volume_texels, RT_Prof_NonNeg (w.volumeTexels));
+	qrProfilerSetCounterValue (rt_prof_ctr_volume_empty, RT_Prof_NonNeg (w.volumeEmpty));
+}
+
+static void RT_Prof_SyncParticleCounters (void)
+{
+	const qboolean useReport = rt_prof_report.valid;
+	const int classic = useReport ? rt_prof_report.particlesClassic : rt_particles_classic;
+	const int fte = useReport ? rt_prof_report.particlesFte : rt_particles_fte;
+	const int smoke = useReport ? rt_prof_report.particlesSmoke : rt_particles_smoke;
+	const int verts = useReport ? rt_prof_report.particlesVertices : rt_particles_vertices;
+	const int dropped = useReport ? rt_prof_report.particlesDropped : rt_particles_dropped;
+
+	qrProfilerSetCounterValue (rt_prof_ctr_part_classic, RT_Prof_NonNeg (classic));
+	qrProfilerSetCounterValue (rt_prof_ctr_part_fte, RT_Prof_NonNeg (fte));
+	qrProfilerSetCounterValue (rt_prof_ctr_part_smoke, RT_Prof_NonNeg (smoke));
+	qrProfilerSetCounterValue (rt_prof_ctr_part_verts, RT_Prof_NonNeg (verts));
+	qrProfilerSetCounterValue (rt_prof_ctr_part_dropped, RT_Prof_NonNeg (dropped));
+}
+
 void RT_Prof_SyncHostOverlayData (void)
 {
 	char st[128];
@@ -800,39 +848,8 @@ void RT_Prof_SyncHostOverlayData (void)
 		qrProfilerSetGauge (rt_prof_gauge_host[i], rt_host_speeds_ms[i]);
 	qrProfilerSetGauge (rt_prof_gauge_world, rt_world_draw_ms);
 
-	if (cl.worldmodel != NULL)
-	{
-		rt_world_report_t w;
-		RT_WorldMapStats (&w);
-		qrProfilerSetCounterValue (rt_prof_ctr_clusters, (uint64_t)(w.clusters > 0 ? w.clusters : 0));
-		q_snprintf (st, sizeof (st), "%d / %d", w.skyTracing, w.clusters);
-		qrProfilerSetCounterText (rt_prof_ctr_sun_trace, st);
-		qrProfilerSetCounterValue (rt_prof_ctr_sky_holds, (uint64_t)(w.skyHolding > 0 ? w.skyHolding : 0));
-		q_snprintf (st, sizeof (st), "%dx%dx%d", w.volumeDims[0], w.volumeDims[1], w.volumeDims[2]);
-		qrProfilerSetCounterText (rt_prof_ctr_volume, st);
-		qrProfilerSetCounterValue (rt_prof_ctr_volume_texels, (uint64_t)(w.volumeTexels > 0 ? w.volumeTexels : 0));
-		qrProfilerSetCounterValue (rt_prof_ctr_volume_empty, (uint64_t)(w.volumeEmpty > 0 ? w.volumeEmpty : 0));
-	}
-	else
-	{
-		qrProfilerSetCounterValue (rt_prof_ctr_clusters, 0);
-		qrProfilerSetCounterText (rt_prof_ctr_sun_trace, "no map");
-		qrProfilerSetCounterValue (rt_prof_ctr_sky_holds, 0);
-		qrProfilerSetCounterText (rt_prof_ctr_volume, "0x0x0");
-		qrProfilerSetCounterValue (rt_prof_ctr_volume_texels, 0);
-		qrProfilerSetCounterValue (rt_prof_ctr_volume_empty, 0);
-	}
-
-	const int classic = rt_prof_report.valid ? rt_prof_report.particlesClassic : rt_particles_classic;
-	const int fte = rt_prof_report.valid ? rt_prof_report.particlesFte : rt_particles_fte;
-	const int smoke = rt_prof_report.valid ? rt_prof_report.particlesSmoke : rt_particles_smoke;
-	const int verts = rt_prof_report.valid ? rt_prof_report.particlesVertices : rt_particles_vertices;
-	const int dropped = rt_prof_report.valid ? rt_prof_report.particlesDropped : rt_particles_dropped;
-	qrProfilerSetCounterValue (rt_prof_ctr_part_classic, (uint64_t)(classic > 0 ? classic : 0));
-	qrProfilerSetCounterValue (rt_prof_ctr_part_fte, (uint64_t)(fte > 0 ? fte : 0));
-	qrProfilerSetCounterValue (rt_prof_ctr_part_smoke, (uint64_t)(smoke > 0 ? smoke : 0));
-	qrProfilerSetCounterValue (rt_prof_ctr_part_verts, (uint64_t)(verts > 0 ? verts : 0));
-	qrProfilerSetCounterValue (rt_prof_ctr_part_dropped, (uint64_t)(dropped > 0 ? dropped : 0));
+	RT_Prof_SyncWorldCounters ();
+	RT_Prof_SyncParticleCounters ();
 
 	q_snprintf (st, sizeof (st), "wpoly %u/%u epoly %u/%u sky %u/%u", Atomic_LoadUInt32 (&rs_brushpolys),
 	            Atomic_LoadUInt32 (&rs_brushpasses), Atomic_LoadUInt32 (&rs_aliaspolys), Atomic_LoadUInt32 (&rs_aliaspasses),
@@ -1492,7 +1509,7 @@ static void RT_Prof_EndTaskRecord (uint32_t serial, double start, const QrFrameS
 		if (stats)
 			rt_end_task_finished_stats = *stats;
 		else
-			memset (&rt_end_task_finished_stats, 0, sizeof (rt_end_task_finished_stats));
+			rt_end_task_finished_stats = (QrFrameStats){0};
 		if (cp)
 			rt_end_task_finished_compose_post = *cp;
 		else
@@ -1885,6 +1902,20 @@ static void RT_Bench_ReportPhase1Details (FILE *f, int frames)
 	RT_Bench_ReportChurn (f, frames);
 }
 
+static void RT_Bench_CollectSlots (double slotSum[RT_PROF_COUNT], double slotMax[RT_PROF_COUNT])
+{
+	QrProfilerBench bench;
+
+	qrProfilerBenchEnd ();
+	qrProfilerGetBench (&bench);
+	for (int i = 0; i < RT_PROF_COUNT; ++i)
+	{
+		const QrProfilerScope scope = rt_prof_scope_for_slot[i];
+		slotSum[i] = (scope < QR_PROFILER_MAX_SCOPES) ? bench.sumMs[scope] : 0.0;
+		slotMax[i] = (scope < QR_PROFILER_MAX_SCOPES) ? bench.maxMs[scope] : 0.0;
+	}
+}
+
 qboolean RT_Bench_Report (const char *demo)
 {
 	RT_Prof_Lock ();
@@ -1919,15 +1950,7 @@ qboolean RT_Bench_Report (const char *demo)
 	memcpy (hostSum, rt_bench_host_sum, sizeof (hostSum));
 	RT_Prof_Unlock ();
 
-	qrProfilerBenchEnd ();
-	QrProfilerBench bench;
-	qrProfilerGetBench (&bench);
-	for (int i = 0; i < RT_PROF_COUNT; ++i)
-	{
-		const QrProfilerScope scope = rt_prof_scope_for_slot[i];
-		slotSum[i] = (scope < QR_PROFILER_MAX_SCOPES) ? bench.sumMs[scope] : 0.0;
-		slotMax[i] = (scope < QR_PROFILER_MAX_SCOPES) ? bench.maxMs[scope] : 0.0;
-	}
+	RT_Bench_CollectSlots (slotSum, slotMax);
 
 	const double frameAvg = slotSum[RT_PROF_FRAME] / frames;
 	const double frameMin = rt_bench_frame_min > 0.0 ? rt_bench_frame_min : frameAvg;
