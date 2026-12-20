@@ -654,6 +654,7 @@ endif()
 # ============================================================================
 target_link_libraries(quakeray PRIVATE Vulkan::Vulkan)
 target_link_libraries(quakeray PRIVATE renderer)
+target_link_libraries(quakeray PRIVATE qray::profiler_overlay)
 target_link_libraries(quakeray PRIVATE qray::audio)
 target_link_libraries(quakeray PRIVATE libyaml)
 target_link_libraries(quakeray PRIVATE imgui)
@@ -923,13 +924,23 @@ if(BUILD_TESTING)
     add_test(NAME viewmodel_math_tests COMMAND viewmodel_math_tests)
     set_tests_properties(viewmodel_math_tests PROPERTIES TIMEOUT 30)
 
-    add_executable(gui_draw_tests tests/gui_draw_tests.cpp Quake/qr_gui.cpp)
+    add_executable(gui_draw_tests
+        tests/gui_draw_tests.cpp
+        Quake/qr_gui.cpp
+        renderer/Source/Profiler/Profiler.cpp
+        renderer/Source/Profiler/ProfilerCsv.cpp
+        renderer/Source/Profiler/ProfilerSnapshot.cpp
+        renderer/Source/Profiler/ProfilerOverlayImGui.cpp
+    )
+    target_compile_features(gui_draw_tests PRIVATE cxx_std_20)
     target_include_directories(gui_draw_tests PRIVATE
         ${CMAKE_SOURCE_DIR}/Quake
         ${CMAKE_SOURCE_DIR}/renderer/Include
+        ${CMAKE_SOURCE_DIR}/renderer/Source/Profiler
     )
     target_compile_definitions(gui_draw_tests PRIVATE QR_STATIC SDL_MAIN_HANDLED)
-    target_link_libraries(gui_draw_tests PRIVATE imgui)
+    find_package(Threads REQUIRED)
+    target_link_libraries(gui_draw_tests PRIVATE imgui Threads::Threads)
     if(MSVC)
         target_compile_options(gui_draw_tests PRIVATE /W4 /EHsc)
     endif()

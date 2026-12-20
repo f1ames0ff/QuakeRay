@@ -249,21 +249,6 @@ extern cvar_t rt_dismember;
 extern cvar_t new_particles;
 extern cvar_t new_blood;
 extern cvar_t rt_local_exposure;
-extern cvar_t rt_lens_flare;
-extern cvar_t rt_lens_flare_intensity;
-extern cvar_t rt_lens_flare_threshold;
-extern cvar_t rt_lens_flare_knee;
-extern cvar_t rt_lens_flare_center_exclusion;
-extern cvar_t rt_lens_flare_edge_fade;
-extern cvar_t rt_lens_flare_ghost_count;
-extern cvar_t rt_lens_flare_ghost_dispersal;
-extern cvar_t rt_lens_flare_arc_intensity;
-extern cvar_t rt_lens_flare_arc_radius;
-extern cvar_t rt_lens_flare_arc_width;
-extern cvar_t rt_lens_flare_veiling;
-extern cvar_t rt_lens_flare_chromatic;
-extern cvar_t rt_lens_flare_anamorphic;
-extern cvar_t rt_lens_flare_quality;
 extern cvar_t rt_distortion;
 extern cvar_t rt_motionblur;
 extern cvar_t rt_motionblur_intensity;
@@ -3124,7 +3109,6 @@ enum
 	EFFECTS_OPT_LOCAL_EXPOSURE,
 	EFFECTS_OPT_BLOOM,
 	EFFECTS_OPT_BLOOM_QUALITY,
-	EFFECTS_OPT_LENS_FLARE,
 	EFFECTS_OPT_NEAR_DOF,
 	EFFECTS_OPT_MOTION_BLUR,
 	EFFECTS_OPT_CHROMATIC_ABERRATION,
@@ -3207,21 +3191,6 @@ static void M_EffectsOptions_ResetDefaults (void)
 	Cvar_SetValueQuick (&rt_filmgrain, d.filmGrain);
 	Cvar_SetValueQuick (&rt_filmgrain_size, 1.0f);
 	Cvar_SetValueQuick (&rt_local_exposure, d.localExposure);
-	Cvar_SetValueQuick (&rt_lens_flare, (float)d.lensFlare);
-	Cvar_SetValueQuick (&rt_lens_flare_intensity, d.lensFlareIntensity);
-	Cvar_SetValueQuick (&rt_lens_flare_threshold, 4.5f);
-	Cvar_SetValueQuick (&rt_lens_flare_knee, 0.30f);
-	Cvar_SetValueQuick (&rt_lens_flare_center_exclusion, 0.35f);
-	Cvar_SetValueQuick (&rt_lens_flare_edge_fade, 0.85f);
-	Cvar_SetValueQuick (&rt_lens_flare_ghost_count, 3.0f);
-	Cvar_SetValueQuick (&rt_lens_flare_ghost_dispersal, 0.35f);
-	Cvar_SetValueQuick (&rt_lens_flare_arc_intensity, 0.65f);
-	Cvar_SetValueQuick (&rt_lens_flare_arc_radius, 0.78f);
-	Cvar_SetValueQuick (&rt_lens_flare_arc_width, 0.052f);
-	Cvar_SetValueQuick (&rt_lens_flare_veiling, 0.30f);
-	Cvar_SetValueQuick (&rt_lens_flare_chromatic, 0.35f);
-	Cvar_SetValueQuick (&rt_lens_flare_anamorphic, 0.0f);
-	Cvar_SetValueQuick (&rt_lens_flare_quality, 0.0f);
 	Cvar_SetValueQuick (&rt_distortion, (float)d.distortion);
 	Cvar_SetValueQuick (&r_waterwarp, 1.0f);
 	Cvar_SetValueQuick (&rt_motionblur, (float)d.motionBlur);
@@ -3267,7 +3236,6 @@ static qboolean M_EffectsOptions_TryAdjustSlider (int opt, int dir, qboolean mou
 		{&rt_vignette, NULL, EFFECTS_OPT_VIGNETTE, 0.0f, QR_SLIDER_MAX_VIGNETTE, 0.01f, 0.0f, false},
 		{&rt_filmgrain, NULL, EFFECTS_OPT_FILM_GRAIN, 0.0f, QR_SLIDER_MAX_FILMGRAIN, 0.01f, 0.0f, false},
 		{&rt_local_exposure, NULL, EFFECTS_OPT_LOCAL_EXPOSURE, 0.0f, QR_SLIDER_MAX_LOCAL_EXPOSURE, 0.01f, 0.0f, false},
-		{&rt_lens_flare_intensity, &rt_lens_flare, EFFECTS_OPT_LENS_FLARE, 0.0f, QR_SLIDER_MAX_LENS_FLARE_INTENSITY, 0.005f, 1.0f, false},
 		{&rt_motionblur_intensity, &rt_motionblur, EFFECTS_OPT_MOTION_BLUR, 0.0f, QR_SLIDER_MAX_MOTIONBLUR_INTENSITY, 0.01f, 1.0f, false},
 		{&rt_chromatic_aberration, NULL, EFFECTS_OPT_CHROMATIC_ABERRATION, 0.0f, QR_SLIDER_MAX_CHROMATIC_ABERRATION, 0.01f, 0.0f, false},
 		{&rt_waterdrops_intensity, &rt_waterdrops, EFFECTS_OPT_WATER_DROPS, 0.0f, QR_SLIDER_MAX_WATERDROPS_INTENSITY, 0.05f, 1.0f, false},
@@ -3429,7 +3397,6 @@ static void M_EffectsOptions_DrawRow (cb_context_t *cbx, int opt, int y)
 		{"Vignette", &rt_vignette, NULL, EFFECTS_OPT_VIGNETTE, QR_SLIDER_MAX_VIGNETTE},
 		{"Film grain", &rt_filmgrain, NULL, EFFECTS_OPT_FILM_GRAIN, QR_SLIDER_MAX_FILMGRAIN},
 		{"Local exposure", &rt_local_exposure, NULL, EFFECTS_OPT_LOCAL_EXPOSURE, QR_SLIDER_MAX_LOCAL_EXPOSURE},
-		{"Sun lens flare", &rt_lens_flare_intensity, &rt_lens_flare, EFFECTS_OPT_LENS_FLARE, QR_SLIDER_MAX_LENS_FLARE_INTENSITY},
 		{"Motion blur", &rt_motionblur_intensity, &rt_motionblur, EFFECTS_OPT_MOTION_BLUR, QR_SLIDER_MAX_MOTIONBLUR_INTENSITY},
 		{"Chromatic ab.", &rt_chromatic_aberration, NULL, EFFECTS_OPT_CHROMATIC_ABERRATION, QR_SLIDER_MAX_CHROMATIC_ABERRATION},
 		{"Water drops", &rt_waterdrops_intensity, &rt_waterdrops, EFFECTS_OPT_WATER_DROPS, QR_SLIDER_MAX_WATERDROPS_INTENSITY},
