@@ -936,6 +936,9 @@ static void Host_BenchCommitDetail (const host_bench_marks_t *m, double pass3)
 {
 	if (!RT_Bench_Active ())
 		return;
+	if (m->frame_start <= 0.0 || m->after_sync <= 0.0 || m->after_cmd <= 0.0 || m->after_sv <= 0.0 ||
+	    m->after_cl <= 0.0 || m->scr_start <= 0.0 || m->after_scr <= 0.0)
+		return;
 
 	const double detail_ms[RT_HOST_DETAIL_COUNT] = {
 		(m->after_sync - m->frame_start) * 1000.0,
@@ -1104,6 +1107,9 @@ void _Host_Frame (double time)
 
 	time3 = Sys_DoubleTime ();
 
+	// Pre-input barrier: joining prior frame draw before polling input preserves minimum
+	// input-to-photon latency (critical when Frame Generation is active) and isolates
+	// console/map/resource mutations from the prior qrDrawFrame worker.
 	GL_SynchronizeEndRenderingTask ();
 	assert (Atomic_LoadUInt32 (&rt_end_task_running) == 0);
 	TexMgr_DrainDeferredMaterials (false);

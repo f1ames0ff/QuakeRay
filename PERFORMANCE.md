@@ -656,3 +656,44 @@ Index validation on 2026-10-08 reanalyzed all 12 B0 and 10 integration captures 
 
 - \*`qr_ad_start` ran with `--allow-profile-overrides` because `ad/qray.lights.yaml` defines authored sky settings for map `start` (`rt_sky_clouds=0`, `rt_physical_sky=0`, `rt_physical_sun=0`).
 - **Remaining M6 gap:** `ad_tears` (`--map ad_tears`) reaches `45.31 FPS` mean in Quality (`p95 = 23.45 ms`) and `56.79 FPS` in Balanced; `cpu.draw` is only `2.91–2.93 ms` while `gpu.frame` (`17.40–21.87 ms`) dominates `frame_fence_wait` (`12.05–16.35 ms`). Closing that tail requires GPU shader/ray-budget work rather than additional CPU worker threads.
+
+## Stage 2 GPU Optimization & Clean `-nosteam` 4K Release Matrix (2026-12-22)
+
+- **Environment:** `AMD Ryzen 9 7950X` (16C/32T), `AMD Radeon RX 9070 XT` (`radv Mesa 26.3.1`, Vulkan `1.4.363`), Linux `Release`, `3840x2160` (`--fullscreen 2`), `--rt-profile medium`, `vid_vsync 3`, `--seconds 8 --warmup 4 --stats-level 3 --no-sound`, isolated with `-nosteam` (no Steam config overlay, `ad/config.cfg` absent before every run, `steam_hits=0`). All 16 captures passed `FocusVerified=true`, `FocusLosses=0`, `Completed=true`, `ProfilerWindows.Complete=true`, and identical non-shader asset lists.
+- **Binary & Pack Identities:**
+  - **Stage-1 Baseline** (`vkquake-baseline-release-build`, Stage-1 + `ad_tears` startup freeze fix): `quakeray` SHA-256 `DDEDEC131B4713D1CA534E6ACB8338B406B1566C46CA7873BAAAE86D0203C29F`, `id1/qray.pkz` SHA-256 `1F4F1A67232A84BD7FC3F9192D3F2DEC6AACC4A232F5EF01991B2D2D5B8EF78B`.
+  - **Final Stage-2 (Waves 2A–2C)** (`vkquake-stage2-release-build`): `quakeray` SHA-256 `1C42FE406EDBAC60FB500AD5595DF8F1F0F2EB002299036BF95F9B55B5E60DA5`, `id1/qray.pkz` SHA-256 `8DE1A39FDE41AE2CFE6F0C0CDE23D6947553CAD00E31E69BB169BB0320DB45AC`.
+- **Note on comparability:** Prior 2026-12-11 M6 captures ran without `-nosteam`; the table below compares matched clean `-nosteam` Stage-1 Baseline vs Final Stage-2 runs on identical settings and scenes.
+
+### Matched 4K Release Matrix (Stage-1 Baseline → Final Stage-2)
+
+| Scene | Preset | Baseline FPS | Final FPS | Delta FPS | Mean (ms) | p95 (ms) | Over budget | `gpu.frame` (ms) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `qr_fuma_start` (Fuma) | Balanced | 68.24 | **68.65** | +0.41 | 14.65 → **14.57** | 15.41 → **15.19** | 0.0% → 0.0% | 14.22 → **14.01** |
+| `qr_fuma_start` (Fuma) | Quality | 56.89 | **57.85** | +0.96 | 17.58 → **17.29** | 18.30 → **18.02** | 0.0% → 0.0% | 17.14 → **16.84** |
+| `qr_ad_swamp` (Bogbottom) | Balanced | 56.58 | **57.13** | +0.55 | 17.67 → **17.50** | 18.32 → **18.19** | 99.4% → 96.9% | 17.27 → **17.08** |
+| `qr_ad_swamp` (Bogbottom) | Quality | 46.75 | **47.51** | +0.75 | 21.39 → **21.05** | 22.12 → **21.80** | 2.9% → **0.5%** | 20.98 → **20.64** |
+| `qr_ad_start` (AD Hub)\* | Balanced | 54.12 | **55.45** | +1.33 | 18.48 → **18.03** | 19.18 → **18.63** | 99.6% → 99.6% | 17.88 → **17.38** |
+| `qr_ad_start` (AD Hub)\* | Quality | 45.19 | **46.56** | +1.37 | 22.13 → **21.48** | 22.88 → **22.16** | 39.8% → **3.9%** | 21.57 → **21.00** |
+| `ad_tears` (`--map`) | Balanced | 50.97 | **51.39** | +0.42 | 19.62 → **19.46** | 20.21 → **20.10** | 99.8% → 99.8% | 19.03 → **18.80** |
+| `ad_tears` (`--map`) | Quality | 42.49 | **43.39** | +0.90 | 23.53 → **23.04** | 24.10 → **23.68** | 99.7% → 99.2% | 22.90 → **22.58** |
+
+- \*`qr_ad_start` used `--allow-profile-overrides` for authored sky settings in `ad/qray.lights.yaml`.
+
+### Key Per-Pass GPU Deltas (ms, Baseline → Final)
+
+| Scene / Preset | `gpu.direct` | `gpu.reflgodr` | `id8.light_grid` | `id8.lv_trace+shade` | `id8.ssdo_trace+denoise` |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fuma / Balanced | 1.602 → **1.568** | 0.379 → **0.194** | 0.001 → 0.001 | 0.350 → **0.340** | 0.393+0.641 → **0.381+0.624** |
+| Fuma / Quality | 2.080 → **2.044** | 0.492 → **0.252** | 0.001 → 0.001 | 0.359 → **0.358** | 0.465+0.887 → **0.457+0.869** |
+| Bogbottom / Balanced | 2.158 → **2.122** | 0.456 → **0.275** | 0.079 → **0.048** | 0.338 → 0.338 | 0.736+0.945 → **0.717+0.904** |
+| Bogbottom / Quality | 2.896 → **2.822** | 0.593 → **0.359** | 0.079 → **0.047** | 0.366 → **0.341** | 0.885+1.369 → **0.863+1.269** |
+| AD Hub / Balanced | 4.213 → **4.133** | 0.418 → **0.223** | 1.532 → **0.928** | 0.154 → 0.469 | 1.049+1.485 → **1.012+1.450** |
+| AD Hub / Quality | 5.464 → **5.356** | 0.546 → **0.292** | 1.713 → **0.942** | 0.204 → 0.562 | 1.441+1.833 → **1.359+1.708** |
+| `ad_tears` / Balanced | 3.783 → **3.741** | 0.427 → **0.244** | 0.359 → **0.154** | 0.933 → **0.351** | 1.012+1.420 → **0.990+1.385** |
+| `ad_tears` / Quality | 4.867 → **4.854** | 0.548 → **0.311** | 0.357 → **0.157** | 1.052 → **0.359** | 1.416+1.689 → 1.433+1.667 |
+
+- Note: `id8.light_grid` / `id8.lv_*` / `id8.ssdo_*` run on the async compute queue alongside graphics work, so `lv_trace+shade` can shift when async overlap changes even as total `gpu.frame` drops.
+- **Async compute A/B (Wave 2B):** Disabling async compute (`rt_async_compute 0`) regressed `ad_tears` Quality (`43.16 → 42.45 FPS`, `+0.38 ms`) and `AD Hub` Quality (`46.11 → 44.60 FPS`, `+0.73 ms`). Kept `rt_async_compute 1` enabled.
+- **Visual equivalence (`-nosteam`, `1280x720`, textured + gray unlit, static + post-motion):** **8/8 PASS**, 0 runtime/Vulkan errors. `ad_hub` (`load qr_ad_start`, post-motion pose `setpos 340 -195 344 -3 115 0`): `mae_rgb = 3.859–4.882`, `mean_luma_diff = 0.003–0.193`. `ad_tears` (`map ad_tears`): `mae_rgb = 4.085–5.206`, `mean_luma_diff = 0.009–0.141`.
+- **Remaining gap:** `ad_tears` Quality (`43.39 FPS / 23.04 ms`, `p95 23.68`) and `Bogbottom`/`AD Hub`/`ad_tears` Balanced remain above `16.67 ms` (`60 FPS`) strictly on GPU frame cost (further gains require algorithmic/ray-budget trade-offs rather than lossless micro-optimizations).

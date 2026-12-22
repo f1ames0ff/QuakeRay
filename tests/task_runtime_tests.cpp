@@ -368,6 +368,60 @@ void TestWatchdogDiagnosticsAndCliWorkers()
     Tasks_Shutdown();
 }
 
+struct AtomicCounterPayload
+{
+    std::atomic<int> *counter;
+};
+
+void IncrementAtomicCounter(void *raw)
+{
+    const auto *payload = static_cast<const AtomicCounterPayload *>(raw);
+    payload->counter->fetch_add(1, std::memory_order_acq_rel);
+}
+
+void TestTryAllocateNonBlockingAndSaturated()
+{
+    Require(Task_TryAllocate() == INVALID_TASK_HANDLE,
+            "Task_TryAllocate returns INVALID_TASK_HANDLE before init");
+
+    Tasks_InitWithWorkerCount(4);
+
+    std::atomic<int>     counter{0};
+    AtomicCounterPayload payload{&counter};
+    const task_handle_t  single = Task_TryAllocate();
+    Require(single != INVALID_TASK_HANDLE, "Task_TryAllocate succeeds when pool initialized");
+    Task_AssignFunc(single, IncrementAtomicCounter, &payload, sizeof(payload));
+    Task_Submit(single);
+    Require(Task_Join(single, 5000u), "Task_TryAllocate task completes cleanly");
+    Require(counter.load(std::memory_order_acquire) == 1, "Task_TryAllocate task executed");
+
+    std::vector<task_handle_t> held;
+    held.reserve(512u);
+    for (int i = 0; i < 1024; ++i)
+    {
+        const task_handle_t slot = Task_TryAllocate();
+        if (slot == INVALID_TASK_HANDLE)
+            break;
+        held.push_back(slot);
+    }
+    Require(!held.empty(), "Task_TryAllocate allocates free slots until exhaustion");
+    Require(Task_TryAllocate() == INVALID_TASK_HANDLE,
+            "Task_TryAllocate returns INVALID_TASK_HANDLE when saturated without blocking");
+
+    for (const task_handle_t slot : held)
+    {
+        Task_Submit(slot);
+        Require(Task_Join(slot, 5000u), "held slot drains cleanly");
+    }
+
+    const task_handle_t recovered = Task_TryAllocate();
+    Require(recovered != INVALID_TASK_HANDLE, "Task_TryAllocate recovers slots after drain");
+    Task_Submit(recovered);
+    Require(Task_Join(recovered, 5000u), "recovered slot drains cleanly");
+
+    Tasks_Shutdown();
+}
+
 } // namespace
 
 extern "C" {
@@ -436,6 +490,7 @@ int main()
         TestWorkStealingAndWideFanOut();
         TestValidationGuards();
         TestWatchdogDiagnosticsAndCliWorkers();
+        TestTryAllocateNonBlockingAndSaturated();
         std::printf("task_runtime_tests: ALL PASSED\n");
         return 0;
     }

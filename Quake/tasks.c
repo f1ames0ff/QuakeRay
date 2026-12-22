@@ -244,12 +244,11 @@ static inline void TaskQueuePush (task_queue_t *queue, uint32_t task_index)
 
 /*
 ====================
-TaskQueuePop
+TaskQueueFinishPop
 ====================
 */
-static inline uint32_t TaskQueuePop (task_queue_t *queue)
+static inline uint32_t TaskQueueFinishPop (task_queue_t *queue)
 {
-	SpinWaitSemaphore (queue->pop_semaphore);
 	uint64_t state = Atomic_LoadUInt64 (&queue->state);
 	uint64_t new_state;
 	uint32_t tail;
@@ -274,6 +273,30 @@ static inline uint32_t TaskQueuePop (task_queue_t *queue)
 	ANNOTATE_HAPPENS_AFTER (&queue->task_indices[tail]);
 
 	return val - 1u;
+}
+
+/*
+====================
+TaskQueuePop
+====================
+*/
+static inline uint32_t TaskQueuePop (task_queue_t *queue)
+{
+	SpinWaitSemaphore (queue->pop_semaphore);
+	return TaskQueueFinishPop (queue);
+}
+
+/*
+====================
+TaskQueueTryPop
+====================
+*/
+static inline qboolean TaskQueueTryPop (task_queue_t *queue, uint32_t *out_index)
+{
+	if (!queue || !out_index || SDL_SemTryWait (queue->pop_semaphore) != 0)
+		return false;
+	*out_index = TaskQueueFinishPop (queue);
+	return true;
 }
 
 /*
@@ -593,13 +616,12 @@ int Tasks_WorkerIndex (void)
 
 /*
 ====================
-Task_Allocate
+InitAllocatedTask
 ====================
 */
-task_handle_t Task_Allocate (void)
+static task_handle_t InitAllocatedTask (uint32_t task_index)
 {
-	const uint32_t task_index = TaskQueuePop (free_task_queue);
-	task_t        *task = &tasks[task_index];
+	task_t *task = &tasks[task_index];
 	SDL_LockMutex (task->epoch_mutex);
 	Atomic_StoreUInt32 (&task->remaining_dependencies, 1u);
 	Atomic_StoreUInt32 (&task->remaining_workers, 0u);
@@ -612,6 +634,31 @@ task_handle_t Task_Allocate (void)
 	const uint64_t epoch = task->epoch;
 	SDL_UnlockMutex (task->epoch_mutex);
 	return CreateTaskHandle (task_index, epoch);
+}
+
+/*
+====================
+Task_Allocate
+====================
+*/
+task_handle_t Task_Allocate (void)
+{
+	return InitAllocatedTask (TaskQueuePop (free_task_queue));
+}
+
+/*
+====================
+Task_TryAllocate
+====================
+*/
+task_handle_t Task_TryAllocate (void)
+{
+	if (!tasks_initialized || !free_task_queue)
+		return INVALID_TASK_HANDLE;
+	uint32_t task_index = 0u;
+	if (!TaskQueueTryPop (free_task_queue, &task_index))
+		return INVALID_TASK_HANDLE;
+	return InitAllocatedTask (task_index);
 }
 
 /*

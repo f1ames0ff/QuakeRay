@@ -2,7 +2,7 @@
 
 Start here to locate code, not to learn the engine from scratch. Read [PERFORMANCE.md](PERFORMANCE.md) for measured costs, binary identities and capture locations before proposing an optimization.
 
-**Verified source snapshot:** `1e155f61` plus the current dirty worktree, inspected 2026-10-26. This is not an assertion about master or another worktree. Function names are the durable lookup keys; recheck a changed function and its immediate caller/callee rather than treating a line anchor as durable.
+**Verified source snapshot:** `v0.84.0` (`feat/mt-stage2-tails-docs` over `origin/master`), inspected 2026-12-22. This is not an assertion about another worktree. Function names are the durable lookup keys; recheck a changed function and its immediate caller/callee rather than treating a line anchor as durable.
 
 Engine MCP use is mandatory for all agents under [AGENTS.md](AGENTS.md#mandatory-engine-mcp-workflow).
 Start with `quakeray.server_status`, then use scoped `find_symbol` (`query`, `file`) and the available
@@ -27,21 +27,22 @@ missing, with an explicit fallback reason. Do not assume another open project's 
 Game: main → Host_Frame → _Host_Frame
  ├─ Input / commands / network polling
  ├─ Server simulation ticks: Host_ServerFrame → SV_Physics → QuakeC
- ├─ Client update: CL_ReadFromServer → CL_RelinkEntities / CL_UpdateTEnts
+ ├─ Client update: CL_ReadFromServer → two-phase parallel CL_RelinkEntities / CL_UpdateTEnts
  ├─ Screen frame: SCR_UpdateScreen
  │   ├─ Begin renderer frame: frame fence / slot preparation / collector reset
  │   │   └─ Acquire task: present wait / swapchain image, overlapping CPU producers
- │   ├─ View setup and visibility / texture chaining
- │   ├─ CPU render-scene producers
- │   │   ├─ Static world submission / light recollection when dirty
- │   │   ├─ Sky, water and animated world surfaces
- │   │   ├─ Opaque entities, then alpha entities
- │   │   ├─ Smoke, classic particles and FTE particles
- │   │   ├─ Viewmodel + lights + teleports
- │   │   └─ Cluster prepare → top-up slices → finish + publication
- │   ├─ HUD / menu / telemetry geometry
- │   └─ qrDrawFrame → NVRHI RT/raster/compute recording → submit / present
- └─ Post-screen classic particle/smoke simulation and audio update
+ │   ├─ View setup and visibility / parallel surface marking + texture chaining
+ │   ├─ Static world submission (`R_DrawWorldTask`) → read-only edict partition (`R_PartitionVisEdictsTask`)
+ │   ├─ Concurrent Wave 2 CPU render-scene producers
+ │   │   ├─ Sky surfaces (`R_DrawSkyTask`)
+ │   │   ├─ Water and animated world surfaces (`R_DrawWaterAnimTask`)
+ │   │   ├─ Work-stealing opaque entities (`R_DrawEntitiesTask`) & alpha entities (`R_DrawAlphaEntitiesTask`)
+ │   │   ├─ Smoke, classic particles and FTE particles (`R_DrawParticlesTask`)
+ │   │   └─ Viewmodel (`R_DrawViewModelTask`)
+ │   ├─ Post-Wave-2 flush (`R_SceneFlushTask`: deferred lights, elights, wmodel lights, FX, physics chunks, Light Grid reach)
+ │   ├─ HUD / menu / telemetry geometry (`SCR_DrawGUI`) → `SCR_DrawDone` snapshot
+ │   └─ qrDrawFrame → parallel RHI recording (`RhiCommandRecorder`) → submit / present
+ └─ Parallel post-screen tasks (`CL_RunParticles` + `RT_WeaponFX_Update`/`R_SmokeUpdate`) overlapped with audio update
 ```
 
 This is not a conventional raster `depth → opaque → transparent → viewmodel` pipeline. CPU producers upload geometry; shared RT passes consume world, entities and weapon geometry together. Some transparent geometry, smoke and particles use a raster overlay inside composition.
@@ -67,41 +68,39 @@ Order for an accepted, fully loaded game frame; conditional simulation ticks, ma
 
 ```mermaid
 flowchart TD
-    host["_Host_Frame / Host_FilterTime"] --> previousEnd["GL_SynchronizeEndRenderingTask<br/>publish completed profiler window"]
+    host["_Host_Frame / Host_FilterTime"] --> previousEnd["GL_SynchronizeEndRenderingTask (pre-input low-latency barrier)<br/>publish completed profiler window"]
     previousEnd --> input["Input, Cbuf_Execute, NET_Poll, CL_AccumulateCmd"]
     input --> simulation["CL_SendCmd / Host_ServerFrame / optional CSQC physics"]
-    simulation --> client["CL_ReadFromServer / relink / temporary entities"]
+    simulation --> client["CL_ReadFromServer / two-phase CL_RelinkEntities / temporary entities"]
     client --> screen["SCR_UpdateScreen / CPU frame timer begins"]
     screen --> beginFrame["GL_BeginRendering / qrStartFrame<br/>fence wait, slot preparation, dynamic collector reset"]
     beginFrame --> acquire["GL_AcquireRenderingTask / qrAcquireFrame<br/>present wait + swapchain image"]
     beginFrame --> view["SCR_SetupFrame / V_RenderView / R_SetupViewBeforeMark<br/>cpu.setup"]
-    view --> visibility["R_MarkSurfaces<br/>cpu.mark; collect static efrags and chains"]
+    view --> visibility["R_MarkSurfaces (chunked mark + chain slices)<br/>cpu.mark / efrags / chain"]
     visibility --> world["R_DrawWorldTask<br/>cpu.world; static upload / light recollection when dirty"]
-    world --> sky["R_DrawSkyAndWaterTask<br/>cpu.sky; includes water and animated surfaces"]
-    sky --> entities["R_DrawEntitiesTask, sequential chunks<br/>cpu.ents"]
-    entities --> alpha["R_DrawAlphaEntitiesTask<br/>cpu.alpha"]
-    alpha --> particles["R_DrawParticlesTask<br/>cpu.particles; smoke + classic + FTE"]
-    particles --> weapon["R_DrawViewModelTask<br/>cpu.viewmodel; vm_draw + lights + teleports"]
-    weapon --> cluster["cluster_prepare_task → cluster_topup_task (16 slices) → cluster_finish_task → cluster_publish_task (16 slices) → cluster_commit_task<br/>clust lists / clust topup / clust upload / clust publish"]
-    cluster --> gui["SCR_DrawGUI / S_ExtraUpdate"]
+    world --> part["R_PartitionVisEdictsTask<br/>single-pass lerp advance + read-only split lists"]
+    part --> wave2["Concurrent Wave 2 producers: R_DrawSkyTask, R_DrawWaterAnimTask,<br/>work-stealing R_DrawEntitiesTask & R_DrawAlphaEntitiesTask,<br/>R_DrawParticlesTask, R_DrawViewModelTask"]
+    wave2 --> flush["R_SceneFlushTask<br/>qrFlushDeferredLightUploads, elights, wmodel lights, teleports, FX, physics chunks, Light Grid reach"]
+    flush --> gui["SCR_DrawGUI / S_ExtraUpdate"]
     gui --> drawDone["SCR_DrawDone / draw_done<br/>capture immutable QrDrawFrameInfo snapshot"]
-    drawDone --> sceneRecord["GL_EndRendering / qrDrawFrame<br/>snapshot-backed scene recording"]
+    drawDone --> sceneRecord["GL_EndRendering / qrDrawFrame<br/>snapshot-backed parallel RHI recording (RhiCommandRecorder)"]
     sceneRecord --> acquireJoin["FrameAcquireGate at present boundary"]
     acquire --> acquireJoin
     acquireJoin --> backend["final present recording / submissions / Present call"]
     backend --> screenEnd["RT_Prof_FrameEnd<br/>screen-end interval sample"]
-    screenEnd --> tail["CL_RunParticles / R_SmokeUpdate / BGM_Update / S_Update / CL_DecayLights"]
+    screenEnd --> tail["Parallel Host_PostParticlesTask & Host_PostWeaponAndSmokeTask + main-thread audio"]
     classDef wait fill:#fff0d6,stroke:#ab7100,color:#222
     class beginFrame,acquire wait
 ```
 
 The acquire branch depends only on begin and can overlap this frame's CPU producers. The end task
-starts after `draw_done` and records scene commands before joining the already-running acquire at its
-present boundary. `previous-end → begin` and `previous-acquire → begin` remain. This overlaps
-acquisition with the current frame's producer and scene-recording branches, not backend recording with
-another frame's producers or backend; `FrameState` still exposes one active frame index.
+starts after `draw_done` and records scene commands (using `RhiCommandRecorder` across worker threads
+by default) before joining the already-running acquire at its present boundary. `previous-end → begin`
+and `previous-acquire → begin` remain, and `_Host_Frame` keeps `GL_SynchronizeEndRenderingTask()`
+before polling input intentionally so pending backend work cannot add ~2–3 ms of input-to-photon
+latency (critical when Frame Generation is active).
 
-[`_Host_Frame`](Quake/host.c#L915) can run networking/server simulation at a different rate from rendering. Classic particle and smoke simulation runs [after `SCR_UpdateScreen`](Quake/host.c#L1017); FTE's draw path also advances particle state using [particle dt](Quake/r_part_fte.c#L7057). Do not move all simulation into a fictitious pre-render `WorldUpdate()` node.
+[`_Host_Frame`](Quake/host.c) joins post-draw particle, smoke, and weapon-FX worker tasks after main-thread audio (`BGM_Update`, `S_Update`, `CL_DecayLights`) and can run networking/server simulation at a different rate from rendering. FTE's draw path advances particle state using [particle dt](Quake/r_part_fte.c). Do not move all simulation into a fictitious pre-render `WorldUpdate()` node.
 
 ## GPU execution graph
 
@@ -147,10 +146,10 @@ Counter names below are CSV names from `rt_bench`; `rt_stats 3` displays the cor
 | Alias / enhanced models | [`R_DrawAliasModel`](Quake/r_alias.c#L949) → [`GL_DrawAliasFrame`](Quake/r_alias.c#L447) or [`R_DrawEnhancedModel`](Quake/r_alias.c#L627); [`GetPoseVertices`](Quake/r_alias.c#L122) | Pose/entity interpolation (zero-blend lerp skip), material surfaces, emissive model lights, RT/raster uploads, and settled static-alias promotion. Enhanced surfaces upload per-surface vertex/index slices (`firstvertex_vbo`/`firstindex`), each naming its own material and pass-through flags. | `cpu.alias_pose_ms`, `cpu.alias_lights_ms`, `cpu.alias_upload_ms`; upload includes backend CPU work. |
 | Sprites | [`R_DrawSpriteModel`](Quake/r_sprite.c#L211) | Thread-local multi-bucket sprite quad batching (grouped by material/raster state key) and merged indexed submission ([`shared/rt_phase12_helpers.h`](shared/rt_phase12_helpers.h)). | `cpu.ents_sprite_ms`; `calls_raster`; GPU cost is not isolated. |
 | Particles / smoke | [`R_DrawParticlesTask`](Quake/gl_rmain.c#L1243) → [`R_DrawSmoke`](Quake/r_smoke.c#L314), [`R_DrawParticles`](Quake/r_part.c#L1177), [`PScript_DrawParticles`](Quake/r_part_fte.c#L7013) → [`PScript_DrawParticleTypes`](Quake/r_part_fte.c#L6122) | Classic/FTE geometry, FTE state advancement, batching and raster submission; [collector proxy capture](renderer/Source/RasterizedDataCollector.cpp#L381) feeds reflected/refracted particles and is gated by `rt_particle_proxy_gate` (auto closes when the last completed frame neither traced a reflect/refract ray nor submitted a `PT_GLASS` instance; measured 2026-10-11, `perf/stage0/glass-gate-2026-10-11.md`). Classic simulation: [`CL_RunParticles`](Quake/r_part.c#L854); smoke: [`R_SmokeUpdate`](Quake/r_smoke.c#L251). The particle branch moves classic triangles to 24 B `QrParticlePoint` instances through [`qrUploadParticles`](renderer/Source/qray.cpp) and `RsParticlePoints.vert` (`r_particles_points`); FTE and smoke keep the vertex transport. | `cpu.particles_ms` plus the branch sub-slots `cpu.particles_sim/resolve/fill/upload` and `cpu.fte_convert`, the `gpu.particles_ms` pass, `rays_particle`, `rs_particles`, `calls_raster`; the gate decision runs in `setup`, the capture in `particles_upload`, the proxy build in `qrDrawFrame`. |
-| Viewmodel | [`R_DrawViewModelTask`](Quake/gl_rmain.c#L1265) → [`R_DrawViewModel`](Quake/gl_rmain.c#L854) | Weapon/debug draw **and** entity lights, world-model lights, teleports. Weapon geometry uses the model upload paths and first-person visibility category. The cluster pipeline is its own task chain after this task. | `cpu.viewmodel_ms` inclusive; `cpu.vm_draw_ms` narrower, still includes debug drawing. Do not equate either with a GPU weapon pass. |
-| Lights / DTAL / clusters | [`RT_UploadAllDlights`](Quake/gl_rmain.c#L419), [`RT_UploadAllElights`](Quake/gl_rlight.c#L771), [`RT_AddEmissiveLight`](Quake/r_world.c#L4022), [`RT_AddAliasEmissiveLights`](Quake/r_world.c#L3841), [`RT_UploadAllWorldModelLights`](Quake/r_world.c#L5317), [`RT_ClusterLightListsPrepare`](Quake/gl_rlight.c#L1276)/`Slice`/`Finish`/`PublishSlice`/`Commit` | Register lights, emissive pieces/groups, BSP-leaf cluster lists, reach/style filtering, fast/tail publication. The per-cluster top-up runs in 16 indexed slices (`cluster_topup_task`); the finish task merges, fills and prepares and the `cluster_publish_task` slices (16) resolve the list words with `cluster_commit_task` writing the tails and the bookkeeping. Continue at `rt_cluster_select.*`, `rt_dtal_groups.*`, `rt_dtal_lod.*`, `renderer/Source/{LightManager,ClusterLightLists}.cpp`. | `cpu.elights_ms`, `wmodel_lights`, `clusters`, `clust_*` (incl. `clust mark`/`clust grid`/`clust publish`); [cluster diagnostics](Quake/gl_vidsdl.c#L2503). GPU sampling: `Q2LightLists.hlsli`, `Q2ClusterLights.hlsli`. |
+| Viewmodel & flush | [`R_DrawViewModelTask`](Quake/gl_rmain.c) → [`R_DrawViewModel`](Quake/gl_rmain.c); post-Wave-2 [`R_SceneFlushTask`](Quake/gl_rmain.c) | Weapon draw runs concurrently in Wave 2; single-threaded `R_SceneFlushTask` then flushes deferred lights, uploads elights/world-model lights/teleports/FX/physics chunks, and uploads Light Grid reach metadata before `draw_done`. | `cpu.viewmodel_ms`, `cpu.vm_draw_ms`, `light_flush`, `grid_reach`. |
+| Lights / DTAL / Light Grid | [`RT_UploadAllDlights`](Quake/gl_rmain.c), [`RT_UploadAllElights`](Quake/gl_rlight.c), [`RT_AddEmissiveLight`](Quake/r_world.c), [`RT_AddAliasEmissiveLights`](Quake/r_world.c), [`RT_UploadAllWorldModelLights`](Quake/r_world.c), [`RT_LightGridReachFlush`](Quake/gl_rlight.c) | Register lights via 64-slot `DeferredLightUploadQueue` + single-threaded `R_SceneFlushTask`, DTAL pieces/groups, and GPU OBB Light Grid (`CmBuildLightGrid`). Continue at `rt_dtal_groups.*`, `rt_dtal_lod.*`, `renderer/Source/{LightManager,LightGrid}.cpp`. | `cpu.elights_ms`, `wmodel_lights`, `light_flush`, `grid_reach`, `gpu.idtech8.light_grid_ms`. GPU sampling: `Q2LightLists.hlsli`, `Q2LightGrid.hlsli`. |
 | Models / materials / files | [`Mod_LoadModel`](Quake/gl_model.c#L486), [`Mod_LoadBrushModel`](Quake/gl_model.c#L2626), [`TexMgr_LoadImage`](Quake/gl_texmgr.c#L2222), [`RT_MAT_Init`](Quake/rt_material.c#L1802), [`RT_LIGHT_Init`](Quake/rt_lights.c#L904), [`COM_InitFilesystem`](Quake/common.c#L2764), `Quake/rt_pkz.c` | BSP/MDL/MD3/MD5 loading, replacement textures, material/light YAML and PAK/PKZ search. Backend: [`TextureManager::CreateMaterial`](renderer/Source/TextureManager.cpp#L463), [`CheckForHotReload`](renderer/Source/TextureManager.cpp#L983). | `cpu.draw.hot_reload_ms`, `descriptors`; loading/rebuild costs are not steady-state entity timings. |
-| Physics / ragdolls | **Host:** [`QR_Physics_OnClientRelink`](Quake/qr_physics_host.c#L2054), [`QR_Physics_UploadChunks`](Quake/qr_physics_host.c#L2374), [`QR_Physics_StaticChunksUpload`](Quake/qr_physics_host.c#L2358), [`QR_PhysicsHost_FillCoreConfig`](Quake/qr_monster_rules.c#L655), [`QR_Rig_ApplyQuakeRules`](Quake/qr_monster_rules.c#L668), `Quake/r_pinned_nails.{h,c}`, `Quake/r_pinned_nails_math.c`, `tools/qrig_baker.cpp`. **SDK (`qray::dismember`):** [`QR_Rig_BuildFromMD5`](renderer/Source/Physics/Rig.c#L1570), [`QR_RigBaker_Bake`](renderer/Source/Physics/RigBaker.cpp#L1581), `renderer/Include/qray/{rig,dismember_preset,mesh_cut,rig_baker}.h`, `renderer/Source/Physics/{Rig.c,DismemberPreset.cpp,MeshCut.cpp,RigBaker.cpp}`. **SDK (`qray::physics`):** [`QR_PhysicsCore_InitEx`](renderer/Source/Physics/PhysicsWorld.cpp#L562), `renderer/Include/qray/physics.h`, `renderer/Source/Physics/{PhysicsWorld,Ragdoll,Chunks}.cpp`. | Host owns Quake entity/monster rules (`QR_PhysicsHost_FillCoreConfig` scale & weapon/monster callbacks), BSP/alias/PAK ingestion (`qrig_baker`), pinned-nail projectile decals, and static chunk promotion (`QR_GEOMETRY_TYPE_STATIC` inside `R_DrawWorldTask`, consumed read-only by `r_alias.c`, `r_pinned_nails.c`, and `R_DrawViewModelTask`). SDK `qray::dismember` provides zero-dependency `.qrig`/MD5 skeletons, dependency-free `qray.dismember.yaml` parser/serializer, bounded-plane capped mesh cutting (shared with `quakerayeditor` under `renderer/editor/EditorDismember.*`, `renderer/editor/EditorPhysicsPanel.cpp`), and generic procedural SSDR rig baking; optional `qray::physics` runs the Jolt world, ragdolls, wall-pinning, and dismembered chunks parameterized via `QR_PhysicsCore_InitEx` (`meters_per_unit` + policy callbacks). | Host: `physics_world_tests`, `rig_loader_tests`, `ragdoll_runtime_tests`, `dismemberment_tests`, `pinned_nails_tests`. SDK: `qray_dismember_tests`, `qray_physics_world_tests`, `qray_ragdoll_runtime_tests`, `qray_editor_multiselect_tests`. |
+| Physics / ragdolls | **Host:** [`QR_Physics_Init`](Quake/qr_physics_host.c) (wires `Quake/tasks.c` via `Task_TryAllocate` into `qr_physics_config_t::submit_job`), [`QR_Physics_OnClientRelink`](Quake/qr_physics_host.c#L2054), [`QR_Physics_UploadChunks`](Quake/qr_physics_host.c#L2374), [`QR_Physics_StaticChunksUpload`](Quake/qr_physics_host.c#L2358), [`QR_PhysicsHost_FillCoreConfig`](Quake/qr_monster_rules.c#L655), [`QR_Rig_ApplyQuakeRules`](Quake/qr_monster_rules.c#L668), `Quake/r_pinned_nails.{h,c}`, `Quake/r_pinned_nails_math.c`, `tools/qrig_baker.cpp`. **SDK (`qray::dismember`):** [`QR_Rig_BuildFromMD5`](renderer/Source/Physics/Rig.c#L1570), [`QR_RigBaker_Bake`](renderer/Source/Physics/RigBaker.cpp#L1581), `renderer/Include/qray/{rig,dismember_preset,mesh_cut,rig_baker}.h`, `renderer/Source/Physics/{Rig.c,DismemberPreset.cpp,MeshCut.cpp,RigBaker.cpp}`. **SDK (`qray::physics`):** [`QR_PhysicsCore_InitEx`](renderer/Source/Physics/PhysicsWorld.cpp) (`QrExternalJobSystem` sharing host worker pool), `renderer/Include/qray/physics.h`, `renderer/Source/Physics/{PhysicsWorld,Ragdoll,Chunks}.cpp`. | Host owns Quake entity/monster rules (`QR_PhysicsHost_FillCoreConfig`), shared task-pool job submission (`Task_TryAllocate` + inline fallback), BSP/alias/PAK ingestion (`qrig_baker`), pinned-nail projectile decals, and static chunk promotion (`QR_GEOMETRY_TYPE_STATIC` inside `R_DrawWorldTask`). SDK `qray::dismember` provides zero-dependency `.qrig`/MD5 skeletons, YAML presets, mesh cutting, and SSDR rig baking; optional `qray::physics` runs the Jolt world, ragdolls, wall-pinning, and chunks parameterized via `qr_physics_config_t`. | Host: `physics_world_tests`, `rig_loader_tests`, `ragdoll_runtime_tests`, `dismemberment_tests`, `pinned_nails_tests`. SDK: `qray_dismember_tests`, `qray_physics_world_tests`, `qray_ragdoll_runtime_tests`, `qray_editor_multiselect_tests`. |
 | HUD / menus | [`SCR_DrawGUI`](Quake/gl_screen.c#L1020), `Quake/{gl_draw,menu,sbar}.c`, [`QR_GUI_BeginFrame`](Quake/qr_gui.cpp#L660) | CPU GUI geometry and ImGui callbacks → SWAPCHAIN raster list → [`RenderUi`](renderer/Source/RHI/NvrhiFrameSkeleton.cpp#L1923). | GPU `ui`; `cpu.draw.UI_record_ms` measures backend recording, **not** all CPU GUI construction. |
 | Audio / music | [`S_Update`](Quake/snd_dma.c#L952), [`S_ExtraUpdate`](Quake/snd_dma.c#L1008), `Quake/{snd_openal,snd_acoustics,bgmusic,snd_codec}.c`, `qray::audio` (`renderer/Include/qray/audio_*.h`, `renderer/Source/Audio/`) | Spatialization, OpenAL Soft HRTF/EFX (`qray::audio`), BSP room/occlusion probing (`Quake/snd_acoustics.c`), and streaming/mixing; sound mutex can block. | `host_speeds` sound group; no dedicated audio CSV phase. |
 | Tasks / profiling / tests | [`Tasks_Init`](Quake/tasks.c#L308), [`Task_Join`](Quake/tasks.c#L487); [`RT_Prof_Begin`](Quake/gl_vidsdl.c#L775), [`RT_Prof_FrameEnd`](Quake/gl_vidsdl.c#L853), [CPU profiler](renderer/Source/CpuFrameProfiler.h), [tests](CMakeLists.txt#L529) | The render frame always runs on the worker infrastructure (the `r_tasks` switch and its serial fork were retired on 2026-10-14); capture buffering and CPU/GPU instrumentation are distinct from execution. | [Performance contract and reproduction](PERFORMANCE.md#reproduction-and-update-protocol). |
@@ -162,7 +161,7 @@ Follow the producer and only the implicated backend boundary:
 1. **Brush:** [`R_DrawBrushModel`](Quake/r_brush.c#L301) → [`R_DrawTextureChains`](Quake/r_world.c#L5169) / water path → [`RT_BatchSurface`](Quake/r_world.c#L4762) → [`RT_FlushBatch`](Quake/r_world.c#L1343) → `qrUploadGeometry` or `qrUploadRasterizedGeometry`.
    - Packing calls [`RT_GetBrushModelMatrix`](Quake/r_world.c#L857), [`RT_PackSurfaceLightStyles`](Quake/r_world.c#L1053), [`RT_ResolveBrushSurfCluster`](Quake/r_world.c#L4730). `brush_pack` contains these subslots; lights and flush/upload are separately bracketed.
 2. **Alias:** [`R_DrawAliasModel`](Quake/r_alias.c#L1060) → [`GetPoseVertices`](Quake/r_alias.c#L150) / [`RT_AliasResolveRigidPose`](Quake/rt_alias_instancing.h#L29) / [`RT_AliasResolveInstancedMeshKey`](Quake/rt_alias_instancing.h#L69) → classic ([`GL_DrawAliasFrame`](Quake/r_alias.c#L566)) or enhanced ([`R_DrawEnhancedModel`](Quake/r_alias.c#L738)) uploads. [Only `cl.static_entities`](Quake/r_alias.c#L1256) join the world static submit; stationary rigid props and settled 1-pose 3D debris carry a non-zero `instancedMeshKey` into the resident TLAS-instanced BLAS cache (`rt_alias_instancing 1`).
-3. **Shared RT upload:** [`qrUploadGeometry`](renderer/Source/qray.cpp#L276) → [`VulkanDevice::UploadGeometry`](renderer/Source/VulkanDevice.cpp#L2995). Eligible instanced alias draws hit [`Scene::TryUploadInstancedCached`](renderer/Source/Scene.cpp#L109) → [`ASManager::TryAddInstancedGeometry`](renderer/Source/ASManager.cpp#L930) → [`GeomInfoManager::WriteInstancedGeomInfo`](renderer/Source/GeomInfoManager.cpp#L609) at `INSTANCED_GEOM_OFFSET` without copying vertices; cache misses and standard dynamic draws fall through to [`Scene::Upload`](renderer/Source/Scene.cpp#L95) → [`AccumulateGeometryBounds`](renderer/Source/GeometryBounds.h#L52) → [`ASManager::AddDynamicGeometry`](renderer/Source/ASManager.cpp#L369) → [`VertexCollector::AddGeometry`](renderer/Source/VertexCollector.cpp#L285) / [`GeomInfoManager::WriteGeomInfo`](renderer/Source/GeomInfoManager.cpp#L339).
+3. **Shared RT upload:** [`qrUploadGeometry`](renderer/Source/qray.cpp) → [`VulkanDevice::UploadGeometry`](renderer/Source/VulkanDevice.cpp). Dynamic and instanced paths split pre-lock preparation (`AccumulateGeometryBounds`, layer material resolution, transform conversion), a short lock to reserve slots (`TryReserve*Upload` + allocation-free `FlatUidTable`), and lock-free `Populate*Upload` writes into disjoint `VertexCollector` staging / `GeomInfoManager` slices (`ASManager::TryAddInstancedGeometry` / `ASManager::AddDynamicGeometry`).
 4. **Raster upload:** [`qrUploadRasterizedGeometry`](renderer/Source/qray.cpp#L174) → [`VulkanDevice::UploadRasterizedGeometry`](renderer/Source/VulkanDevice.cpp#L1718) → [`RasterizedDataCollector::AddGeometry`](renderer/Source/RasterizedDataCollector.cpp#L205) → DEFAULT / SKY / SWAPCHAIN lists and eligible particle proxies. Classic particle points use the parallel [`qrUploadParticles`](renderer/Source/qray.cpp) → `RasterizedDataCollector::AddParticles` transport (24 B instances, own per-frame stream and point pipeline).
 
 These API calls perform CPU work **before** `qrDrawFrame`; their time is included in producer upload slots. Later `cpu.draw.staging_ms` is not the total cost of preparing or copying entity geometry.
@@ -251,10 +250,7 @@ producers and synchronized geometry APIs. Keep those ownership boundaries when a
 `SCR_DrawDone` builds an immutable heap-owned deep `QrDrawFrameInfo` snapshot after setup/viewmodel
 and every producer has finished. This ordering is required for `vulkan_globals.view_matrix`, camera
 derived values and viewmodel bob to describe the same rendered frame. The end task's draw inputs come
-only from that snapshot and it frees it after recording. The host still joins the previous end and
-acquire tasks before input. `previous-end → begin`, `previous-acquire → begin`, host input
-synchronization, ordered backend recording and the one-active-index `FrameState` remain; acquisition
-overlaps the current frame's producer and scene-recording branches only.
+only from that snapshot and it frees it after recording. The host intentionally joins the previous end and acquire tasks before input (`_Host_Frame` -> `GL_SynchronizeEndRenderingTask`) to preserve minimum input-to-photon latency and resource ordering; `previous-end → begin`, `previous-acquire → begin`, and one-active-index `FrameState` remain. Internally, `qrDrawFrame` records independent RHI passes in parallel across worker threads (`RhiCommandRecorder`, default-on unless `QRAY_PARALLEL_CMD_RECORD=0`), while swapchain `qrAcquireFrame` overlaps CPU producers and scene recording before joining at present.
 
 The reporting-window lifecycle is shared production code in [shared/rt_prof_window.h](shared/rt_prof_window.h),
 called by `RT_Prof_FrameStart`, `RT_Prof_EndTaskRecord` and `RT_Prof_Update` in `Quake/gl_vidsdl.c`.
@@ -297,7 +293,7 @@ standard headers such as `assert.h`) and is not a supported build or verificatio
 - Backend CPU phases: [public enum](renderer/Include/qray/qray.h), [names](renderer/Source/qray.cpp), [`CpuPassForGpuPass`](renderer/Source/RHI/NvrhiFrameSkeleton.cpp).
 - GPU buckets & subpasses: [names](renderer/Source/qray.cpp), `gpu.subpass` (`compose_temporal`..`post_copy`) / `gpu.idtech8`, [timer polling](renderer/Source/RHI/NvrhiFrameSkeleton.cpp). Renderer GPU totals cover the timed RHI list, not all host work or display latency.
 - Fast-path helper tests: [`tests/rt_phase12_fastpath_tests.c`](tests/rt_phase12_fastpath_tests.c).
-- Measured hotspots and evidence: [PERFORMANCE.md](PERFORMANCE.md). The staged cluster pipeline is edited by the particle workstream with the owner's approval (boundary note, 2026-10-10); navigation is not authorization to duplicate the remaining workstream paths.
+- Measured hotspots and evidence: [PERFORMANCE.md](PERFORMANCE.md). Note that the legacy 5-stage CPU cluster pipeline was replaced by `R_SceneFlushTask` light flushes + GPU OBB Light Grid (`CmBuildLightGrid`).
 
 When changing a listed boundary, update its links, ordering, counter scope and verified snapshot. Store new measurements in `PERFORMANCE.md` with save/settings/build/binary identity and raw capture location. Mark an unmeasured cost **unknown**; mark a hypothesis **unverified**. Do not turn an example, a function name or a historical report into a measured fact.
 

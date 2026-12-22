@@ -467,6 +467,7 @@ def _init_stress_context(args: argparse.Namespace) -> _StressContext:
 def _build_stress_cmd(ctx: _StressContext, args: argparse.Namespace, run_id: str) -> list[str]:
     cmd = [
         str(ctx.exe), "-basedir", ".", "-game", args.game,
+        "-nosteam",
         "-window", "-width", "1280", "-height", "720",
         "-condebug", "+exec", f"qs_{run_id}.cfg",
     ]

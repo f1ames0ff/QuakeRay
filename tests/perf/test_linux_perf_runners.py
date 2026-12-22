@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import machine_guard as mg
@@ -310,6 +311,17 @@ class LinuxPerfRunnerTests(unittest.TestCase):
                 Path("/tmp/rt/id1/stats-20261119-163045.dump"),
             ],
         )
+
+    def test_stress_cmd_includes_nosteam(self) -> None:
+        args = run_stress.parse_args(["--game", "ad", "--no-sound"])
+        cmd = run_stress._build_stress_cmd(
+            SimpleNamespace(exe=Path("/tmp/quakeray")),
+            args,
+            "abcd1234",
+        )
+        self.assertIn("-nosteam", cmd)
+        self.assertIn("-nosound", cmd)
+        self.assertEqual(cmd[:5], ["/tmp/quakeray", "-basedir", ".", "-game", "ad"])
 
     def test_parse_place_blocks(self) -> None:
         lines = [
