@@ -244,50 +244,8 @@ void R_FluidFX_OnMapLoad (void)
 {
 	ResetEntityAndAxeState (1);
 
-	if (vulkan_globals.instance == NULL || cl.worldmodel == NULL ||
-	    cl.worldmodel->leafs == NULL || cl.worldmodel->numleafs <= 0)
-		return;
-
-	const int      num_leafs = cl.worldmodel->numleafs;
-	const qboolean have_edge_leaf = (cl.worldmodel->numleafs_lump > num_leafs);
-	size_t         capacity = 0u;
-	for (int i = 1; i <= num_leafs; i++)
-	{
-		if (i == num_leafs && !have_edge_leaf)
-			continue;
-		if (ContentsToMediumKind (cl.worldmodel->leafs[i].contents) != QR_PARTICLE_MEDIUM_AIR)
-			capacity++;
-	}
-	if (capacity == 0u)
-		return;
-
-	fluid_leaf_box_t *boxes = (fluid_leaf_box_t *)Mem_Alloc (capacity * sizeof (fluid_leaf_box_t));
-	size_t            box_count = 0u;
-	for (int i = 1; i <= num_leafs; i++)
-	{
-		if (i == num_leafs && !have_edge_leaf)
-			continue;
-		const mleaf_t *leaf = &cl.worldmodel->leafs[i];
-		const int32_t  kind = ContentsToMediumKind (leaf->contents);
-		if (kind == QR_PARTICLE_MEDIUM_AIR)
-			continue;
-
-		fluid_leaf_box_t *b = &boxes[box_count++];
-		b->kind = kind;
-		b->mins[0] = leaf->minmaxs[0];
-		b->mins[1] = leaf->minmaxs[1];
-		b->mins[2] = leaf->minmaxs[2];
-		b->maxs[0] = leaf->minmaxs[3];
-		b->maxs[1] = leaf->minmaxs[4];
-		b->maxs[2] = leaf->minmaxs[5];
-	}
-
-	QrMediumVolume vols[QR_MAX_MEDIUM_VOLUMES];
-	const uint32_t vol_count = R_FluidFX_MergeLeafBoxes (boxes, box_count, vols, QR_MAX_MEDIUM_VOLUMES);
-	Mem_Free (boxes);
-
-	if (vol_count > 0u)
-		qrSetMediumVolumes (vulkan_globals.instance, vol_count, vols);
+	/* R_GpuParticles_UploadMapMedia() runs immediately after this in R_NewMap
+	   and uploads the exact air-free R_MapMedia_BuildBoxes() medium volumes. */
 }
 
 void R_FluidFX_BeginFrame (void)

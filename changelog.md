@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.84.0
+
+### Added & Changed
+- **Stage-2 GPU optimizations & physics multithreading (`QuakeRaySDK 0.95.0`)** — updated the `renderer` submodule to [`QuakeRaySDK 0.95.0`](https://github.com/f1ames0ff/QuakeRaySDK):
+  - **Jolt Physics external job system hooks:** wired Jolt Physics background jobs into the host worker pool (`tasks.c`), eliminating standalone Jolt thread oversubscription.
+  - **Lossless 4K GPU pipeline optimizations:** reduced LightGrid compute overhead, skipped idle SSS/glass indirect blur passes, added cooperative LDS tiling to `CmGodRaysFilter` (`gpu.reflgodr_ms` -40–49%), added LDS halo preloading and hardware bilinear fast path to `CmSsdoDenoiseTemporal`, optimized direct NEE grid selection (`q2SampleGridLightsGeom2`) and area-light math, and deferred particle-layer clears in `RaygenPrimary`.
+  - **Map-load stability & benchmark isolation:** eliminated the ~150 s startup stall on `ad_tears` (~3.9 s now) and isolated Linux stress captures with `-nosteam`.
+
 ## v0.83.0
 
 ### Added & Fixed

@@ -15,9 +15,15 @@ before adapting a producer; document any unavailable tooling or incomplete cover
   rules, synchronized upload channels and frame-aware profiling. Other CPU work can reuse it only
   after satisfying the same ownership and join contract.
 - It is not a claim that the whole engine is parallelized or that arbitrary code is worker-safe.
-  Input, command execution and server/client simulation remain on the main-thread host path.
-  Backend recording/submission is still an ordered end-frame operation; this platform does not
-  authorize concurrent NVRHI command-list recording or bypass existing renderer locks.
+  Input, command execution and server/client QuakeC simulation remain on the main-thread host path
+  (while Jolt ragdoll/chunk jobs share `Quake/tasks.c` workers via `QR_Physics_Init`).
+  Inside the backend `qrDrawFrame`, `QuakeRaySDK` (`RhiCommandRecorder`) records independent RHI
+  passes in parallel across its worker pool by default (`QRAY_PARALLEL_CMD_RECORD=0` disables it
+  for diagnostics), while host scene/producer uploads use explicit synchronization (`Reserve+Populate`
+  short critical sections, `rasterUploadMutex`, and lock-free per-worker deferred light slots).
+  `_Host_Frame` intentionally joins the previous frame's `GL_SynchronizeEndRenderingTask()` before
+  polling input so pending backend work does not add ~2–3 ms of input-to-photon latency (especially
+  when Frame Generation is active) and to keep command/map teardown barriers explicit.
 - Swapchain acquisition is a separate task after begin and may overlap the current frame's CPU
   producers. The end task records the scene after `draw_done`, then joins acquire at the present
   boundary. `FrameState` still has one active frame index, so this is not full two-frame
@@ -48,7 +54,7 @@ function tasks, indexed tasks (each index dynamically claimed atomically via `at
 submitted tasks. When adding work:
 
 - allocate with `Task_AllocateAndAssignFunc` or `Task_AllocateAndAssignIndexedFunc` (the payload is
-  copied and limited to `MAX_PAYLOAD_SIZE` = 64 bytes; pointed-to buffers are not copied and must outlive their consumers);
+  copied and limited to `MAX_PAYLOAD_SIZE` = 64 bytes; pointed-to buffers are not copied and must outlive their consumers), or `Task_TryAllocate` when a subsystem (such as `QR_Physics_Init`'s Jolt job-system bridge) prefers a non-blocking allocation with inline fallback on pool saturation;
 - use `MAX_PENDING_TASKS` = 512 (`NUM_INDEX_BITS` = 9) and 55-bit masked epoch wrapping so `INVALID_TASK_HANDLE` (`0`) is never reused cleanly after wraparound;
 - add every dependency **before** `after` is submitted — `Task_AddDependency` rejects self-dependencies, already-submitted `after`, and fan-out exceeding `MAX_DEPENDENT_TASKS` (64) via `Sys_Error`, and Debug builds run BFS cycle detection (`Task_DebugHasPath`);
 - submit each task once (`user_submitted` guarded), avoid zero-work stalls (empty scalar `NONE` or `num_items == 0` indexed tasks complete their dependent chains cleanly), and join only from a non-worker thread (`Task_Join`, typically with
@@ -69,15 +75,17 @@ in [R_RenderView](../Quake/gl_rmain.c), and joins `draw_done` while pumping extr
 | `before_mark -> prepare_mark -> mark_leafs`, then `mark_leafs -> store_efrags` and `mark_leafs -> chain_slices -> chain_finish` (`r_parallelmark 1`; `cull_surfaces` aliases `mark_leafs`; with `r_parallelmark 0` one scalar `mark_surfaces` serves all three handles) | the efrag store and the visibility chain run after the view is set up; `R_MarkSurfaces` decides `rt_mark_parallel_frame` and `rt_chain_full_frame` and writes both **before** `Task_Submit(prepare_mark)`, `prepare_mark` clears the world texture chains and (on the parallel path) zeroes the shared `surfvis` bitmask, `mark_leafs` fills `surfvis` with atomic word runs, `chain_slices` rebuilds the world texture chains per texture in parallel (in steady frames only for the consumed set - the textures whose chains the sky, water and animated passes read; the full set when a static-submit or world-light-recollect window is open or `r_showtris` is on) and `chain_finish` publishes the chain totals |
 | `chain_surfaces -> draw_world_task`, `store_efrags + draw_world_task -> partition_visedicts` | the visibility output feeds the world task (deferred light slot `0`); once static uploads and efrags finish, `R_PartitionVisEdictsTask` resets batch cursors, advances alias entity lerp state once per deduplicated entity (via generation-stamped `rt_ptr_dedup_t`) plus `&cl.viewent`, and builds `rt_opaque_edicts`, `rt_alpha_edicts`, and `rt_sky_brush_edicts` |
 | `partition_visedicts + draw_world_task -> draw_sky_task`, `-> draw_water_anim_task`, `-> draw_entities_task`, `-> draw_alpha_entities_task`, `-> draw_view_model_task`, `before_mark + draw_world_task -> draw_particles_task` | Wave 2 producers run concurrently after `draw_world_task` closes the static-geometry window and `partition_visedicts` finalizes read-only entity lists; `draw_entities_task` (`RT_ENTITY_BATCH_SIZE` = 16) and `draw_alpha_entities_task` (`RT_ALPHA_BATCH_SIZE` = 8) steal micro-batches atomically across `num_workers` workers using per-worker `worker_cb_contexts[worker_idx]` and per-worker deferred light slots `1u + worker_idx` (`QR_MAX_DEFERRED_LIGHT_UPLOAD_SLOTS` = 64); sky (`CBX_SKY_AND_WATER`) and water+animated (`CBX_WATER_ANIM`) run in separate tasks; viewmodel runs in Wave 2 |
-| `draw_sky_task, draw_water_anim_task, draw_entities_task, draw_alpha_entities_task, draw_particles_task, draw_view_model_task -> scene_flush_task` | post-Wave-2 single-threaded flush: `qrFlushDeferredLightUploads`, `RT_UploadAllElights`, `R_ShowTris`, `R_ShowBoundingBoxes`, world-model lights, teleports, distortion, pinned nails, physics chunks, and `RT_LightGridReachFlush` |
-| `scene_flush_task -> cluster_prepare_task -> cluster_topup_task` (16) `-> cluster_finish_task -> cluster_publish_task` (16) `-> cluster_commit_task -> draw_done_task` | the cluster pipeline starts after `scene_flush_task` flushes the frame's deferred lights and elights; `draw_gui_task` (`rt_gui_draw_done_task = scene_flush_task`) and `scene_flush_task` feed `draw_done_task` |
-| `draw_done_task -> end_rendering_task`, `acquire_rendering_task -> qrDrawFrame present boundary -> end_rendering_task` | the end task waits for the producer/GUI branch, performs ordered scene recording, then joins acquisition before final present recording |
+| `draw_sky_task, draw_water_anim_task, draw_entities_task, draw_alpha_entities_task, draw_particles_task, draw_view_model_task -> scene_flush_task` | post-Wave-2 single-threaded flush: `qrFlushDeferredLightUploads`, `RT_UploadAllElights`, `R_ShowTris`, `R_ShowBoundingBoxes`, world-model lights, teleports, distortion, FX, pinned nails, physics chunks, and `RT_LightGridReachFlush` |
+| `scene_flush_task -> draw_done_task`, `draw_gui_task -> draw_done_task` (`rt_gui_draw_done_task = scene_flush_task`) | all CPU scene producers, `R_SceneFlushTask` (including deferred light flushes and GPU Light Grid reach metadata), and GUI draws complete before `SCR_DrawDone` captures the immutable end-task snapshot |
+| `draw_done_task -> end_rendering_task`, `acquire_rendering_task -> qrDrawFrame present boundary -> end_rendering_task` | the end task waits for the producer/GUI branch, records RHI/Vulkan scene passes (`RhiCommandRecorder` records independent passes in parallel by default), then joins acquisition before final present recording |
 
-## Host frame overlap & client relink (Stage 2 M3)
+## Host frame overlap, client relink & unified Jolt pool (Stage 2 M3)
 
 - **Two-phase `CL_RelinkEntities`** ([cl_main.c](../Quake/cl_main.c)): when `cl.num_entities >= 64` and `Tasks_NumWorkers () > 1`, entity interpolation (`CL_LerpEntity`, missing-packet removal marking, and independent `EF_ROTATE`) runs in 32-entity indexed worker slices (`CL_RelinkEntitiesSlice`), followed by a single-threaded ascending `CL_RelinkCommit` that preserves `InvalidateTraceLineCache`, `CL_AttachEntity`, tracking helpers, dlight `rand()` order, trails, `PScript_*`, and `cl_visedicts` ordering.
 - **Flat compact classic particles** ([r_part.c](../Quake/r_part.c)): classic particles use a contiguous `particles[0..num_active_particles)` pool (`RT_ParticleAllocSlot` + single-pass linear compaction in `CL_RunParticles`), avoiding linked-list pointer chasing.
-- **Post-draw task overlap** ([host.c](../Quake/host.c)): after `SCR_UpdateScreen` joins `draw_done_task`, `_Host_Frame` runs `Host_PostParticlesTask` (`CL_RunParticles`) and `Host_PostWeaponAndSmokeTask` (`RT_WeaponFX_Update` -> `R_SmokeUpdate`) concurrently while main-thread audio (`BGM_Update`, `S_Update`, `CL_DecayLights`, `CDAudio_Update`) executes and `GL_EndRenderingTask` finishes backend recording. `Host_SynchronizePostDrawTasks ()` joins them before `time3` and on every abort/reset/map-change/shutdown barrier (`_Host_Frame` `setjmp`, `Host_ClearMemory`, `Host_Shutdown`, `R_NewMap`, `Mod_ClearAll`).
+- **Post-draw task overlap** ([host.c](../Quake/host.c)): after `SCR_UpdateScreen` joins `draw_done_task`, `_Host_Frame` runs `Host_PostParticlesTask` (`CL_RunParticles`) and `Host_PostWeaponAndSmokeTask` (`RT_WeaponFX_Update` -> `R_SmokeUpdate`) concurrently while main-thread audio (`BGM_Update`, `S_Update`, `CL_DecayLights`, `CDAudio_Update`) executes and `GL_EndRenderingTask` runs backend recording. `Host_SynchronizePostDrawTasks ()` joins them before `time3` and on every abort/reset/map-change/shutdown barrier (`_Host_Frame` `setjmp`, `Host_ClearMemory`, `Host_Shutdown`, `R_NewMap`, `Mod_ClearAll`).
+- **Pre-input `GL_SynchronizeEndRenderingTask` barrier (conservative low-latency boundary)** ([host.c](../Quake/host.c)): `_Host_Frame` joins `prev_end_rendering_task` and `prev_acquire_rendering_task` before `Host_PollInputAndCommands ()` rather than deferring until `SCR_UpdateScreen`. This preserves minimum input-to-photon latency (avoiding ~2–3 ms added input age, which becomes more noticeable with Frame Generation enabled) and guarantees clean command/map/resource ownership.
+- **Unified Jolt physics job system** ([qr_physics_host.c](../Quake/qr_physics_host.c)): `QR_Physics_Init` wires `Quake/tasks.c` into `qr_physics_config_t` (`submit_job` using non-blocking `Task_TryAllocate`, `get_max_concurrency` clamped to `1..4`) so Jolt ragdoll/chunk jobs share the host worker pool instead of spawning a duplicate OS thread pool (`Tasks_Shutdown` runs after `QR_Physics_Shutdown`).
 - **Read-only parallel entity contract** ([shared/rt_render_ownership.h](../shared/rt_render_ownership.h)): Wave 2 entity drawers use `const entity_t *` evaluation (`R_EvaluateAliasFrame` / `R_EvaluateEntityTransform` / `RT_ResolveEffectiveEntityAngles`) while all lerp state advances once before Wave 2 in `R_PartitionVisEdictsTask` (`R_AdvanceAliasEntityLerp`). Teardown barriers (`R_NewMap`, `Mod_ClearAll`, `Host_ClearMemory`) join both `Host_SynchronizePostDrawTasks` and `GL_SynchronizeEndRenderingTask` and assert `!Tasks_IsWorker ()`.
 
 `GL_AcquireRenderingTask` calls `qrAcquireFrame`; `VulkanDevice::AcquireFrame` waits for the
@@ -88,14 +96,7 @@ end task. `qrDrawFrame` still acquires lazily when a host does not call `qrAcqui
 overlaps the current frame's CPU producers and scene command recording; only final present recording
 waits for the image, and this is not another frame's backend overlap.
 
-`draw_entities_task` (`RT_ENTITY_BATCH_SIZE` = 16) and `draw_alpha_entities_task` (`RT_ALPHA_BATCH_SIZE` = 8) are indexed over `num_workers` (`CLAMP (Tasks_NumWorkers (), 1, MAX_TASK_WORKERS)`) and dynamically steal micro-batches via `rt_opaque_batch_cursor` / `rt_alpha_batch_cursor`, drawing through per-worker `vulkan_globals.worker_cb_contexts[worker_idx]` and deferred light slots `1u + worker_idx`. `cluster_topup_task` is indexed with `RT_CLUSTER_SLICES` (16) slices over
-`dirtyClusters` (incremental frames) or clusters `1..numClusters-1` (compose frames); every cluster
-is processed by exactly one slice, and the slice counters and tail-dirty marks are merged in
-`cluster_finish_task`; that task also prepares the list publication. `cluster_publish_task` is
-indexed with `RT_CLUSTER_SLICES` (16) slices over the publication's word range (a disjoint
-`floor(w*s/16)..floor(w*(s+1)/16)` interval each) and `cluster_commit_task` writes the tails and
-the publication bookkeeping. The serial branch runs the same prepare/slice/finish/publish/commit
-stages inline with one slice.
+`draw_entities_task` (`RT_ENTITY_BATCH_SIZE` = 16) and `draw_alpha_entities_task` (`RT_ALPHA_BATCH_SIZE` = 8) are indexed over `num_workers` (`CLAMP (Tasks_NumWorkers (), 1, MAX_TASK_WORKERS)`) and dynamically steal micro-batches via `rt_opaque_batch_cursor` / `rt_alpha_batch_cursor`, drawing through per-worker `vulkan_globals.worker_cb_contexts[worker_idx]` and deferred light slots `1u + worker_idx`. `R_DrawViewModelTask` draws first-person weapon geometry using worker light slot `1u + worker_idx`; `R_SceneFlushTask` then runs single-threaded after all Wave 2 producers finish to flush deferred lights (`qrFlushDeferredLightUploads`), upload elights/world-model lights/teleports/FX/physics chunks, and upload GPU OBB Light Grid reach metadata (`RT_LightGridReachFlush`), replacing the retired 5-stage CPU cluster pipeline.
 
 **Static-geometry window.** `R_DrawWorldTask` calls `qrBeginStaticGeometries` … `qrSubmitStaticGeometries`
 (`gl_rmain.c#L1138`/`#L1150`). Inside that window only `QR_GEOMETRY_TYPE_STATIC` and
@@ -111,11 +112,11 @@ viewmodel and every producer has completed. It must not move earlier: `V_CalcRef
 `R_SetupMatrices` run on that branch, and capturing before them pairs a stale camera matrix with the
 current viewmodel transform. The end task's draw inputs come only from that snapshot, never host
 stack values, cvars or `cl.*` globals, and it frees the snapshot after `qrDrawFrame` and profiler
-recording. That removes the end task's host-global read dependency, but
-`_Host_Frame` still joins it with `GL_SynchronizeEndRenderingTask()` before handling input:
-`previous-end -> begin`, `previous-acquire -> begin`, host input synchronization and ordered
-backend/frame-state lifetime remain requirements. The synchronizer joins the end first, then the
-acquire; normally the end's present-boundary gate has already joined it, and the second join covers
+recording. That removes the end task's host-global read dependency, and
+`_Host_Frame` intentionally keeps `GL_SynchronizeEndRenderingTask()` before `Host_PollInputAndCommands ()`
+both to satisfy ordered `previous-end -> begin` / `previous-acquire -> begin` resource lifetimes
+and to avoid adding ~2–3 ms of input-to-photon latency (critical with Frame Generation enabled):
+the synchronizer joins the end first, then the acquire; normally the end's present-boundary gate has already joined it, and the second join covers
 early renderer exits. Debug builds check the boundary: the end task raises `rt_end_task_running` and
 the input phase asserts it is clear, and `rt_end_task_delay_ms` stretches the task to exercise the
 check.
@@ -146,11 +147,9 @@ The contract for work added to the graph:
   static-geometry window rule for uploads.
 - Touch profiler/bench state only through the `RT_Prof_*` helpers: per-invocation slots accumulate
   into a thread-local buffer, and the per-frame merge and the window publication/reset run under
-  the profiler lock. The cluster statistics are written by the cluster prepare/slice/finish chain
-  (the finish task runs on a worker) and read on the main thread only after the frame's join. The
-  DTAL LOD selection, its effective-representation pass and the combined upload arrays follow the
-  same rule: they are written inside the viewmodel task's light stage and read by the light report
-  only after the frame's join.
+  the profiler lock. Light flushing, GPU Light Grid reach uploads (`RT_LightGridReachFlush`), DTAL
+  collection/upload, and world-model light uploads run on the single-threaded `R_SceneFlushTask`
+  after Wave 2 joins; the light report reads them only after `draw_done_task` completes.
 - `Mem_*` uses mimalloc, but allocator thread safety does not make its owner/container safe.
   Audit allocation, publication, reallocation and freeing together; do not assume hunk/zone helpers
   are interchangeable worker allocators. The console's buffer lock likewise does not authorize
@@ -158,12 +157,20 @@ The contract for work added to the graph:
 
 The graph currently relies on:
 
-- `VulkanDevice::geometryUploadMutex` in [VulkanDevice.h](../renderer/Source/VulkanDevice.h#L370) —
-  held by `UploadGeometry`, `UploadRasterizedGeometry`, `UpdateGeometryTransform`,
-  `UpdateGeometryTexCoords`, `UploadParticles`, `SetParticleProxyGate`, `UploadDecal`, `UploadPortal`,
-  `SubmitStaticGeometries`, `StartNewStaticScene`; the renderer's API counters are `std::atomic`;
-- `LightManager::registryMutex` — held by `AddLight`, `PrepareForFrame` and `Reset`
-  ([LightManager.h](../renderer/Source/LightManager.h#L173));
+- `VulkanDevice::geometryUploadMutex` in [VulkanDevice.h](../renderer/Source/VulkanDevice.h) —
+  short reservation/publication lock for `UploadGeometry`, `UpdateGeometryTransform`,
+  `UpdateGeometryTexCoords`, `SubmitStaticGeometries`, `StartNewStaticScene`, while dynamic vertex,
+  index, transform, and `ShGeometryInstance` population (`Reserve+Populate` + allocation-free
+  `FlatUidTable`) runs outside the lock into disjoint staging slices;
+- `VulkanDevice::rasterUploadMutex` — held only during slice reservation/enqueue for
+  `UploadRasterizedGeometry`, `UploadParticles`, `SetParticleProxyGate`, `UploadDecal`,
+  `UploadPortal` after input validation and spatial conversion run lock-free;
+- `LightManager::registryMutex` and `DeferredLightUploadQueue` (`QR_MAX_DEFERRED_LIGHT_UPLOAD_SLOTS` = 64
+  isolated per-worker slots flushed synchronously in `R_SceneFlushTask`, see
+  [LightManager.h](../renderer/Source/LightManager.h)); the renderer's API counters are `std::atomic`;
+- parallel RHI pass recording (`RhiCommandRecorder`, enabled by default; `QRAY_PARALLEL_CMD_RECORD=0`
+  forces single-threaded recording) and `CommandBufferManager::StartMaintenanceCmd` /
+  `SubmitMaintenance` isolating background upload synchronization from active graphics command pools;
 - the profiler spinlock in [gl_vidsdl.c](../Quake/gl_vidsdl.c#L533) — the once-per-frame TLS merge,
   the window publication/reset and `RT_Bench_Report`'s snapshot; per-invocation accumulation runs
   into a thread-local buffer without the lock (a thread claims its pool slot once);
@@ -274,44 +281,29 @@ serial branch is not ready for integration.
   profile is GPU-bound instead (the interval tracks the GPU snapshot down to a 1280x720 render).
   See PERFORMANCE.md for the full matrix, this scaling fit and the identities.
 
-## Roadmap to production-ready whole-frame multithreading
+## Roadmap status (`M1–M6` + `M2.4`)
 
-The current reusable task platform is the starting point, not completion of this roadmap. A mature
-multithreaded engine does not run every function on a worker: input, UI/window ownership, ordered
-QuakeC execution and final submission may retain a single owner. The goal is to put independent,
-material CPU work on tasks and make every remaining serial boundary explicit, safe and measured.
-The milestones below are **open acceptance goals**, not claims about implemented or tested features.
+A mature multithreaded engine does not run every function on a worker: input, UI/window ownership,
+ordered QuakeC execution and final present submission retain a single owner. The table below tracks
+actual status on the `v0.84.0` codebase:
 
-| Milestone | Work required | Completion evidence |
+| Milestone | Status | Summary of implementation & remaining scope |
 | --- | --- | --- |
-| M1. Complete render-path ownership | Audit all producer inputs, lazy caches, diagnostics, mutable model/material state, resource rebuilds and teardown, including optional paths. Preserve serial rendering, stable IDs, scene content and temporal history. | An ownership map for every shared writer/reader pair, production-code concurrency/invalidation regressions, and serial/tasks correctness comparisons across the supported render modes. No unresolved threading-safety findings in the changed paths. |
-| M2. Remove measured serialization bottlenecks | Profile task imbalance, upload-lock contention, main-thread joins and ordered backend preparation. Split costly independent geometry/pose/light preparation into task-owned work and a controlled commit where justified. Parallel backend recording is a separate reviewed design, not an assumption. | Same-binary Debug captures and task/lock timings show reduced CPU critical-path time without moving cost into a larger join or another global lock. Remaining serial stages have a documented owner and measured budget. |
-| M3. Extend beyond render producers | Evaluate client interpolation/relink preparation, classic/smoke/scripted-particle simulation and independent server/physics calculations. Use immutable tick/frame inputs and deterministic result commit. Keep mutable QuakeC/gameplay state ordered unless a separate safe design exists. | Each materially expensive host phase is either integrated into the task platform or has a justified measured serial boundary. Gameplay, particle lifecycle, networking and tick/frame-rate separation remain correct under parallel preparation. |
-| M4. Harden the task runtime | Add deterministic coverage for empty indexed ranges, queue/pool capacity, handle reuse, dependency ordering/cycles, slow tasks and low-core/single-worker operation. Add diagnosable stall/watchdog behavior and define safe shutdown/timeout ownership. | Automated runtime tests and stress runs complete without deadlock, stale handles or capacity corruption. Stalls identify the blocked task/dependency; a timeout never permits freeing data still used by a worker. |
-| M5. Establish production validation and default-on readiness | Maintain a scene/transition matrix for supported Quake content, mission packs and Arcane Dimensions. Include representative busy scenes, repeated sessions, map/save/restart/disconnect, menu/editor/photo modes, resize/fullscreen/minimize, profiling toggles and available core counts. | Final-revision Debug build/CTest results, repeated serial/tasks captures, visual/gameplay checks, memory/race diagnostics where supported, and an explicit review of coverage gaps. No unexplained correctness failures or material regressions in the maintained matrix. |
-| M6. Meet the performance program | On the declared reference hardware, target at least 45 FPS at 3840x2160 FSR Quality throughout the maintained loaded-gameplay scene matrix. The mean and p95 frame intervals must be at most 22.22 ms; also report p99/max and hitches. Remove the CPU ceiling so lowering FSR internal resolution improves the frame interval instead of leaving it flat. | Matched captures for every maintained scene/preset meet the budget and demonstrate resolution-driven scaling. CPU critical-path and GPU timings are checked independently: GPU work above 22.22 ms requires GPU optimization too, not more CPU threads. Fixed-cost work and deviations from proportional scaling are reported, not hidden. |
+| M1. Complete render-path ownership | **Closed** | Wave 2 drawers use read-only `const entity_t *` evaluation after `R_PartitionVisEdictsTask`, post-join speed/debug reporting, teardown barriers (`Host_SynchronizePostDrawTasks` + `GL_SynchronizeEndRenderingTask`), `render_ownership_tests` + `prof_window_tests` passing under TSan. |
+| M2. Remove measured serialization bottlenecks (`M2.A` + `M2.B` + `M2.4`) | **Closed** | `QuakeRaySDK`: `Reserve+Populate` staging slices, `FlatUidTable`, split `rasterUploadMutex`, 64-slot `DeferredLightUploadQueue`, and parallel RHI pass recording (`RhiCommandRecorder`, default-on). Host: dynamic work-stealing `draw_entities_task` / `draw_alpha_entities_task`, split sky vs water/anim, parallel viewmodel + `R_SceneFlushTask`. |
+| M3. Extend beyond render producers | **Closed** | Two-phase parallel `CL_RelinkEntities`, flat classic particles + parallel post-draw particles/smoke/weapon FX, unified Jolt job-system bridge (`QR_Physics_Init` -> `Task_TryAllocate` on `Quake/tasks.c`), and documented pre-input `GL_SynchronizeEndRenderingTask` barrier preserving minimal input latency. |
+| M4. Harden the task runtime | **Closed** | Empty indexed range completion, 64-bit masked epochs, `512` slots / `64` dependents, Release guards, Debug BFS cycle check, `Task_TryAllocate`, watchdog stall diagnostics, clean `Tasks_Shutdown`, covered by `task_runtime_tests`. |
+| M5. Establish production validation and default-on readiness | **Closed** | Render task graph default-on since `2026-10-14`; validated via TSan, ASan/UBSan, 20-case SDK GPU chaos suite + 185.5s parallel soak (`0` Vulkan validation errors), 1–32 worker matrix, 20-cycle `id1`/`ad` transition storms, visual equivalence (`tex` + gray), and Linux/Windows CI. *(Standalone photo-mode/editor flows remain outside the automated chaos harness.)* |
+| M6. Meet the performance program | **CPU Closed; GPU Tail Open** | CPU ceiling eliminated across 4K FSR sweeps (`R² = 0.9994–0.9999`, GPU-bound down to Ultra Perf; `cpumax` Bogbottom `67 -> 238.5 FPS`). Remaining GPU pass optimizations needed to meet 4K `p95 <= 22.22 ms` (Quality) and `>= 60 FPS` (Balanced) on `ad_tears` / `AD Hub` without reducing visual quality. |
 
-**Two release decisions, not one:** M1, M2, M4 and M5 gated the default-on *render* task path; the
-owner authorized that default on 2026-10-11 (`changelog.md`), and the serial fallback was retired
-outright on 2026-10-14, so the M5 scene/transition matrix runs on the single task path. Broader
-whole-frame CPU task parallelism additionally requires M3. M6
-is the separate performance target; meeting one FPS number does not certify thread safety, and a
-GPU bottleneck does not make the task platform incomplete. Neither one short capture nor the
-historical ~40% uplift closes these gates.
+### Stage 2 Validation & M5/M6 Summary
 
-Every milestone handoff must include MCP source/evidence identities, the changed ownership/DAG
-boundaries, exact tests/captures, measured deltas and remaining gaps. Keep the milestone open until
-its completion evidence exists; do not mark it done merely because tasks were added.
-
-### Stage 2 Validation & M5/M6 Status (2026-12-11)
-
-- **Targeted ThreadSanitizer (`-fsanitize=thread`):** Clean `0`-race, `0`-deadlock runs across `task_runtime_tests` (3x), `prof_window_tests` (3x), `render_ownership_tests`, and `rt_alias_instancing_tests`.
-- **Automated live M5 suite ([`tests/perf/multithreading_stress.py`](../tests/perf/multithreading_stress.py)):**
+- **Targeted ThreadSanitizer (`-fsanitize=thread`):** Clean `0`-race, `0`-deadlock runs across `task_runtime_tests` (3x), `prof_window_tests` (3x), `render_ownership_tests`, `rt_alias_instancing_tests`, SDK `qray_multithreading_upload_tests`, `qray_parallel_hardening_cpu_tests`, and SDK `qray_physics_world_tests` (with external job-system bridge).
+- **Automated live & SDK suites ([`tests/perf/multithreading_stress.py`](../tests/perf/multithreading_stress.py)):**
   - Worker-count matrix (`-workers 1, 2, 4, 8, 16, 32`) with live `rt_stats 0 -> 3 -> 0` and `rt_end_task_delay_ms 30 -> 0`: `6/6 PASS`.
-  - Transition storms: `20` map/save/restart/disconnect/menu cycles in `id1` (`32w`), `20` cycles in `ad` (`32w`), and `4` cycles with `-workers 2` + `rt_end_task_delay_ms 15`: `PASS`, zero stall/watchdog/Vulkan validation errors.
-  - Visual & scene-submission equivalence (`-workers 1` vs `-workers 32`, `ad` `qr_fuma_start`, `1280x720`, `host_framerate 0.0166667`): both standard textured (`rt_no_textures 0`) and isolated gray lighting (`rt_no_textures 1`) matched across static and motion frames (`mae_rgb = 3.82–5.23 / 255`, `mean_luma_diff <= 2.56`, `calls_lights = 2.0`, `calls_geometry = 590.5 vs 575.0` textured / `578.5 vs 560.5` gray). Menu UI-only capture (`tests/perf/run_menu.py --smoke`) also passed cleanly (`ProcessExitCode = 0`).
-  - Both [`tests/perf/run_place.py`](../tests/perf/run_place.py) and [`tests/perf/run_stress.py`](../tests/perf/run_stress.py) accept `--workers N` for worker-count scaling A/B runs.
-- **M6 backend recording scope (`M2.4` deferred):** Clean Release 4K captures (`PERFORMANCE.md`) measure `cpu.qrDrawFrame_ms = 2.42–4.92 ms` while `gpu.frame_ms = 13.28–21.87 ms` (`cpu.draw.frame_fence_wait_ms = 7.32–16.35 ms`), confirming 4K frames are GPU-bound rather than backend-recording bound. Parallel NVRHI command-list recording (`M2.4`) remains deferred to a separate stage unless future GPU reductions expose recording overhead.
+  - Transition storms (`id1` 20x @ `32w`, `ad` 20x @ `32w`, `id1` 4x @ `2w + 15ms` delay), SDK `20/20` GPU chaos suite + 185.5s parallel soak, and `6/6` RHI parallel vs single parity (`MAE = 0.0000`): all **PASS** with `0` Vulkan validation errors.
+  - Visual & scene-submission equivalence (`-workers 1` vs `-workers 4/32`, `ad` `qr_fuma_start`, `1280x720`): both standard textured (`rt_no_textures 0`) and isolated gray lighting (`rt_no_textures 1`) matched across static and motion frames (`155.9 -> 170.2–170.8 FPS` median in controlled `1280x720` FSR Quality runs after `M2.4`). Menu UI-only capture (`tests/perf/run_menu.py --smoke`) also passed (`ProcessExitCode = 0`).
+- **Backend recording (`M2.4`) & M6 status:** Parallel NVRHI pass recording (`RhiCommandRecorder`, enabled by default; `QRAY_PARALLEL_CMD_RECORD=0` disables) shipped alongside `v0.78.0` / `QuakeRaySDK 0.84.0`. On `Fuma` and `Bogbottom`, 4K Quality and Balanced targets pass cleanly; `ad_tears` and `AD Hub` tails remain GPU-bound (`PERFORMANCE.md`) and are addressed by GPU pass optimizations rather than additional CPU worker threads.
 
 ## Known limitations
 

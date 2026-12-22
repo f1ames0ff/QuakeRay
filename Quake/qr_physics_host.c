@@ -25,6 +25,7 @@
 #include "r_pinned_nails.h"
 #include "qr_qcvm_guard.h"
 #include "rt_alias_instancing.h"
+#include "tasks.h"
 
 #include <float.h>
 #include <math.h>
@@ -1112,6 +1113,41 @@ static void SyncKinematicClientBrushes (float dt)
 	}
 }
 
+typedef struct
+{
+	qr_physics_job_fn fn;
+	void             *job_ctx;
+} qr_physics_task_payload_t;
+
+static void QuakePhysicsTaskThunk (void *raw)
+{
+	const qr_physics_task_payload_t *payload = (const qr_physics_task_payload_t *)raw;
+	if (payload && payload->fn)
+		payload->fn (payload->job_ctx);
+}
+
+static int QuakePhysicsSubmitJob (qr_physics_job_fn fn, void *job_ctx, void *user_data)
+{
+	(void)user_data;
+	if (!fn || Tasks_NumWorkers () <= 1)
+		return 0;
+	const task_handle_t handle = Task_TryAllocate ();
+	if (handle == INVALID_TASK_HANDLE)
+		return 0;
+	qr_physics_task_payload_t payload = {.fn = fn, .job_ctx = job_ctx};
+	Task_SetDebugName (handle, "physics_job");
+	Task_AssignFunc (handle, QuakePhysicsTaskThunk, &payload, sizeof (payload));
+	Task_Submit (handle);
+	return 1;
+}
+
+static int QuakePhysicsGetMaxConcurrency (void *user_data)
+{
+	(void)user_data;
+	const int workers = Tasks_NumWorkers ();
+	return CLAMP (1, workers, 4);
+}
+
 void QR_Physics_Init (void)
 {
 	if (s_host_initialized)
@@ -1127,6 +1163,9 @@ void QR_Physics_Init (void)
 	{
 		qr_physics_config_t core_cfg;
 		QR_PhysicsHost_FillCoreConfig (&core_cfg);
+		core_cfg.submit_job = QuakePhysicsSubmitJob;
+		core_cfg.get_max_concurrency = QuakePhysicsGetMaxConcurrency;
+		core_cfg.job_user_data = NULL;
 		QR_PhysicsCore_InitEx (&core_cfg);
 	}
 	s_host_initialized = true;

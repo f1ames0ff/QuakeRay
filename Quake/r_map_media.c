@@ -18,7 +18,9 @@
 #include "r_map_media.h"
 
 #include <math.h>
+#include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 enum
 {
@@ -668,75 +670,242 @@ static float UnionVolume (const r_map_media_box_t *a, const r_map_media_box_t *b
 	return (umax[0] - umin[0]) * (umax[1] - umin[1]) * (umax[2] - umin[2]);
 }
 
-static int BoxesCoplanarMergeable (const r_map_media_box_t *a, const r_map_media_box_t *b)
+typedef struct
+{
+	float    key;
+	uint32_t kind;
+	uint32_t idx;
+} media_axis_entry_t;
+
+typedef struct
+{
+	float    waste;
+	uint32_t i;
+	uint32_t j;
+	uint32_t genI;
+	uint32_t genJ;
+} media_merge_cand_t;
+
+typedef struct
+{
+	media_merge_cand_t *data;
+	size_t              size;
+	size_t              cap;
+} media_merge_heap_t;
+
+static int CompareCoplanarAxis (const r_map_media_box_t *a, const r_map_media_box_t *b, int splitAxis)
 {
 	if (a->kind != b->kind)
-		return 0;
+		return (a->kind < b->kind) ? -1 : 1;
 
-	for (int splitAxis = 0; splitAxis < 3; splitAxis++)
+	const int a1 = (splitAxis + 1) % 3;
+	if (a->min[a1] != b->min[a1])
+		return (a->min[a1] < b->min[a1]) ? -1 : 1;
+
+	if (a->min[splitAxis] != b->min[splitAxis])
+		return (a->min[splitAxis] < b->min[splitAxis]) ? -1 : 1;
+
+	return 0;
+}
+
+static int CompareCoplanarX (const void *pa, const void *pb)
+{
+	return CompareCoplanarAxis ((const r_map_media_box_t *)pa, (const r_map_media_box_t *)pb, 0);
+}
+
+static int CompareCoplanarY (const void *pa, const void *pb)
+{
+	return CompareCoplanarAxis ((const r_map_media_box_t *)pa, (const r_map_media_box_t *)pb, 1);
+}
+
+static int CompareCoplanarZ (const void *pa, const void *pb)
+{
+	return CompareCoplanarAxis ((const r_map_media_box_t *)pa, (const r_map_media_box_t *)pb, 2);
+}
+
+static int BoxesMatchOnSplitAxis (const r_map_media_box_t *a, const r_map_media_box_t *b, int splitAxis)
+{
+	const int a1 = (splitAxis + 1) % 3;
+	const int a2 = (splitAxis + 2) % 3;
+
+	if (fabsf (a->min[a1] - b->min[a1]) > 1.0f || fabsf (a->max[a1] - b->max[a1]) > 1.0f)
+		return 0;
+	if (fabsf (a->min[a2] - b->min[a2]) > 1.0f || fabsf (a->max[a2] - b->max[a2]) > 1.0f)
+		return 0;
+	return !(a->max[splitAxis] + 2.0f < b->min[splitAxis] || b->max[splitAxis] + 2.0f < a->min[splitAxis]);
+}
+
+static size_t MergeCoplanarAxisSweep (const r_map_media_bsp_t *bsp, r_map_media_box_t *boxes, uint8_t *alive,
+                                      size_t boxCount, int splitAxis, int *outMergedAny)
+{
+	static int (*const kComparators[3]) (const void *, const void *) = {
+		CompareCoplanarX,
+		CompareCoplanarY,
+		CompareCoplanarZ,
+	};
+	qsort (boxes, boxCount, sizeof (*boxes), kComparators[splitAxis]);
+	for (size_t i = 0u; i < boxCount; i++)
+		alive[i] = 1u;
+
+	const int a1 = (splitAxis + 1) % 3;
+	for (size_t i = 0u; i < boxCount; i++)
 	{
-		int match = 1;
-		for (int axis = 0; axis < 3; axis++)
+		if (!alive[i])
+			continue;
+		for (size_t j = i + 1u; j < boxCount; j++)
 		{
-			if (axis == splitAxis)
-			{
-				if (a->max[axis] + 2.0f < b->min[axis] || b->max[axis] + 2.0f < a->min[axis])
-				{
-					match = 0;
-					break;
-				}
-			}
-			else if (fabsf (a->min[axis] - b->min[axis]) > 1.0f || fabsf (a->max[axis] - b->max[axis]) > 1.0f)
-			{
-				match = 0;
+			if (!alive[j])
+				continue;
+			if (boxes[j].kind != boxes[i].kind || boxes[j].min[a1] > boxes[i].min[a1] + 1.0f)
 				break;
+			if (!BoxesMatchOnSplitAxis (&boxes[i], &boxes[j], splitAxis))
+				continue;
+
+			float umin[3], umax[3];
+			ComputeUnionBounds (&boxes[i], &boxes[j], umin, umax);
+			if (!BspBoxOverlapsEmpty (bsp, umin, umax))
+			{
+				CopyFloat3 (boxes[i].min, umin);
+				CopyFloat3 (boxes[i].max, umax);
+				alive[j] = 0u;
+				*outMergedAny = 1;
 			}
 		}
-		if (match)
-			return 1;
 	}
-	return 0;
+
+	size_t dstCount = 0u;
+	for (size_t i = 0u; i < boxCount; i++)
+	{
+		if (alive[i])
+			boxes[dstCount++] = boxes[i];
+	}
+	return dstCount;
 }
 
 static size_t MergeCoplanarBoxes (const r_map_media_bsp_t *bsp, r_map_media_box_t *boxes, size_t boxCount)
 {
-	const size_t maxPasses = (boxCount > 2048u) ? 4u : boxCount;
+	if (boxCount <= 1u)
+		return boxCount;
 
-	for (size_t pass = 0u; pass < maxPasses; pass++)
+	uint8_t *alive = (uint8_t *)malloc (boxCount);
+	if (alive == NULL)
+		return boxCount;
+
+	for (size_t pass = 0u; pass < 4u; pass++)
 	{
 		int mergedAny = 0;
-		for (size_t i = 0u; i < boxCount; i++)
-		{
-			for (size_t j = i + 1u; j < boxCount;)
-			{
-				if (BoxesCoplanarMergeable (&boxes[i], &boxes[j]))
-				{
-					float umin[3], umax[3];
-					ComputeUnionBounds (&boxes[i], &boxes[j], umin, umax);
-					if (!BspBoxOverlapsEmpty (bsp, umin, umax))
-					{
-						CopyFloat3 (boxes[i].min, umin);
-						CopyFloat3 (boxes[i].max, umax);
-						boxes[j] = boxes[--boxCount];
-						mergedAny = 1;
-						continue;
-					}
-				}
-				j++;
-			}
-		}
+		for (int splitAxis = 0; splitAxis < 3 && boxCount > 1u; splitAxis++)
+			boxCount = MergeCoplanarAxisSweep (bsp, boxes, alive, boxCount, splitAxis, &mergedAny);
 		if (!mergedAny)
 			break;
 	}
+
+	free (alive);
 	return boxCount;
 }
 
-static int FindBestSafeMergePair (const r_map_media_bsp_t *bsp, const r_map_media_box_t *boxes, size_t boxCount,
-                                  size_t *outI, size_t *outJ)
+static int CompareAxisEntry (const void *pa, const void *pb)
 {
-	int   found = 0;
-	float bestWaste = 1e30f;
+	const media_axis_entry_t *a = (const media_axis_entry_t *)pa;
+	const media_axis_entry_t *b = (const media_axis_entry_t *)pb;
 
+	if (a->kind != b->kind)
+		return (a->kind < b->kind) ? -1 : 1;
+	if (a->key != b->key)
+		return (a->key < b->key) ? -1 : 1;
+	if (a->idx != b->idx)
+		return (a->idx < b->idx) ? -1 : 1;
+	return 0;
+}
+
+static int CompareBoxVolumeDesc (const void *pa, const void *pb)
+{
+	const float va = BoxVolume ((const r_map_media_box_t *)pa);
+	const float vb = BoxVolume ((const r_map_media_box_t *)pb);
+
+	if (va != vb)
+		return (va > vb) ? -1 : 1;
+	return 0;
+}
+
+static void MergeHeapPush (media_merge_heap_t *h, media_merge_cand_t item)
+{
+	if (h->size >= h->cap)
+	{
+		const size_t        newCap = (h->cap > 0u) ? (h->cap * 2u) : 1024u;
+		media_merge_cand_t *newData = (media_merge_cand_t *)realloc (h->data, newCap * sizeof (*newData));
+		if (newData == NULL)
+			return;
+		h->data = newData;
+		h->cap = newCap;
+	}
+
+	size_t idx = h->size++;
+	while (idx > 0u)
+	{
+		const size_t parent = (idx - 1u) / 2u;
+		if (h->data[parent].waste <= item.waste)
+			break;
+		h->data[idx] = h->data[parent];
+		idx = parent;
+	}
+	h->data[idx] = item;
+}
+
+static media_merge_cand_t MergeHeapPop (media_merge_heap_t *h)
+{
+	const media_merge_cand_t root = h->data[0];
+	const media_merge_cand_t last = h->data[--h->size];
+
+	if (h->size > 0u)
+	{
+		size_t idx = 0u;
+		for (;;)
+		{
+			const size_t left = idx * 2u + 1u;
+			if (left >= h->size)
+				break;
+			const size_t right = left + 1u;
+			const size_t best = (right < h->size && h->data[right].waste < h->data[left].waste) ? right : left;
+			if (last.waste <= h->data[best].waste)
+				break;
+			h->data[idx] = h->data[best];
+			idx = best;
+		}
+		h->data[idx] = last;
+	}
+	return root;
+}
+
+static void ConsiderTopMergeCandidate (const r_map_media_box_t *boxes, const uint32_t *boxGen,
+                                       uint32_t idxA, uint32_t idxB,
+                                       media_merge_cand_t top[4], size_t *topCount)
+{
+	if (idxA == idxB || boxGen[idxB] == UINT32_MAX || boxes[idxA].kind != boxes[idxB].kind)
+		return;
+
+	const float waste = UnionVolume (&boxes[idxA], &boxes[idxB]) -
+	                    BoxVolume (&boxes[idxA]) - BoxVolume (&boxes[idxB]);
+	const media_merge_cand_t cand = { waste, idxA, idxB, boxGen[idxA], boxGen[idxB] };
+
+	if (*topCount < 4u)
+		top[(*topCount)++] = cand;
+	else if (waste >= top[3].waste)
+		return;
+	else
+		top[3] = cand;
+
+	for (size_t k = *topCount - 1u; k > 0u && top[k].waste < top[k - 1u].waste; k--)
+	{
+		const media_merge_cand_t tmp = top[k - 1u];
+		top[k - 1u] = top[k];
+		top[k] = tmp;
+	}
+}
+
+static void SeedMergeHeapSmall (const r_map_media_box_t *boxes, size_t boxCount,
+                                const uint32_t *boxGen, media_merge_heap_t *heap)
+{
 	for (size_t i = 0u; i < boxCount; i++)
 	{
 		const float volI = BoxVolume (&boxes[i]);
@@ -744,56 +913,186 @@ static int FindBestSafeMergePair (const r_map_media_bsp_t *bsp, const r_map_medi
 		{
 			if (boxes[i].kind != boxes[j].kind)
 				continue;
-
-			const float waste = UnionVolume (&boxes[i], &boxes[j]) - volI - BoxVolume (&boxes[j]);
-			if (found && waste >= bestWaste)
-				continue;
-
-			float umin[3], umax[3];
-			ComputeUnionBounds (&boxes[i], &boxes[j], umin, umax);
-			if (BspBoxOverlapsEmpty (bsp, umin, umax))
-				continue;
-
-			found = 1;
-			bestWaste = waste;
-			*outI = i;
-			*outJ = j;
+			const float              waste = UnionVolume (&boxes[i], &boxes[j]) - volI - BoxVolume (&boxes[j]);
+			const media_merge_cand_t cand = { waste, (uint32_t)i, (uint32_t)j, boxGen[i], boxGen[j] };
+			MergeHeapPush (heap, cand);
 		}
 	}
-	return found;
+}
+
+static void SeedMergeHeapAxis (const r_map_media_box_t *boxes, size_t boxCount,
+                               const uint32_t *boxGen, const media_axis_entry_t *order,
+                               media_merge_heap_t *heap)
+{
+	for (size_t p = 0u; p < boxCount; p++)
+	{
+		media_merge_cand_t top[4];
+		size_t             topCount = 0u;
+		const size_t       end = (p + 25u < boxCount) ? (p + 25u) : boxCount;
+
+		for (size_t q = p + 1u; q < end; q++)
+		{
+			if (order[q].kind != order[p].kind)
+				break;
+			ConsiderTopMergeCandidate (boxes, boxGen, order[p].idx, order[q].idx, top, &topCount);
+		}
+		for (size_t k = 0u; k < topCount; k++)
+			MergeHeapPush (heap, top[k]);
+	}
+}
+
+typedef struct
+{
+	r_map_media_box_t  *boxes;
+	size_t              boxCount;
+	uint32_t           *boxGen;
+	media_axis_entry_t *xOrder;
+	media_axis_entry_t *tmpOrder;
+	size_t             *posInX;
+	media_merge_heap_t  heap;
+} media_compact_ctx_t;
+
+static int InitCompactCtx (media_compact_ctx_t *ctx, r_map_media_box_t *boxes, size_t boxCount)
+{
+	ctx->boxes = boxes;
+	ctx->boxCount = boxCount;
+	ctx->boxGen = (uint32_t *)calloc (boxCount, sizeof (*ctx->boxGen));
+	ctx->xOrder = (media_axis_entry_t *)malloc (boxCount * sizeof (*ctx->xOrder));
+	ctx->tmpOrder = (media_axis_entry_t *)malloc (boxCount * sizeof (*ctx->tmpOrder));
+	ctx->posInX = (size_t *)malloc (boxCount * sizeof (*ctx->posInX));
+	ctx->heap.data = NULL;
+	ctx->heap.size = 0u;
+	ctx->heap.cap = boxCount * 24u + 16384u;
+	ctx->heap.data = (media_merge_cand_t *)malloc (ctx->heap.cap * sizeof (*ctx->heap.data));
+
+	if (ctx->boxGen == NULL || ctx->xOrder == NULL || ctx->tmpOrder == NULL ||
+	    ctx->posInX == NULL || ctx->heap.data == NULL)
+	{
+		return 0;
+	}
+
+	for (size_t k = 0u; k < boxCount; k++)
+	{
+		ctx->xOrder[k].key = boxes[k].min[0];
+		ctx->xOrder[k].kind = (uint32_t)boxes[k].kind;
+		ctx->xOrder[k].idx = (uint32_t)k;
+	}
+	qsort (ctx->xOrder, boxCount, sizeof (*ctx->xOrder), CompareAxisEntry);
+	for (size_t p = 0u; p < boxCount; p++)
+		ctx->posInX[ctx->xOrder[p].idx] = p;
+	return 1;
+}
+
+static void FreeCompactCtx (media_compact_ctx_t *ctx)
+{
+	free (ctx->boxGen);
+	free (ctx->xOrder);
+	free (ctx->tmpOrder);
+	free (ctx->posInX);
+	free (ctx->heap.data);
+}
+
+static void SeedCompactCtx (media_compact_ctx_t *ctx)
+{
+	if (ctx->boxCount <= 128u)
+	{
+		SeedMergeHeapSmall (ctx->boxes, ctx->boxCount, ctx->boxGen, &ctx->heap);
+		return;
+	}
+
+	SeedMergeHeapAxis (ctx->boxes, ctx->boxCount, ctx->boxGen, ctx->xOrder, &ctx->heap);
+	for (int ax = 1; ax < 3; ax++)
+	{
+		for (size_t k = 0u; k < ctx->boxCount; k++)
+		{
+			ctx->tmpOrder[k].key = ctx->boxes[k].min[ax];
+			ctx->tmpOrder[k].kind = (uint32_t)ctx->boxes[k].kind;
+			ctx->tmpOrder[k].idx = (uint32_t)k;
+		}
+		qsort (ctx->tmpOrder, ctx->boxCount, sizeof (*ctx->tmpOrder), CompareAxisEntry);
+		SeedMergeHeapAxis (ctx->boxes, ctx->boxCount, ctx->boxGen, ctx->tmpOrder, &ctx->heap);
+	}
+}
+
+static void RefreshMergedBoxNeighbors (media_compact_ctx_t *ctx, size_t activeCount, uint32_t mergedIdx)
+{
+	media_merge_cand_t top[4];
+	size_t             topCount = 0u;
+
+	if (activeCount <= 128u)
+	{
+		for (size_t k = 0u; k < ctx->boxCount; k++)
+			ConsiderTopMergeCandidate (ctx->boxes, ctx->boxGen, mergedIdx, (uint32_t)k, top, &topCount);
+	}
+	else
+	{
+		const size_t pos = ctx->posInX[mergedIdx];
+		const size_t start = (pos > 32u) ? (pos - 32u) : 0u;
+		const size_t end = (pos + 33u < ctx->boxCount) ? (pos + 33u) : ctx->boxCount;
+		for (size_t q = start; q < end; q++)
+			ConsiderTopMergeCandidate (ctx->boxes, ctx->boxGen, mergedIdx, ctx->xOrder[q].idx, top, &topCount);
+	}
+
+	for (size_t k = 0u; k < topCount; k++)
+		MergeHeapPush (&ctx->heap, top[k]);
+}
+
+static size_t RunCompactMergeLoop (const r_map_media_bsp_t *bsp, media_compact_ctx_t *ctx, size_t maxOutBoxes)
+{
+	size_t activeCount = ctx->boxCount;
+	while (activeCount > maxOutBoxes && ctx->heap.size > 0u)
+	{
+		const media_merge_cand_t c = MergeHeapPop (&ctx->heap);
+		if (ctx->boxGen[c.i] != c.genI || ctx->boxGen[c.j] != c.genJ)
+			continue;
+
+		float umin[3], umax[3];
+		ComputeUnionBounds (&ctx->boxes[c.i], &ctx->boxes[c.j], umin, umax);
+		if (BspBoxOverlapsEmpty (bsp, umin, umax))
+			continue;
+
+		CopyFloat3 (ctx->boxes[c.i].min, umin);
+		CopyFloat3 (ctx->boxes[c.i].max, umax);
+		ctx->boxGen[c.i]++;
+		ctx->boxGen[c.j] = UINT32_MAX;
+		activeCount--;
+
+		RefreshMergedBoxNeighbors (ctx, activeCount, c.i);
+	}
+
+	size_t outCount = 0u;
+	for (size_t k = 0u; k < ctx->boxCount; k++)
+	{
+		if (ctx->boxGen[k] != UINT32_MAX)
+			ctx->boxes[outCount++] = ctx->boxes[k];
+	}
+	return outCount;
 }
 
 static size_t CompactBoxesToCap (const r_map_media_bsp_t *bsp, r_map_media_box_t *boxes,
                                  size_t boxCount, size_t maxOutBoxes)
 {
-	while (boxCount > maxOutBoxes)
+	if (boxCount <= maxOutBoxes)
+		return boxCount;
+
+	media_compact_ctx_t ctx;
+	if (!InitCompactCtx (&ctx, boxes, boxCount))
 	{
-		size_t bestI = 0u, bestJ = 0u;
-		if (FindBestSafeMergePair (bsp, boxes, boxCount, &bestI, &bestJ))
-		{
-			float umin[3], umax[3];
-			ComputeUnionBounds (&boxes[bestI], &boxes[bestJ], umin, umax);
-			CopyFloat3 (boxes[bestI].min, umin);
-			CopyFloat3 (boxes[bestI].max, umax);
-			boxes[bestJ] = boxes[--boxCount];
-		}
-		else
-		{
-			size_t smallest = 0u;
-			float  minVol = BoxVolume (&boxes[0]);
-			for (size_t i = 1u; i < boxCount; i++)
-			{
-				const float v = BoxVolume (&boxes[i]);
-				if (v < minVol)
-				{
-					minVol = v;
-					smallest = i;
-				}
-			}
-			boxes[smallest] = boxes[--boxCount];
-		}
+		FreeCompactCtx (&ctx);
+		qsort (boxes, boxCount, sizeof (*boxes), CompareBoxVolumeDesc);
+		return maxOutBoxes;
 	}
-	return boxCount;
+
+	SeedCompactCtx (&ctx);
+	const size_t outCount = RunCompactMergeLoop (bsp, &ctx, maxOutBoxes);
+	FreeCompactCtx (&ctx);
+
+	if (outCount > maxOutBoxes)
+	{
+		qsort (boxes, outCount, sizeof (*boxes), CompareBoxVolumeDesc);
+		return maxOutBoxes;
+	}
+	return outCount;
 }
 
 size_t R_MapMedia_BuildBoxes (const r_map_media_bsp_t *bsp, r_map_media_box_t *outBoxes, size_t maxOutBoxes)

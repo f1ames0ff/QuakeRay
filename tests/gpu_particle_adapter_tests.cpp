@@ -17,6 +17,7 @@
 
 #include <qray/qray.h>
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -612,6 +613,96 @@ void TestMapMediaSafeCompactionOverCap ()
     Check(!crossedGap, "compaction over cap never merges water boxes across CONTENTS_EMPTY gaps");
 }
 
+int BuildPocketRangeBspNode (int lo, int hi, int emptyLeafIdx,
+                             std::vector<r_map_media_plane_t> &planes,
+                             std::vector<r_map_media_node_t> &nodes,
+                             std::vector<r_map_media_leaf_t> &leafs)
+{
+    if (lo + 1 == hi)
+    {
+        const float xStart = float(lo) * 100.0f;
+        const float xEnd = xStart + 40.0f + float(lo % 16);
+        const int p0 = int(planes.size());
+        planes.push_back({ { 1.0f, 0.0f, 0.0f }, xStart, 0 });
+        planes.push_back({ { 1.0f, 0.0f, 0.0f }, xEnd, 0 });
+
+        const int waterLeafIdx = int(leafs.size());
+        leafs.push_back({
+            R_MAP_MEDIA_CONTENTS_WATER,
+            { xStart, -64.0f, -64.0f, xEnd, 64.0f, 64.0f },
+            0,
+        });
+
+        const int nodeEndIdx = int(nodes.size());
+        nodes.push_back({ 0, p0 + 1, { ~emptyLeafIdx, ~waterLeafIdx }, {} });
+        const int nodeStartIdx = int(nodes.size());
+        nodes.push_back({ 0, p0, { nodeEndIdx, ~emptyLeafIdx }, {} });
+        return nodeStartIdx;
+    }
+
+    const int mid = lo + (hi - lo) / 2;
+    const float splitX = float(mid) * 100.0f - 10.0f;
+    const int pSplit = int(planes.size());
+    planes.push_back({ { 1.0f, 0.0f, 0.0f }, splitX, 0 });
+
+    const int rightChild = BuildPocketRangeBspNode(mid, hi, emptyLeafIdx, planes, nodes, leafs);
+    const int leftChild = BuildPocketRangeBspNode(lo, mid, emptyLeafIdx, planes, nodes, leafs);
+    const int nodeIdx = int(nodes.size());
+    nodes.push_back({ 0, pSplit, { rightChild, leftChild }, {} });
+    return nodeIdx;
+}
+
+void TestMapMediaLargeMapCompactionFast ()
+{
+    constexpr int kPockets = 2048;
+    std::vector<r_map_media_plane_t> planes;
+    std::vector<r_map_media_node_t> nodes;
+    std::vector<r_map_media_leaf_t> leafs;
+    planes.reserve(kPockets * 3 + 4);
+    nodes.reserve(kPockets * 3 + 4);
+    leafs.reserve(kPockets + 4);
+
+    leafs.push_back({ R_MAP_MEDIA_CONTENTS_SOLID, {}, 0 });
+    leafs.push_back({ R_MAP_MEDIA_CONTENTS_EMPTY, {}, 0 });
+
+    // Root slot 0 must hold the tree root so R_MapMedia_BuildBoxes starts traversal at node 0.
+    nodes.push_back({});
+    const int builtRoot = BuildPocketRangeBspNode(0, kPockets, 1, planes, nodes, leafs);
+    nodes[0] = nodes[builtRoot];
+    nodes[0].minmaxs[0] = -64.0f;
+    nodes[0].minmaxs[1] = -64.0f;
+    nodes[0].minmaxs[2] = -64.0f;
+    nodes[0].minmaxs[3] = float(kPockets) * 100.0f + 64.0f;
+    nodes[0].minmaxs[4] = 64.0f;
+    nodes[0].minmaxs[5] = 64.0f;
+
+    const r_map_media_bsp_t bsp = {
+        planes.data(), planes.size(),
+        nodes.data(), nodes.size(),
+        leafs.data(), leafs.size(),
+    };
+
+    std::vector<r_map_media_box_t> out(256u);
+    const auto t0 = std::chrono::steady_clock::now();
+    const size_t n = R_MapMedia_BuildBoxes(&bsp, out.data(), out.size());
+    const auto elapsedMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+
+    Check(n == 256u, "2048-pocket compaction reaches 256-box cap");
+    bool crossedGap = false;
+    for (int i = 0; i < kPockets - 1; i++)
+    {
+        if (AnyBoxContainsPoint(out.data(), n, float(i) * 100.0f + 70.0f, 0.0f, 0.0f))
+        {
+            crossedGap = true;
+            break;
+        }
+    }
+    Check(!crossedGap, "2048-pocket compaction never merges across CONTENTS_EMPTY air gaps");
+    Check(elapsedMs < 500, "2048-pocket compaction finishes in under 500 ms");
+    std::printf("  TestMapMediaLargeMapCompactionFast: %zu boxes in %lld ms\n", n, (long long)elapsedMs);
+}
+
 void TestMediumVolumeAdapter ()
 {
     std::vector<QrMediumVolume> media(2u);
@@ -703,6 +794,7 @@ int main ()
     TestMapMediaDiagonalWaterAirFree();
     TestMapMediaSkipsTeleOnlyWater();
     TestMapMediaSafeCompactionOverCap();
+    TestMapMediaLargeMapCompactionFast();
 
     if (g_failures != 0)
     {

@@ -44,6 +44,7 @@ int           Tasks_NumWorkers (void);
 qboolean      Tasks_IsWorker (void);
 int           Tasks_WorkerIndex (void);
 task_handle_t Task_Allocate (void);
+task_handle_t Task_TryAllocate (void);
 void          Task_SetDebugName (task_handle_t handle, const char *name);
 void          Task_AssignFunc (task_handle_t handle, task_func_t func, void *payload, size_t payload_size);
 void          Task_AssignIndexedFunc (task_handle_t handle, task_indexed_func_t func, uint32_t limit, void *payload, size_t payload_size);
