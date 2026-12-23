@@ -35,10 +35,13 @@ void RT_Effects_NewMap (const char *mapname);
 // True when the sprite is replaced and must not be drawn. Lock-free: called from the
 // parallel entity draw tasks. *keep_light is set when its material light stays.
 qboolean RT_Effects_ShouldHideSprite (const entity_t *e, int entuniqueid, qboolean *keep_light);
+qboolean RT_Effects_ShouldHideEntity (const entity_t *e, qboolean *keep_light);
 qboolean RT_Effects_ObserveClassicParticle (const vec3_t org);
+void     RT_Effects_TriggerEvent (const char *event_name, const char *classname, const char *model,
+                                  const vec3_t origin, const vec3_t normal);
 
-// Once per frame, from the single-threaded viewmodel task: observes every visible
-// sprite, advances the effects and uploads them.
+// Once per frame, from the single-threaded flush task: observes every visible
+// sprite and entity, advances the effects and uploads them.
 void RT_Effects_UploadFrame (void);
 
 #endif /* RT_EFFECTS_H */

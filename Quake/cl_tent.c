@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "rt_distortions.h"
+#include "rt_effects.h"
 #include "rt_weapon_fx.h"
 #include "rt_weapons.h"
 #include "r_fluid_fx.h"
@@ -190,6 +191,7 @@ static void CL_SpawnTEntSpike (vec3_t pos, qboolean super_spike)
 		R_GpuParticles_SpikeImpact (pos, super_spike ? 1 : 0);
 	else if (PScript_RunParticleEffectTypeString (pos, NULL, 1, super_spike ? "TE_SUPERSPIKE" : "TE_SPIKE"))
 		R_RunParticleEffect (pos, vec3_origin, 0, super_spike ? 20 : 10);
+	RT_Effects_TriggerEvent ("spike_impact", NULL, NULL, pos, NULL);
 	CL_PlaySpikeRicochetSound (pos);
 }
 
@@ -200,6 +202,7 @@ static void CL_SpawnTEntGunshot (vec3_t pos, int count)
 		R_ParticleGunshot (pos, count);
 	else if (PScript_RunParticleEffectTypeString (pos, NULL, count, "TE_GUNSHOT"))
 		R_RunParticleEffect (pos, vec3_origin, 0, count);
+	RT_Effects_TriggerEvent ("gunshot_impact", NULL, NULL, pos, NULL);
 }
 
 static void CL_SpawnTEntExplosion (vec3_t pos)
@@ -207,6 +210,8 @@ static void CL_SpawnTEntExplosion (vec3_t pos)
 	R_FluidFX_OnExplosion (pos, 128.0f, 0);
 	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_EXPLOSION"))
 		R_ParticleExplosion (pos);
+	RT_Effects_TriggerEvent ("rocket_explosion", "rocket", "progs/missile.mdl", pos, NULL);
+	RT_Effects_TriggerEvent ("impact", "rocket", "progs/missile.mdl", pos, NULL);
 	RT_Distortion_SpawnShockwave (pos, 210.0f, 0.54f, 1.85f);
 	QR_Physics_RecordExplosion (pos, 220.0f);
 	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
@@ -217,6 +222,8 @@ static void CL_SpawnTEntTarExplosion (vec3_t pos)
 	R_FluidFX_OnExplosion (pos, 144.0f, 1);
 	if (CVAR_TO_BOOL (new_particles) || PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_TAREXPLOSION"))
 		R_BlobExplosion (pos);
+	RT_Effects_TriggerEvent ("tar_explosion", NULL, NULL, pos, NULL);
+	RT_Effects_TriggerEvent ("impact", NULL, NULL, pos, NULL);
 	RT_Distortion_SpawnShockwave (pos, 238.0f, 0.62f, 1.85f);
 	QR_Physics_RecordExplosion (pos, 240.0f);
 	S_StartSound (-1, 0, cl_sfx_r_exp3, pos, 1, 1);
@@ -278,6 +285,8 @@ void CL_ParseTEnt (void)
 		CL_HandleWizSpikeImpact (pos);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_WIZSPIKE"))
 			R_RunParticleEffect (pos, vec3_origin, 20, 30);
+		RT_Effects_TriggerEvent ("plasma_impact", NULL, "progs/w_spike.mdl", pos, NULL);
+		RT_Effects_TriggerEvent ("impact", NULL, "progs/w_spike.mdl", pos, NULL);
 		S_StartSound (-1, 0, cl_sfx_wizhit, pos, 1, 1);
 		break;
 
@@ -288,6 +297,8 @@ void CL_ParseTEnt (void)
 		R_FluidFX_OnProjectileImpact (pos, 0.45f, 1.15f);
 		if (PScript_RunParticleEffectTypeString (pos, NULL, 1, "TE_KNIGHTSPIKE"))
 			R_RunParticleEffect (pos, vec3_origin, 226, 20);
+		RT_Effects_TriggerEvent ("plasma_impact", NULL, "progs/k_spike.mdl", pos, NULL);
+		RT_Effects_TriggerEvent ("impact", NULL, "progs/k_spike.mdl", pos, NULL);
 		S_StartSound (-1, 0, cl_sfx_knighthit, pos, 1, 1);
 		break;
 
