@@ -233,8 +233,13 @@ static void RT_Effects_ParseBspEntityKey (rt_fx_bsp_entity_t *cur, const char *k
 	}
 	if (q_strcasecmp (key, "origin") == 0)
 	{
-		float ox = 0.0f, oy = 0.0f, oz = 0.0f;
-		if (sscanf (val, "%f %f %f", &ox, &oy, &oz) == 3)
+		char *end0 = NULL;
+		char *end1 = NULL;
+		char *end2 = NULL;
+		const float ox = strtof (val, &end0);
+		const float oy = (end0 != NULL && end0 != val) ? strtof (end0, &end1) : 0.0f;
+		const float oz = (end1 != NULL && end1 != end0) ? strtof (end1, &end2) : 0.0f;
+		if (end2 != NULL && end2 != end1)
 		{
 			cur->origin[0] = ox;
 			cur->origin[1] = oy;
@@ -246,10 +251,11 @@ static void RT_Effects_ParseBspEntityKey (rt_fx_bsp_entity_t *cur, const char *k
 
 static void RT_Effects_ParseBspEntities (void)
 {
-	const char        *data;
-	rt_fx_bsp_entity_t cur;
-	qboolean           has_cls = false;
-	qboolean           has_org = false;
+	const char              *data;
+	const rt_fx_bsp_entity_t zero_ent = { 0 };
+	rt_fx_bsp_entity_t       cur = zero_ent;
+	qboolean                 has_cls = false;
+	qboolean                 has_org = false;
 
 	rt_fx_bsp_entity_count = 0;
 	rt_fx_static_cls_count = 0;
@@ -258,13 +264,12 @@ static void RT_Effects_ParseBspEntities (void)
 		return;
 
 	data = cl.worldmodel->entities;
-	memset (&cur, 0, sizeof (cur));
 
 	while ((data = COM_Parse (data)) != NULL)
 	{
 		if (com_token[0] == '{')
 		{
-			memset (&cur, 0, sizeof (cur));
+			cur = zero_ent;
 			has_cls = false;
 			has_org = false;
 			continue;
