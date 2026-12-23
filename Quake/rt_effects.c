@@ -926,7 +926,7 @@ static size_t RT_Effects_CollectEntityObservations (void)
 			continue;
 
 		rt_fx_entity_seen[count] = e;
-		RT_Effects_FillEntityObservation (e, cls, &rt_fx_entity_obs[count]);
+		RT_Effects_FillEntityObservation (e, classname, &rt_fx_entity_obs[count]);
 		count++;
 	}
 
