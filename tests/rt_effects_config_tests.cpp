@@ -204,50 +204,50 @@ void TestBridgeYamlAndSuppressionTrajectory()
     RTFX_Shutdown();
 }
 
+const char *kTestEntityFxYaml =
+    "version: 1\n"
+    "entity_fx:\n"
+    "  - name: base_torch\n"
+    "    match_type: classname\n"
+    "    match: light_torch_small_walltorch\n"
+    "    hide_original: true\n"
+    "    keep_original_light: true\n"
+    "    slots:\n"
+    "      - name: embers\n"
+    "        type: gpu_particles\n"
+    "        trigger: continuous\n"
+    "        gpu_spawn_rate: 12\n"
+    "      - name: smoke\n"
+    "        type: volumetric_smoke\n"
+    "        trigger: continuous\n"
+    "        smoke_spawn_rate: 12\n"
+    "      - name: haze\n"
+    "        type: distortion\n"
+    "        trigger: continuous\n"
+    "        distortion_type: heat_haze\n"
+    "        radius: 0.25\n"
+    "        height: 0.75\n"
+    "      - name: glow\n"
+    "        type: light_flash\n"
+    "        trigger: continuous\n"
+    "        light_intensity: 3.5\n"
+    "event_bindings:\n"
+    "  - name: rocket_impact_fx\n"
+    "    match_type: event\n"
+    "    match: rocket_explosion\n"
+    "    slots:\n"
+    "      - name: blast_burst\n"
+    "        type: gpu_particles\n"
+    "        trigger: on_impact\n"
+    "        burst_count: 16\n"
+    "      - name: blast_flash\n"
+    "        type: light_flash\n"
+    "        trigger: on_impact\n"
+    "        duration: 0.3\n"
+    "        light_intensity: 8.0\n";
+
 void TestEntityEffectsBridge()
 {
-    const char *kBaseYaml =
-        "version: 1\n"
-        "entity_fx:\n"
-        "  - name: base_torch\n"
-        "    match_type: classname\n"
-        "    match: light_torch_small_walltorch\n"
-        "    hide_original: true\n"
-        "    keep_original_light: true\n"
-        "    slots:\n"
-        "      - name: embers\n"
-        "        type: gpu_particles\n"
-        "        trigger: continuous\n"
-        "        gpu_spawn_rate: 12\n"
-        "      - name: smoke\n"
-        "        type: volumetric_smoke\n"
-        "        trigger: continuous\n"
-        "        smoke_spawn_rate: 12\n"
-        "      - name: haze\n"
-        "        type: distortion\n"
-        "        trigger: continuous\n"
-        "        distortion_type: heat_haze\n"
-        "        radius: 0.25\n"
-        "        height: 0.75\n"
-        "      - name: glow\n"
-        "        type: light_flash\n"
-        "        trigger: continuous\n"
-        "        light_intensity: 3.5\n"
-        "event_bindings:\n"
-        "  - name: rocket_impact_fx\n"
-        "    match_type: event\n"
-        "    match: rocket_explosion\n"
-        "    slots:\n"
-        "      - name: blast_burst\n"
-        "        type: gpu_particles\n"
-        "        trigger: on_impact\n"
-        "        burst_count: 16\n"
-        "      - name: blast_flash\n"
-        "        type: light_flash\n"
-        "        trigger: on_impact\n"
-        "        duration: 0.3\n"
-        "        light_intensity: 8.0\n";
-
     const std::filesystem::path tmpYaml =
         std::filesystem::temp_directory_path() / "vkquake_rt_entity_fx_bridge_test.yaml";
     std::error_code ec;
@@ -256,7 +256,7 @@ void TestEntityEffectsBridge()
     RTFX_Init(nullptr, nullptr);
     RTFX_ClearLevel();
     RTFX_ClearEntityEffects();
-    Check(RTFX_AddEntityEffectsBaseYaml(kBaseYaml, std::strlen(kBaseYaml)) == 1,
+    Check(RTFX_AddEntityEffectsBaseYaml(kTestEntityFxYaml, std::strlen(kTestEntityFxYaml)) == 1,
           "RTFX_AddEntityEffectsBaseYaml loads base YAML");
     const std::string watchPathStr = tmpYaml.string();
     const char *watchPath = watchPathStr.c_str();

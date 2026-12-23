@@ -327,9 +327,9 @@ static void RT_Effects_RefreshStaticClassnames (void)
 		rt_fx_static_cls[i].classname[0] = '\0';
 		if (e != NULL && e->model != NULL)
 		{
-			const char *cls = RT_Effects_MatchBspClassname (e->origin, e->model->name);
-			if (cls != NULL)
-				q_strlcpy (rt_fx_static_cls[i].classname, cls,
+			const char *classname = RT_Effects_MatchBspClassname (e->origin, e->model->name);
+			if (classname != NULL)
+				q_strlcpy (rt_fx_static_cls[i].classname, classname,
 				           sizeof (rt_fx_static_cls[i].classname));
 		}
 	}
@@ -599,11 +599,11 @@ static void RT_Effects_List_f (void)
 		}
 		else if (e->model != cl.worldmodel && e != &cl.viewent)
 		{
-			const char *cls = RT_Effects_ResolveClassname (e);
-			if (RTFX_NeedsEntityObservation (cls, e->model->name))
+			const char *classname = RT_Effects_ResolveClassname (e);
+			if (RTFX_NeedsEntityObservation (classname, e->model->name))
 			{
 				Con_Printf ("[entity] %-28s %-24s (%.0f %.0f %.0f)\n",
-				            cls != NULL ? cls : "<none>", e->model->name,
+				            classname != NULL ? classname : "<none>", e->model->name,
 				            e->origin[0], e->origin[1], e->origin[2]);
 				seen_entities++;
 			}
@@ -671,7 +671,7 @@ void RT_Effects_NewMap (const char *mapname)
 qboolean RT_Effects_ShouldHideEntity (const entity_t *e, qboolean *keep_light)
 {
 	int         keep = 0;
-	const char *cls;
+	const char *classname;
 	int         hide;
 
 	if (keep_light != NULL)
@@ -681,8 +681,8 @@ qboolean RT_Effects_ShouldHideEntity (const entity_t *e, qboolean *keep_light)
 	    e->model == cl.worldmodel || e == &cl.viewent || !RTFX_HasActiveEntityEffects ())
 		return false;
 
-	cls = RT_Effects_ResolveClassname (e);
-	hide = RTFX_ShouldHideEntity (cls, e->model->name, &keep);
+	classname = RT_Effects_ResolveClassname (e);
+	hide = RTFX_ShouldHideEntity (classname, e->model->name, &keep);
 	if (keep_light != NULL)
 		*keep_light = keep != 0;
 
@@ -913,7 +913,7 @@ static size_t RT_Effects_CollectEntityObservations (void)
 	for (int i = 0; i < cl_numvisedicts && count < RT_FX_MAX_OBSERVATIONS; i++)
 	{
 		const entity_t *e = cl_visedicts[i];
-		const char     *cls;
+		const char     *classname;
 
 		if (e == NULL || e->model == NULL || e->model == cl.worldmodel || e == &cl.viewent ||
 		    (e->eflags & EFLAGS_EXTERIORMODEL) || ENTALPHA_DECODE (e->alpha) <= 0.0f)
@@ -921,8 +921,8 @@ static size_t RT_Effects_CollectEntityObservations (void)
 		if (RT_Effects_EntityAlreadySeen (e, count))
 			continue;
 
-		cls = RT_Effects_ResolveClassname (e);
-		if (!RTFX_NeedsEntityObservation (cls, e->model->name))
+		classname = RT_Effects_ResolveClassname (e);
+		if (!RTFX_NeedsEntityObservation (classname, e->model->name))
 			continue;
 
 		rt_fx_entity_seen[count] = e;
