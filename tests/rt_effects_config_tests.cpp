@@ -258,7 +258,8 @@ void TestEntityEffectsBridge()
     RTFX_ClearEntityEffects();
     Check(RTFX_AddEntityEffectsBaseYaml(kBaseYaml, std::strlen(kBaseYaml)) == 1,
           "RTFX_AddEntityEffectsBaseYaml loads base YAML");
-    const char *watchPath = tmpYaml.c_str();
+    const std::string watchPathStr = tmpYaml.string();
+    const char *watchPath = watchPathStr.c_str();
     RTFX_SetEntityEffectsWatchPaths(&watchPath, 1u);
     Check(RTFX_HasActiveEntityEffects() == 1 && RTFX_HasEntityWatchPaths() == 1,
           "base entity FX active with watch path configured");
@@ -290,7 +291,7 @@ void TestEntityEffectsBridge()
     {
         torches[i].classname = "light_torch_small_walltorch";
         torches[i].model = "progs/flame.mdl";
-        torches[i].instance_id = uint64_t(10 + i);
+        torches[i].instance_id = uint64_t(10) + static_cast<uint64_t>(i);
         torches[i].origin[0] = float(i + 1) * 160.0f;
         torches[i].origin[1] = 40.0f;
         torches[i].origin[2] = 80.0f;
@@ -309,7 +310,16 @@ void TestEntityEffectsBridge()
     g_lastEmitterIds.clear();
     g_lastLightIds.clear();
 
-    RTFX_FrameEx(dummyQr, 1.0, 0.05f, 0, cam, &spriteObs, 1u, torches, 3u);
+    rtfx_frame_desc_t frameDesc = {};
+    frameDesc.sim_time = 1.0;
+    frameDesc.dt = 0.05f;
+    frameDesc.frozen = 0;
+    frameDesc.cam_origin = cam;
+    frameDesc.obs = &spriteObs;
+    frameDesc.count = 1u;
+    frameDesc.entity_obs = torches;
+    frameDesc.entity_count = 3u;
+    RTFX_FrameEx(dummyQr, &frameDesc);
     Check(g_smokeUploads > 0, "RTFX_FrameEx uploads volumetric smoke puffs");
     Check(g_lastEmitterCount == 4u,
           "non-destructive merge keeps 1 level sprite emitter + 3 entity torch emitters");
@@ -337,6 +347,55 @@ void TestEntityEffectsBridge()
               Near(dist[1].height, 30.0f) && Near(dist[1].axis.data[0], 1.0f),
           "entity heat_haze scales pos/radius/height to Quake units and keeps unit axis");
 
+    std::filesystem::remove(tmpYaml, ec);
+    RTFX_ClearEntityEffects();
+    RTFX_ClearLevel();
+    RTFX_Shutdown();
+}
+
+void TestEntityEffectsHotReloadAndEvents()
+{
+    const char *kBaseYaml =
+        "version: 1\n"
+        "entity_fx:\n"
+        "  - name: base_torch\n"
+        "    match_type: classname\n"
+        "    match: light_torch_small_walltorch\n"
+        "    hide_original: true\n"
+        "    keep_original_light: true\n"
+        "    slots:\n"
+        "      - name: embers\n"
+        "        type: gpu_particles\n"
+        "        trigger: continuous\n"
+        "        gpu_spawn_rate: 12\n"
+        "event_bindings:\n"
+        "  - name: rocket_impact_fx\n"
+        "    match_type: event\n"
+        "    match: rocket_explosion\n"
+        "    slots:\n"
+        "      - name: blast_burst\n"
+        "        type: gpu_particles\n"
+        "        trigger: on_impact\n"
+        "        burst_count: 16\n"
+        "      - name: blast_flash\n"
+        "        type: light_flash\n"
+        "        trigger: on_impact\n"
+        "        duration: 0.3\n"
+        "        light_intensity: 8.0\n";
+
+    const std::filesystem::path tmpYaml =
+        std::filesystem::temp_directory_path() / "vkquake_rt_entity_fx_hotreload_test.yaml";
+    std::error_code ec;
+    std::filesystem::remove(tmpYaml, ec);
+
+    RTFX_Init(nullptr, nullptr);
+    RTFX_ClearLevel();
+    RTFX_ClearEntityEffects();
+    RTFX_AddEntityEffectsBaseYaml(kBaseYaml, std::strlen(kBaseYaml));
+    const std::string watchPathStr = tmpYaml.string();
+    const char *watchPath = watchPathStr.c_str();
+    RTFX_SetEntityEffectsWatchPaths(&watchPath, 1u);
+
     // Hot-reload override check.
     {
         std::ofstream f(tmpYaml, std::ios::binary | std::ios::trunc);
@@ -352,11 +411,14 @@ void TestEntityEffectsBridge()
              "        trigger: continuous\n"
              "        gpu_spawn_rate: 8\n";
     }
+    int keepLight = 0;
     Check(RTFX_PollEntityEffectsHotReload(2.0) == 1, "hot reload detects new loose override file");
     Check(RTFX_ShouldHideEntity("light_torch_small_walltorch", "progs/flame.mdl", &keepLight) == 0,
           "hot-reloaded override updates hide_original to false");
 
     // Event trigger check.
+    const QrInstance dummyQr = reinterpret_cast<QrInstance>(static_cast<uintptr_t>(1));
+    const float cam[3] = { 0.0f, 0.0f, 0.0f };
     rtfx_event_trigger_t trig = {};
     trig.event_name = "rocket_explosion";
     trig.origin[0] = 200.0f;
@@ -365,7 +427,11 @@ void TestEntityEffectsBridge()
     g_burstUploads = 0;
     g_lastLightIds.clear();
     RTFX_TriggerEvent(2.05, &trig);
-    RTFX_FrameEx(dummyQr, 2.05, 0.05f, 0, cam, nullptr, 0u, nullptr, 0u);
+    rtfx_frame_desc_t frameDesc = {};
+    frameDesc.sim_time = 2.05;
+    frameDesc.dt = 0.05f;
+    frameDesc.cam_origin = cam;
+    RTFX_FrameEx(dummyQr, &frameDesc);
     Check(g_burstUploads >= 1 && !g_lastLightIds.empty(),
           "RTFX_TriggerEvent emits event_bindings burst and flash");
 
@@ -381,6 +447,7 @@ int main()
 {
     TestBridgeYamlAndSuppressionTrajectory();
     TestEntityEffectsBridge();
+    TestEntityEffectsHotReloadAndEvents();
 
     if (g_failures != 0)
     {

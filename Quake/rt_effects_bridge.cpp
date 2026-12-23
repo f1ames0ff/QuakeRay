@@ -464,16 +464,21 @@ extern "C" int RTFX_ObserveClassicParticle(double simTime, const float origin[3]
     return g_state->runtime.ObserveClassicParticle(simTime, m) ? 1 : 0;
 }
 
-extern "C" void RTFX_FrameEx(QrInstance instance, double simTime, float dt, int frozen,
-                             const float camOrigin[3],
-                             const rtfx_observation_t *obs, size_t count,
-                             const rtfx_entity_observation_t *entityObs, size_t entityCount)
+extern "C" void RTFX_FrameEx(QrInstance instance, const rtfx_frame_desc_t *desc)
 {
     Guard guard;
-    if (!g_state || !instance)
+    if (!g_state || !instance || !desc)
     {
         return;
     }
+    const double simTime = desc->sim_time;
+    const float dt = desc->dt;
+    const int frozen = desc->frozen;
+    const float *camOrigin = desc->cam_origin;
+    const rtfx_observation_t *obs = desc->obs;
+    const size_t count = desc->count;
+    const rtfx_entity_observation_t *entityObs = desc->entity_obs;
+    const size_t entityCount = desc->entity_count;
     std::vector<qray::fx::Observation> &list = g_state->scratch;
     list.clear();
     list.reserve(count);
@@ -568,7 +573,14 @@ extern "C" void RTFX_FrameEx(QrInstance instance, double simTime, float dt, int 
 extern "C" void RTFX_Frame(QrInstance instance, double simTime, float dt, int frozen,
                            const float camOrigin[3], const rtfx_observation_t *obs, size_t count)
 {
-    RTFX_FrameEx(instance, simTime, dt, frozen, camOrigin, obs, count, nullptr, 0u);
+    rtfx_frame_desc_t desc = {};
+    desc.sim_time = simTime;
+    desc.dt = dt;
+    desc.frozen = frozen;
+    desc.cam_origin = camOrigin;
+    desc.obs = obs;
+    desc.count = count;
+    RTFX_FrameEx(instance, &desc);
 }
 
 extern "C" void RTFX_ClearGpu(QrInstance instance)

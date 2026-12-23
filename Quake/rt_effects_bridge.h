@@ -116,12 +116,21 @@ int  RTFX_ObserveClassicParticle (double sim_time, const float origin[3]);
 
 // One frame: Quake-unit observations in, the effects of the frame uploaded to
 // `instance`. cam_origin is in Quake units.
+typedef struct rtfx_frame_desc_s
+{
+	double                           sim_time;
+	float                            dt;
+	int                              frozen;
+	const float                     *cam_origin;
+	const rtfx_observation_t        *obs;
+	size_t                           count;
+	const rtfx_entity_observation_t *entity_obs;
+	size_t                           entity_count;
+} rtfx_frame_desc_t;
+
 void RTFX_Frame (QrInstance instance, double sim_time, float dt, int frozen,
                  const float cam_origin[3], const rtfx_observation_t *obs, size_t count);
-void RTFX_FrameEx (QrInstance instance, double sim_time, float dt, int frozen,
-                   const float cam_origin[3],
-                   const rtfx_observation_t *obs, size_t count,
-                   const rtfx_entity_observation_t *entity_obs, size_t entity_count);
+void RTFX_FrameEx (QrInstance instance, const rtfx_frame_desc_t *desc);
 void RTFX_ClearGpu (QrInstance instance);
 
 // Entity & Event FX (`qray.effects.yaml` via `qray/entity_effects.h`).

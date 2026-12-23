@@ -200,6 +200,50 @@ static const char *RT_Effects_MatchBspClassname (const vec3_t origin, const char
 	return best_cls;
 }
 
+static qboolean RT_Effects_PushBspEntity (const rt_fx_bsp_entity_t *cur)
+{
+	if (rt_fx_bsp_entity_count >= rt_fx_bsp_entity_cap)
+	{
+		const int new_cap = rt_fx_bsp_entity_cap > 0 ? rt_fx_bsp_entity_cap * 2 : 256;
+		rt_fx_bsp_entity_t *grown = (rt_fx_bsp_entity_t *)Mem_Realloc (
+			rt_fx_bsp_entities, sizeof (rt_fx_bsp_entity_t) * (size_t)new_cap);
+		if (grown == NULL)
+			return false;
+		rt_fx_bsp_entities = grown;
+		rt_fx_bsp_entity_cap = new_cap;
+	}
+	rt_fx_bsp_entities[rt_fx_bsp_entity_count++] = *cur;
+	return true;
+}
+
+static void RT_Effects_ParseBspEntityKey (rt_fx_bsp_entity_t *cur, const char *key,
+                                          const char *val, qboolean *has_cls,
+                                          qboolean *has_org)
+{
+	if (q_strcasecmp (key, "classname") == 0)
+	{
+		q_strlcpy (cur->classname, val, sizeof (cur->classname));
+		*has_cls = cur->classname[0] != '\0';
+		return;
+	}
+	if (q_strcasecmp (key, "model") == 0)
+	{
+		q_strlcpy (cur->model, val, sizeof (cur->model));
+		return;
+	}
+	if (q_strcasecmp (key, "origin") == 0)
+	{
+		float ox = 0.0f, oy = 0.0f, oz = 0.0f;
+		if (sscanf (val, "%f %f %f", &ox, &oy, &oz) == 3)
+		{
+			cur->origin[0] = ox;
+			cur->origin[1] = oy;
+			cur->origin[2] = oz;
+			*has_org = true;
+		}
+	}
+}
+
 static void RT_Effects_ParseBspEntities (void)
 {
 	const char        *data;
@@ -216,12 +260,8 @@ static void RT_Effects_ParseBspEntities (void)
 	data = cl.worldmodel->entities;
 	memset (&cur, 0, sizeof (cur));
 
-	while (1)
+	while ((data = COM_Parse (data)) != NULL)
 	{
-		data = COM_Parse (data);
-		if (data == NULL)
-			break;
-
 		if (com_token[0] == '{')
 		{
 			memset (&cur, 0, sizeof (cur));
@@ -231,51 +271,17 @@ static void RT_Effects_ParseBspEntities (void)
 		}
 		if (com_token[0] == '}')
 		{
-			if (has_cls && has_org)
-			{
-				if (rt_fx_bsp_entity_count >= rt_fx_bsp_entity_cap)
-				{
-					const int new_cap = rt_fx_bsp_entity_cap > 0 ? rt_fx_bsp_entity_cap * 2 : 256;
-					rt_fx_bsp_entity_t *grown = (rt_fx_bsp_entity_t *)Mem_Realloc (
-						rt_fx_bsp_entities, sizeof (rt_fx_bsp_entity_t) * (size_t)new_cap);
-					if (grown == NULL)
-						break;
-					rt_fx_bsp_entities = grown;
-					rt_fx_bsp_entity_cap = new_cap;
-				}
-				rt_fx_bsp_entities[rt_fx_bsp_entity_count++] = cur;
-			}
+			if (has_cls && has_org && !RT_Effects_PushBspEntity (&cur))
+				break;
 			continue;
 		}
 
-		{
-			char key[64];
-			q_strlcpy (key, com_token, sizeof (key));
-			data = COM_Parse (data);
-			if (data == NULL)
-				break;
-
-			if (q_strcasecmp (key, "classname") == 0)
-			{
-				q_strlcpy (cur.classname, com_token, sizeof (cur.classname));
-				has_cls = cur.classname[0] != '\0';
-			}
-			else if (q_strcasecmp (key, "model") == 0)
-			{
-				q_strlcpy (cur.model, com_token, sizeof (cur.model));
-			}
-			else if (q_strcasecmp (key, "origin") == 0)
-			{
-				float ox = 0.0f, oy = 0.0f, oz = 0.0f;
-				if (sscanf (com_token, "%f %f %f", &ox, &oy, &oz) == 3)
-				{
-					cur.origin[0] = ox;
-					cur.origin[1] = oy;
-					cur.origin[2] = oz;
-					has_org = true;
-				}
-			}
-		}
+		char key[64];
+		q_strlcpy (key, com_token, sizeof (key));
+		data = COM_Parse (data);
+		if (data == NULL)
+			break;
+		RT_Effects_ParseBspEntityKey (&cur, key, com_token, &has_cls, &has_org);
 	}
 }
 
@@ -330,12 +336,20 @@ static void RT_Effects_RefreshStaticClassnames (void)
 	rt_fx_static_cls_count = cl.num_statics;
 }
 
+static const char *RT_Effects_ResolveQcvmString (int str)
+{
+	if (str >= 0 && str < sv.qcvm.stringssize && sv.qcvm.strings != NULL)
+		return sv.qcvm.strings + str;
+	if (str < 0 && str >= -sv.qcvm.numknownstrings && sv.qcvm.knownstrings != NULL)
+		return sv.qcvm.knownstrings[-1 - str];
+	return NULL;
+}
+
 // Lock-free read-only lookup from sv.qcvm without calling PR_SwitchQCVM.
 static const char *RT_Effects_ServerClassname (const entity_t *e)
 {
 	int            entnum;
 	const edict_t *ed;
-	int            str;
 
 	if (cl.entities == NULL || e < cl.entities || e >= cl.entities + cl.max_edicts)
 		return NULL;
@@ -350,14 +364,7 @@ static const char *RT_Effects_ServerClassname (const entity_t *e)
 	if (ed->free || ed->v.classname == 0)
 		return NULL;
 
-	str = ed->v.classname;
-	if (str >= 0 && str < sv.qcvm.stringssize && sv.qcvm.strings != NULL)
-		return sv.qcvm.strings + str;
-	if (str < 0 && str >= -sv.qcvm.numknownstrings && sv.qcvm.knownstrings != NULL &&
-	    sv.qcvm.knownstrings[-1 - str] != NULL)
-		return sv.qcvm.knownstrings[-1 - str];
-
-	return NULL;
+	return RT_Effects_ResolveQcvmString (ed->v.classname);
 }
 
 static const char *RT_Effects_ResolveStaticClassname (const entity_t *e)
@@ -471,6 +478,41 @@ static void RT_Effects_AppendWatchPath (char paths[RT_FX_MAX_WATCH_PATHS][MAX_OS
 	(*io_count)++;
 }
 
+static void RT_Effects_LoadSearchPathEffects (searchpath_t *s,
+                                             char          watch_paths[][MAX_OSPATH],
+                                             size_t       *watch_count)
+{
+	if (s->rt_pkz != NULL)
+	{
+		int   len = 0;
+		byte *buf = RT_PKZ_LoadFile (s->rt_pkz, "qray.effects.yaml", &len);
+		if (buf != NULL)
+		{
+			if (len > 0)
+				RTFX_AddEntityEffectsBaseYaml ((const char *)buf, (size_t)len);
+			Mem_Free (buf);
+		}
+		return;
+	}
+	if (s->pack != NULL)
+	{
+		int   len = 0;
+		char *buf = RT_Effects_ReadPackFile (s->pack, "qray.effects.yaml", &len);
+		if (buf != NULL)
+		{
+			if (len > 0)
+				RTFX_AddEntityEffectsBaseYaml (buf, (size_t)len);
+			Mem_Free (buf);
+		}
+		return;
+	}
+	if (s->filename[0] != '\0' &&
+	    (!com_gamedir[0] || !COM_PathMatches (s->filename, com_gamedir)))
+	{
+		RT_Effects_AppendWatchPath (watch_paths, watch_count, s->filename);
+	}
+}
+
 static size_t RT_Effects_ReloadEntityEffects (void)
 {
 	char           watch_paths[RT_FX_MAX_WATCH_PATHS][MAX_OSPATH];
@@ -485,38 +527,9 @@ static size_t RT_Effects_ReloadEntityEffects (void)
 
 	order = RT_Effects_BuildSearchOrder (&order_count);
 	for (i = 0; i < order_count; i++)
-	{
-		searchpath_t *s = order[i];
-		if (s->rt_pkz != NULL)
-		{
-			int   len = 0;
-			byte *buf = RT_PKZ_LoadFile (s->rt_pkz, "qray.effects.yaml", &len);
-			if (buf != NULL)
-			{
-				if (len > 0)
-					RTFX_AddEntityEffectsBaseYaml ((const char *)buf, (size_t)len);
-				Mem_Free (buf);
-			}
-		}
-		else if (s->pack != NULL)
-		{
-			int   len = 0;
-			char *buf = RT_Effects_ReadPackFile (s->pack, "qray.effects.yaml", &len);
-			if (buf != NULL)
-			{
-				if (len > 0)
-					RTFX_AddEntityEffectsBaseYaml (buf, (size_t)len);
-				Mem_Free (buf);
-			}
-		}
-		else if (s->filename[0] != '\0' &&
-		         (!com_gamedir[0] || !COM_PathMatches (s->filename, com_gamedir)))
-		{
-			RT_Effects_AppendWatchPath (watch_paths, &watch_count, s->filename);
-		}
-	}
+		RT_Effects_LoadSearchPathEffects (order[i], watch_paths, &watch_count);
 	if (order != NULL)
-		Mem_Free (order);
+		Mem_Free ((const void *)order);
 
 	for (i = 0; i < com_numbasedirs; i++)
 	{
@@ -959,6 +972,14 @@ void RT_Effects_UploadFrame (void)
 	if (entity_enabled)
 		entity_count = RT_Effects_CollectEntityObservations ();
 
-	RTFX_FrameEx (vulkan_globals.instance, cl.time, dt, frozen, r_origin,
-	              rt_fx_obs, sprite_count, rt_fx_entity_obs, entity_count);
+	rtfx_frame_desc_t frame_desc = {};
+	frame_desc.sim_time = cl.time;
+	frame_desc.dt = dt;
+	frame_desc.frozen = frozen;
+	frame_desc.cam_origin = r_origin;
+	frame_desc.obs = rt_fx_obs;
+	frame_desc.count = sprite_count;
+	frame_desc.entity_obs = rt_fx_entity_obs;
+	frame_desc.entity_count = entity_count;
+	RTFX_FrameEx (vulkan_globals.instance, &frame_desc);
 }
