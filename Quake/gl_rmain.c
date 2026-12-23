@@ -935,6 +935,15 @@ static void R_DrawOneEntityFromList (
 	switch (currententity->model->type)
 	{
 	case mod_alias:
+		{
+			qboolean keep_light = false;
+			if (RT_Effects_ShouldHideEntity (currententity, &keep_light))
+			{
+				if (keep_light && currententity->rt_static_alias_emissive)
+					RT_StaticAliasEmitLights (currententity, entuniqueid);
+				return;
+			}
+		}
 		if (RT_StaticAliasCovers (currententity))
 		{
 			counts->static_alias_cnt++;
@@ -1517,8 +1526,8 @@ static void R_SceneFlushTask (void *unused)
 	prof_start = RT_Prof_Begin ();
 	RT_UploadAllTeleports (); // RT
 	RT_Prof_End (RT_PROF_TELEPORTS, prof_start);
-	RT_Distortion_UploadFrame ();
 	RT_Effects_UploadFrame (); // after every entity task: cl_visedicts is complete
+	RT_Distortion_UploadFrame (); // collects distortions produced by RT_Effects_UploadFrame
 	R_PinnedNails_Upload ();
 	QR_Physics_UploadChunks ();
 	qrUploadLanePop (vulkan_globals.instance);

@@ -48,6 +48,38 @@ typedef struct rtfx_observation_s
     int         is_static;
 } rtfx_observation_t;
 
+typedef struct rtfx_entity_observation_s
+{
+    const char *classname;
+    const char *model;
+    uint64_t    instance_id;
+    float       origin[3];       // Quake units
+    float       prev_origin[3];  // Quake units
+    float       velocity[3];     // Quake units / s
+    float       forward[3];      // unit basis
+    float       left[3];
+    float       up[3];
+    float       surface_normal[3];
+    float       radius;          // Quake units
+    float       prev_dt;         // seconds, 0 = unknown
+    uint32_t    cluster;
+    int         has_prev_origin;
+    int         transform_valid;
+    int         is_static;
+} rtfx_entity_observation_t;
+
+typedef struct rtfx_event_trigger_s
+{
+    const char *event_name;
+    const char *classname;
+    const char *model;
+    float       origin[3];       // Quake units
+    float       direction[3];
+    float       normal[3];
+    float       scale;
+    uint32_t    cluster;
+} rtfx_event_trigger_t;
+
 typedef struct rtfx_site_s
 {
     int         kind;            // 0 sprite, 1 nozzle, 2 custom
@@ -86,7 +118,25 @@ int  RTFX_ObserveClassicParticle (double sim_time, const float origin[3]);
 // `instance`. cam_origin is in Quake units.
 void RTFX_Frame (QrInstance instance, double sim_time, float dt, int frozen,
                  const float cam_origin[3], const rtfx_observation_t *obs, size_t count);
+void RTFX_FrameEx (QrInstance instance, double sim_time, float dt, int frozen,
+                   const float cam_origin[3],
+                   const rtfx_observation_t *obs, size_t count,
+                   const rtfx_entity_observation_t *entity_obs, size_t entity_count);
 void RTFX_ClearGpu (QrInstance instance);
+
+// Entity & Event FX (`qray.effects.yaml` via `qray/entity_effects.h`).
+void   RTFX_ClearEntityEffects (void);
+int    RTFX_AddEntityEffectsBaseYaml (const char *text, size_t length);
+void   RTFX_SetEntityEffectsWatchPaths (const char *const *paths, size_t count);
+size_t RTFX_ReloadEntityEffects (void);
+int    RTFX_PollEntityEffectsHotReload (double sim_time);
+int    RTFX_HasActiveEntityEffects (void);
+int    RTFX_HasEntityWatchPaths (void);
+int    RTFX_ShouldHideEntity (const char *classname, const char *model, int *keep_light);
+int    RTFX_NeedsEntityObservation (const char *classname, const char *model);
+void   RTFX_TriggerEvent (double sim_time, const rtfx_event_trigger_t *trigger);
+void   RTFX_EntityStats (size_t *out_bindings, size_t *out_emitters, size_t *out_puffs,
+                         size_t *out_distortions, size_t *out_lights);
 
 // Collects distortion primitives in Quake units for `QR_QuakeUploadDistortions`
 // (`position`, `radius`, `height` scaled from meters by 40x; `axis` kept in meters).

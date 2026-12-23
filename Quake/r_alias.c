@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "rt_lights.h"
+#include "rt_effects.h"
 #include "rt_weapon_fx.h"
 #include "rt_weapons.h"
 #include "qr_physics.h"
@@ -1586,6 +1587,9 @@ static qboolean RT_StaticAliasExtractProps (
 	int unique_index, const entity_t *e, qboolean check_lerp_settled, rt_static_alias_props_t *out)
 {
 	if (!RT_StaticAliasIsEntityValid (e) || !out)
+		return false;
+
+	if (RT_Effects_ShouldHideEntity (e, NULL))
 		return false;
 
 	aliashdr_t *hdr = (aliashdr_t *)Mod_Extradata (e->model);
